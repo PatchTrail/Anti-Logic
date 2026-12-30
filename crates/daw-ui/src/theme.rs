@@ -8,7 +8,6 @@ pub const BG_PANEL: Color = Color::from_rgb(0.125, 0.137, 0.172);
 pub const BG_PANEL_ALT: Color = Color::from_rgb(0.153, 0.169, 0.212);
 pub const BG_WELL: Color = Color::from_rgb(0.075, 0.082, 0.106);
 pub const BORDER_SUBTLE: Color = Color::from_rgb(0.22, 0.24, 0.30);
-pub const BORDER_ACTIVE: Color = Color::from_rgb(0.29, 0.61, 0.99);
 
 pub const TEXT_PRIMARY: Color = Color::from_rgb(0.92, 0.94, 0.97);
 pub const TEXT_MUTED: Color = Color::from_rgb(0.58, 0.63, 0.72);

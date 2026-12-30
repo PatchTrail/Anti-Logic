@@ -25,6 +25,7 @@ use symphonia::core::io::MediaSourceStream;
 #[derive(Clone)]
 pub struct DecodedAudio {
     pub source_sample_rate: u32,
+    #[allow(dead_code)]
     pub source_frames: u64,
     pub buffer: AudioBuffer, // resampled to target_sr
     pub peaks: WaveformPeaks,

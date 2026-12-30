@@ -202,8 +202,8 @@ impl DrumSampler {
             }
             let cfg = self.configs[v.pad];
             let step = cfg.ratio as f64;
-            let amp_l = v.velocity * cfg.gain * cfg.pan_l * 1.414_213_5;
-            let amp_r = v.velocity * cfg.gain * cfg.pan_r * 1.414_213_5;
+            let amp_l = v.velocity * cfg.gain * cfg.pan_l * std::f32::consts::SQRT_2;
+            let amp_r = v.velocity * cfg.gain * cfg.pan_r * std::f32::consts::SQRT_2;
 
             for (l_out, r_out) in left.iter_mut().zip(right.iter_mut()) {
                 let i = v.pos as usize;

@@ -399,7 +399,7 @@ impl ClapHostedInstance {
             "Takt DAW",
             "PatchTrail",
             "https://github.com/PatchTrail/takt-daw",
-            "0.5.0",
+            "1.0.0",
         )
         .map_err(|e| format!("HostInfo error: {e}"))?;
 

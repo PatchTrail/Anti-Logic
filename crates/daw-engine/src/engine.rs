@@ -308,7 +308,7 @@ impl AudioEngine {
     fn retire(&mut self, item: RetiredItem) {
         if let Some(tx) = &mut self.retired_tx {
             match tx.push(item) {
-                Ok(()) => return,
+                Ok(()) => (),
                 Err(rtrb::PushError::Full(back)) => {
                     for slot in &mut self.retired_retry {
                         if slot.is_none() {
@@ -1065,8 +1065,8 @@ impl AudioEngine {
                         for i in 0..frames {
                             let g = rt.gain_smooth.next();
                             let (pl, pr) = pan_gains(rt.pan_smooth.next());
-                            let mut sl = self.track_buf_l[i] * g * pl * 1.414_213_5;
-                            let mut sr = self.track_buf_r[i] * g * pr * 1.414_213_5;
+                            let mut sl = self.track_buf_l[i] * g * pl * std::f32::consts::SQRT_2;
+                            let mut sr = self.track_buf_r[i] * g * pr * std::f32::consts::SQRT_2;
                             if pdc > 0 {
                                 let w = rt.pdc_write;
                                 let r_idx = (w + MAX_PDC_FRAMES - pdc) % MAX_PDC_FRAMES;
@@ -1122,8 +1122,8 @@ impl AudioEngine {
             for i in 0..frames {
                 let mg = self.master_gain.next();
                 let (mpl, mpr) = pan_gains(self.master_pan.next());
-                let l = (self.mix_buf_l[i] * mg * mpl * 1.414_213_5).clamp(-1.5, 1.5);
-                let r = (self.mix_buf_r[i] * mg * mpr * 1.414_213_5).clamp(-1.5, 1.5);
+                let l = (self.mix_buf_l[i] * mg * mpl * std::f32::consts::SQRT_2).clamp(-1.5, 1.5);
+                let r = (self.mix_buf_r[i] * mg * mpr * std::f32::consts::SQRT_2).clamp(-1.5, 1.5);
                 self.mix_buf_l[i] = l;
                 self.mix_buf_r[i] = r;
                 peak_l = peak_l.max(l.abs());

@@ -1748,9 +1748,6 @@ impl TaktApp {
                     self.sync_drafts();
                     self.invalidate_timeline();
                 }
-                TimelineMsg::BeginClipDrag(_, _) => {
-                    self.undo.begin_group("Move Clip", &self.project);
-                }
                 TimelineMsg::DragClipTo { track, clip, start } => {
                     self.undo.begin_group("Move Clip", &self.project);
                     if let Some(c) = self.find_clip_mut(track, clip) {
@@ -1824,7 +1821,6 @@ impl TaktApp {
                     self.commit_edit("Toggle Note Mute", before);
                 }
                 PianoRollMsg::SelectNote(n) => self.selected_note = n,
-                PianoRollMsg::BeginEdit => self.undo.begin_group("Edit Notes", &self.project),
                 PianoRollMsg::MoveNote { track, clip, note, pitch, start } => {
                     self.undo.begin_group("Move Note", &self.project);
                     if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)

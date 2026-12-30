@@ -17,7 +17,6 @@ pub enum TimelineMsg {
     Seek(Tick),
     SelectTrack(TrackId),
     SelectClip(TrackId, ClipId),
-    BeginClipDrag(TrackId, ClipId),
     DragClipTo { track: TrackId, clip: ClipId, start: Tick },
     EndClipDrag,
     CreateMidiClip { track: TrackId, start: Tick },

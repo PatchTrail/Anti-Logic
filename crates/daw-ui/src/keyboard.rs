@@ -112,12 +112,9 @@ impl TypingKeyboard {
         self.held.drain().map(|(_, p)| p).collect()
     }
 
+    #[cfg(test)]
     pub fn held_count(&self) -> usize {
         self.held.len()
-    }
-
-    pub fn held_pitches(&self) -> Vec<u8> {
-        self.held.values().copied().collect()
     }
 }
 

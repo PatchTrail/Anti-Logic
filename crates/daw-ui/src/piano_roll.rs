@@ -19,7 +19,6 @@ pub enum PianoRollMsg {
     DeleteNote { track: TrackId, clip: ClipId, note: NoteId },
     ToggleMuteNote { track: TrackId, clip: ClipId, note: NoteId },
     SelectNote(Option<NoteId>),
-    BeginEdit,
     MoveNote { track: TrackId, clip: ClipId, note: NoteId, pitch: u8, start: Tick },
     ResizeNote { track: TrackId, clip: ClipId, note: NoteId, length: Tick },
     SetVelocity { track: TrackId, clip: ClipId, note: NoteId, velocity: u8 },
