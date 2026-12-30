@@ -2,6 +2,8 @@
 //! (timeline with cached layers, piano roll + velocity/pitch-bend, MIDI recording, undo/redo,
 //! atomic project folder save/load + autosave recovery).
 
+mod audio_files;
+mod automation_view;
 mod keyboard;
 mod piano_roll;
 mod project_io;
@@ -10,13 +12,16 @@ mod timeline;
 
 use daw_audio::AudioHost;
 use daw_core::{
-    AssetId, Clip, ClipId, Device, DeviceKind, IdGen, MidiNote, NoteId, ParamId, Project,
+    Asset, AssetId, AssetKind, AssetLocation, AutomationCurve, AutomationLane, AutomationPoint,
+    Clip, ClipId, Device, DeviceKind, IdGen, MidiNote, NoteId, ParamId, Project,
     SYNTH_PARAMS, SYNTH_WAVEFORMS, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent,
     TempoMap, Tick, Track, TrackId, UndoStack,
 };
 use daw_engine::{
-    ArrangementSnapshot, LiveMidiMsg, LiveProcessorPayload, SubtractiveSynth, TransportCmd,
+    ArrangementSnapshot, AudioBuffer, LiveMidiMsg, LiveProcessorPayload, SubtractiveSynth,
+    TransportCmd,
 };
+use automation_view::{AutomationCanvas, AutomationMsg};
 use iced::event::{self, Event};
 use iced::keyboard::Event as KbEvent;
 use iced::mouse;
@@ -40,7 +45,22 @@ const DEFAULT_BUFFER: u32 = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DrawerTab {
     PianoRoll,
+    Automation,
     Instrument,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoTargetChoice {
+    label: String,
+    target: ParamId,
+    min_bits: u32,
+    max_bits: u32,
+}
+
+impl std::fmt::Display for AutoTargetChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +77,8 @@ enum Message {
     NewProject,
     OpenProject,
     SaveProject,
+    ImportAudio,
+    BounceWav,
     Undo,
     Redo,
     // Tracks & channel strip
@@ -84,9 +106,13 @@ enum Message {
     SelectDrawerTab(DrawerTab),
     ToggleSelectedNoteMute,
     DeleteSelectedNote,
+    // Automation
+    SelectAutoTarget(AutoTargetChoice),
+    SelectAutoCurve(String),
     // Canvas messages
     Timeline(TimelineMsg),
     PianoRoll(PianoRollMsg),
+    Automation(AutomationMsg),
     // Events & loop tick
     AppEvent(Event),
     FrameTick,
@@ -156,6 +182,10 @@ struct TaktApp {
     grid_cache: Cache,
     clips_cache: Cache,
     peaks: HashMap<AssetId, WaveformPeaks>,
+    audio_assets: HashMap<AssetId, AudioBuffer>,
+    soundfonts: HashMap<AssetId, Arc<rustysynth::SoundFont>>,
+    auto_target_idx: usize,
+    auto_curve: AutomationCurve,
     tempo_map: TempoMap,
     bpm_draft: String,
     track_name_draft: String,
@@ -226,6 +256,10 @@ impl TaktApp {
             grid_cache: Cache::default(),
             clips_cache: Cache::default(),
             peaks: HashMap::new(),
+            audio_assets: HashMap::new(),
+            soundfonts: HashMap::new(),
+            auto_target_idx: 0,
+            auto_curve: AutomationCurve::Linear,
             tempo_map,
             bpm_draft,
             track_name_draft,
@@ -245,7 +279,7 @@ impl TaktApp {
         let snap = Arc::new(ArrangementSnapshot::compile(
             &self.project,
             DEFAULT_SR,
-            &HashMap::new(),
+            &self.audio_assets,
             &HashMap::new(),
         ));
         if let Some(a) = &mut self.audio {
@@ -342,6 +376,68 @@ impl TaktApp {
             });
             self.commit_edit("Record MIDI Note", before);
         }
+    }
+
+    fn automation_choices(&self) -> Vec<AutoTargetChoice> {
+        let Some(track) = self
+            .selected_track
+            .and_then(|id| self.project.tracks.iter().find(|t| t.id == id))
+            .or_else(|| self.project.tracks.first())
+        else {
+            return Vec::new();
+        };
+        let mut out = vec![
+            AutoTargetChoice {
+                label: "Track Gain (dB)".into(),
+                target: ParamId::TrackGain(track.id),
+                min_bits: (-48.0f32).to_bits(),
+                max_bits: (6.0f32).to_bits(),
+            },
+            AutoTargetChoice {
+                label: "Track Pan".into(),
+                target: ParamId::TrackPan(track.id),
+                min_bits: (-1.0f32).to_bits(),
+                max_bits: (1.0f32).to_bits(),
+            },
+        ];
+        if let Some(inst) = &track.instrument {
+            match &inst.kind {
+                DeviceKind::BuiltinSynth(_) => {
+                    for d in SYNTH_PARAMS {
+                        out.push(AutoTargetChoice {
+                            label: format!("Synth: {}", d.name),
+                            target: ParamId::Device { device: inst.id, param: d.id },
+                            min_bits: d.min.to_bits(),
+                            max_bits: d.max.to_bits(),
+                        });
+                    }
+                }
+                DeviceKind::SoundFont { .. } => {
+                    for d in daw_core::SOUNDFONT_PARAMS {
+                        out.push(AutoTargetChoice {
+                            label: format!("SF2: {}", d.name),
+                            target: ParamId::Device { device: inst.id, param: d.id },
+                            min_bits: d.min.to_bits(),
+                            max_bits: d.max.to_bits(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        for fx in &track.strip.effects {
+            if let DeviceKind::BuiltinEffect(p) = fx.kind {
+                for d in p.descriptors() {
+                    out.push(AutoTargetChoice {
+                        label: format!("{}: {}", p.kind_name(), d.name),
+                        target: ParamId::Device { device: fx.id, param: d.id },
+                        min_bits: d.min.to_bits(),
+                        max_bits: d.max.to_bits(),
+                    });
+                }
+            }
+        }
+        out
     }
 
     fn sync_drafts(&mut self) {
@@ -519,6 +615,187 @@ impl TaktApp {
                     }
                 }
             }
+            Message::ImportAudio => {
+                if let Some(src) = rfd::FileDialog::new()
+                    .set_title("Import WAV or FLAC Audio")
+                    .add_filter("Audio", &["wav", "flac", "WAV", "FLAC"])
+                    .pick_file()
+                {
+                    match audio_files::decode_audio_file(&src, DEFAULT_SR) {
+                        Ok(decoded) => {
+                            let before = self.project.clone();
+                            let aid = self.ids.asset();
+                            let loc = if let Some(dir) = &self.project_folder {
+                                match project_io::copy_asset_into_project(dir, &src) {
+                                    Ok(rel) => AssetLocation::Project { path: rel },
+                                    Err(e) => {
+                                        self.notice = e;
+                                        return iced::Task::none();
+                                    }
+                                }
+                            } else {
+                                AssetLocation::Project {
+                                    path: format!("assets/{}", src.file_name().unwrap_or_default().to_string_lossy()),
+                                }
+                            };
+                            let frame_len = decoded.buffer.len() as u64;
+                            self.project.assets.push(Asset {
+                                id: aid,
+                                location: loc,
+                                kind: AssetKind::Audio {
+                                    sample_rate: DEFAULT_SR,
+                                    frames: frame_len,
+                                },
+                            });
+                            self.peaks.insert(aid, decoded.peaks);
+                            self.audio_assets.insert(aid, decoded.buffer);
+
+                            let tid = self.ids.track();
+                            let cid = self.ids.clip();
+                            let name = src
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Audio")
+                                .to_string();
+                            let idx = self.project.tracks.len();
+                            self.project.tracks.push(Track {
+                                id: tid,
+                                name: name.clone(),
+                                strip: Default::default(),
+                                solo: false,
+                                instrument: None,
+                                clips: vec![Clip::Audio {
+                                    id: cid,
+                                    name,
+                                    start: self.current_tick(),
+                                    asset: aid,
+                                    source_offset: 0,
+                                    source_length: frame_len,
+                                }],
+                                automation: Vec::new(),
+                                color_index: (idx % 6) as u8,
+                            });
+                            self.selected_track = Some(tid);
+                            self.selected_clip = Some(cid);
+                            self.sync_drafts();
+                            self.commit_edit("Import Audio", before);
+                            self.invalidate_timeline();
+                            self.notice = format!(
+                                "Imported {} ({} Hz -> {} Hz)",
+                                src.display(),
+                                decoded.source_sample_rate,
+                                DEFAULT_SR
+                            );
+                        }
+                        Err(e) => self.notice = format!("Import failed: {e}"),
+                    }
+                }
+            }
+            Message::BounceWav => {
+                if let Some(out) = rfd::FileDialog::new()
+                    .set_title("Bounce Project to WAV")
+                    .set_file_name("bounce.wav")
+                    .add_filter("WAV Audio", &["wav"])
+                    .save_file()
+                {
+                    match audio_files::bounce_project_to_wav(
+                        &self.project,
+                        &self.audio_assets,
+                        &self.soundfonts,
+                        &HashMap::new(),
+                        &out,
+                        DEFAULT_SR,
+                        1.0,
+                    ) {
+                        Ok(rep) => {
+                            self.notice = format!(
+                                "Bounced {:.2}s to {} (peak {:.2}, rms {:.3})",
+                                rep.frames as f64 / rep.sample_rate as f64,
+                                out.display(),
+                                rep.peak,
+                                rep.rms
+                            );
+                        }
+                        Err(e) => self.notice = format!("Bounce failed: {e}"),
+                    }
+                }
+            }
+            Message::SelectAutoTarget(choice) => {
+                let choices = self.automation_choices();
+                if let Some(pos) = choices.iter().position(|c| c.target == choice.target) {
+                    self.auto_target_idx = pos;
+                }
+            }
+            Message::SelectAutoCurve(label) => {
+                self.auto_curve = match label.as_str() {
+                    "Step" => AutomationCurve::Step,
+                    "EaseIn" => AutomationCurve::EaseIn,
+                    "EaseOut" => AutomationCurve::EaseOut,
+                    _ => AutomationCurve::Linear,
+                };
+            }
+            Message::Automation(amsg) => match amsg {
+                AutomationMsg::AddOrMovePoint {
+                    track,
+                    target,
+                    tick,
+                    value,
+                    index,
+                } => {
+                    if index.is_some() {
+                        self.undo.begin_group("Edit Automation", &self.project);
+                    }
+                    let before = if index.is_none() {
+                        Some(self.project.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track) {
+                        let lane = if let Some(l) = t.automation.iter_mut().find(|l| l.target == target) {
+                            l
+                        } else {
+                            t.automation.push(AutomationLane {
+                                target: target.clone(),
+                                points: Vec::new(),
+                            });
+                            t.automation.last_mut().unwrap()
+                        };
+                        if let Some(i) = index
+                            && let Some(pt) = lane.points.get_mut(i)
+                        {
+                            pt.tick = tick;
+                            pt.value = value;
+                        } else {
+                            lane.points.push(AutomationPoint {
+                                tick,
+                                value,
+                                curve: self.auto_curve,
+                            });
+                        }
+                        lane.sort_points();
+                    }
+                    if let Some(b) = before {
+                        self.commit_edit("Add Automation Point", b);
+                    } else {
+                        self.push_snapshot();
+                    }
+                }
+                AutomationMsg::DeletePoint {
+                    track,
+                    target,
+                    index,
+                } => {
+                    let before = self.project.clone();
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track)
+                        && let Some(l) = t.automation.iter_mut().find(|l| l.target == target)
+                        && index < l.points.len()
+                    {
+                        l.points.remove(index);
+                    }
+                    self.commit_edit("Delete Automation Point", before);
+                }
+                AutomationMsg::EndDrag => self.undo.commit_group(&self.project),
+            },
             Message::Undo => {
                 if let Some(lbl) = self.undo.undo(&mut self.project) {
                     self.sync_drafts();
@@ -977,6 +1254,8 @@ impl TaktApp {
                 button("New").on_press(Message::NewProject),
                 button("Open").on_press(Message::OpenProject),
                 button("Save").on_press(Message::SaveProject),
+                button("Import").on_press(Message::ImportAudio),
+                button("Bounce").on_press(Message::BounceWav),
                 button("Panic").on_press(Message::Panic),
                 space::horizontal(),
                 text(format!("Oct {}", self.kb.octave)).size(12),
@@ -1121,6 +1400,12 @@ impl TaktApp {
                     theme::TEXT_MUTED
                 }))
                 .on_press(Message::SelectDrawerTab(DrawerTab::PianoRoll)),
+                button(text("Automation").color(if self.drawer_tab == DrawerTab::Automation {
+                    theme::ACCENT_BLUE
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .on_press(Message::SelectDrawerTab(DrawerTab::Automation)),
                 button(text("Instrument").color(if self.drawer_tab == DrawerTab::Instrument {
                     theme::ACCENT_BLUE
                 } else {
@@ -1160,6 +1445,54 @@ impl TaktApp {
                         .map(Message::PianoRoll)
                     } else {
                         container(text("Select or create a MIDI clip on the timeline.").color(theme::TEXT_MUTED))
+                            .padding(16)
+                            .into()
+                    }
+                }
+                DrawerTab::Automation => {
+                    let choices = self.automation_choices();
+                    if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
+                        let sel_idx = self.auto_target_idx.min(choices.len() - 1);
+                        let sel = choices[sel_idx].clone();
+                        let lane = self
+                            .project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .and_then(|t| t.automation.iter().find(|l| l.target == sel.target));
+                        let curve_opts = vec![
+                            "Linear".to_string(),
+                            "Step".to_string(),
+                            "EaseIn".to_string(),
+                            "EaseOut".to_string(),
+                        ];
+                        let cur_curve = format!("{:?}", self.auto_curve);
+                        let controls = row![
+                            text("Target").size(12).color(theme::TEXT_MUTED),
+                            pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget),
+                            text("Curve").size(12).color(theme::TEXT_MUTED),
+                            pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve),
+                        ]
+                        .spacing(8)
+                        .align_y(iced::Alignment::Center);
+                        let canvas = Element::from(
+                            Canvas::new(AutomationCanvas {
+                                track_id: tid,
+                                target: sel.target,
+                                lane,
+                                min_val: f32::from_bits(sel.min_bits),
+                                max_val: f32::from_bits(sel.max_bits),
+                                total_beats: 16.0,
+                                px_per_beat: 64.0,
+                                default_curve: self.auto_curve,
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill),
+                        )
+                        .map(Message::Automation);
+                        column![controls, canvas].spacing(6).height(Length::Fill).into()
+                    } else {
+                        container(text("Select a track to edit automation.").color(theme::TEXT_MUTED))
                             .padding(16)
                             .into()
                     }

@@ -1,0 +1,431 @@
+//! Off-thread audio decoding (WAV/FLAC via `symphonia 0.6`), high-quality sinc resampling
+//! (`rubato 5.2`), waveform peak generation, SoundFont loading (`rustysynth`), and
+//! deterministic offline WAV bounce (`hound`) through the exact same `daw_engine::AudioEngine`.
+
+use crate::timeline::WaveformPeaks;
+use daw_core::{AssetId, DeviceId, DeviceKind, Project};
+use daw_engine::{ArrangementSnapshot, AudioBuffer, AudioEngine, LiveProcessorPayload};
+use rubato::audioadapter::Adapter;
+use rubato::audioadapter_buffers::owned::SequentialOwned;
+use rubato::{
+    Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
+};
+use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::TrackType;
+use symphonia::core::io::MediaSourceStream;
+
+#[derive(Clone)]
+pub struct DecodedAudio {
+    pub source_sample_rate: u32,
+    pub source_frames: u64,
+    pub buffer: AudioBuffer, // resampled to target_sr
+    pub peaks: WaveformPeaks,
+}
+
+#[derive(Debug, Clone)]
+pub struct BounceReport {
+    pub frames: u64,
+    pub sample_rate: u32,
+    pub peak: f32,
+    pub rms: f32,
+}
+
+/// Decode WAV or FLAC to planar stereo `f32`, resample to `target_sr` if needed, and compute peaks.
+pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, String> {
+    let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let mut probed = symphonia::default::get_probe()
+        .probe(&hint, mss, Default::default(), Default::default())
+        .map_err(|e| format!("Unsupported or invalid audio file {}: {e}", path.display()))?;
+
+    let track = probed
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| format!("No audio track found in {}", path.display()))?;
+    let track_id = track.id;
+    let audio_params = match &track.codec_params {
+        Some(CodecParameters::Audio(ap)) => ap.clone(),
+        _ => return Err(format!("Missing audio codec parameters in {}", path.display())),
+    };
+    let source_sr = audio_params
+        .sample_rate
+        .ok_or_else(|| format!("Unknown sample rate in {}", path.display()))?;
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&audio_params, &Default::default())
+        .map_err(|e| format!("Failed to create audio decoder: {e}"))?;
+
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut planes: Vec<Vec<f32>> = Vec::new();
+
+    while let Some(packet) = probed
+        .next_packet()
+        .map_err(|e| format!("Demux error reading {}: {e}", path.display()))?
+    {
+        if packet.track_id != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+            Err(e) => return Err(format!("Decode error in {}: {e}", path.display())),
+        };
+        planes.clear();
+        decoded.copy_to_vecs_planar::<f32>(&mut planes);
+        if planes.is_empty() {
+            continue;
+        }
+        if planes.len() == 1 {
+            left.extend_from_slice(&planes[0]);
+            right.extend_from_slice(&planes[0]);
+        } else {
+            left.extend_from_slice(&planes[0]);
+            right.extend_from_slice(&planes[1]);
+        }
+    }
+
+    if left.is_empty() {
+        return Err(format!("Decoded zero frames from {}", path.display()));
+    }
+    let source_frames = left.len() as u64;
+
+    let (final_l, final_r) = if source_sr != target_sr {
+        resample_stereo(&left, &right, source_sr, target_sr)?
+    } else {
+        (left, right)
+    };
+
+    let peaks = WaveformPeaks::from_stereo(&final_l, &final_r, 256);
+    let buffer = AudioBuffer::from_vecs(final_l, final_r);
+    Ok(DecodedAudio {
+        source_sample_rate: source_sr,
+        source_frames,
+        buffer,
+        peaks,
+    })
+}
+
+/// High-quality sinc resampling of stereo audio via `rubato 5.2`.
+pub fn resample_stereo(
+    left: &[f32],
+    right: &[f32],
+    from_sr: u32,
+    to_sr: u32,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if from_sr == to_sr {
+        return Ok((left.to_vec(), right.to_vec()));
+    }
+    let ratio = to_sr as f64 / from_sr.max(1) as f64;
+    let params = SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: Some(0.95),
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 128,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    let chunk = 1024usize;
+    let mut resampler = Async::<f32>::new_sinc(
+        ratio,
+        1.1,
+        &params,
+        chunk,
+        2,
+        FixedAsync::Input,
+    )
+    .map_err(|e| format!("Failed to construct resampler: {e}"))?;
+
+    let expected_out = ((left.len() as f64) * ratio).ceil() as usize;
+    let mut out_l = Vec::with_capacity(expected_out + chunk);
+    let mut out_r = Vec::with_capacity(expected_out + chunk);
+
+    let mut pos = 0usize;
+    let mut in_flat = vec![0.0f32; chunk * 2];
+    let mut out_buf = SequentialOwned::new(0.0f32, 2, resampler.output_frames_max());
+
+    while pos < left.len() {
+        let take = (left.len() - pos).min(chunk);
+        in_flat[..take].copy_from_slice(&left[pos..pos + take]);
+        in_flat[chunk..chunk + take].copy_from_slice(&right[pos..pos + take]);
+        if take < chunk {
+            in_flat[take..chunk].fill(0.0);
+            in_flat[chunk + take..chunk * 2].fill(0.0);
+        }
+        let in_buf = SequentialOwned::new_from(in_flat.clone(), 2, chunk)
+            .map_err(|e| format!("Resampler input adapter error: {e}"))?;
+        let indexing = if take < chunk {
+            Some(Indexing::new().partial_len(take))
+        } else {
+            None
+        };
+        let (_nbr_in, nbr_out) = resampler
+            .process_into_buffer(&in_buf, &mut out_buf, indexing.as_ref())
+            .map_err(|e| format!("Resampling failed: {e}"))?;
+        for f_idx in 0..nbr_out {
+            out_l.push(out_buf.read_sample(0, f_idx).unwrap_or(0.0));
+            out_r.push(out_buf.read_sample(1, f_idx).unwrap_or(0.0));
+        }
+        pos += take;
+    }
+
+    out_l.truncate(expected_out);
+    out_r.truncate(expected_out);
+    Ok((out_l, out_r))
+}
+
+/// Build a `rustysynth::Synthesizer` instance off the audio thread.
+pub fn build_soundfont_synth(
+    sf: &Arc<SoundFont>,
+    sample_rate: u32,
+    bank: u16,
+    program: u8,
+) -> Result<Box<Synthesizer>, String> {
+    let mut settings = SynthesizerSettings::new(sample_rate as i32);
+    settings.block_size = 64;
+    settings.maximum_polyphony = 64;
+    settings.enable_reverb_and_chorus = true;
+    let mut synth =
+        Synthesizer::new(sf, &settings).map_err(|e| format!("SoundFont init error: {e}"))?;
+    synth.process_midi_message(0, 0xB0, 0, (bank & 0x7F) as i32);
+    synth.process_midi_message(0, 0xC0, program as i32, 0);
+    Ok(Box::new(synth))
+}
+
+pub fn load_soundfont(path: &Path) -> Result<Arc<SoundFont>, String> {
+    let mut f = File::open(path).map_err(|e| format!("Failed to open SF2 {}: {e}", path.display()))?;
+    let sf = SoundFont::new(&mut f).map_err(|e| format!("Invalid SoundFont {}: {e}", path.display()))?;
+    Ok(Arc::new(sf))
+}
+
+/// Deterministically bounce a `Project` to a 32-bit float stereo WAV using the exact same
+/// `daw_engine::AudioEngine` used in live playback.
+pub fn bounce_project_to_wav(
+    project: &Project,
+    audio_assets: &HashMap<AssetId, AudioBuffer>,
+    soundfonts: &HashMap<AssetId, Arc<SoundFont>>,
+    device_latencies: &HashMap<DeviceId, u32>,
+    output_path: &Path,
+    sample_rate: u32,
+    tail_secs: f32,
+) -> Result<BounceReport, String> {
+    let mut bounce_proj = project.clone();
+    // Disable looping during offline bounce so the render runs start -> end cleanly.
+    bounce_proj.loop_enabled = false;
+
+    let tempo_map = bounce_proj.build_tempo_map();
+    let end_tick = bounce_proj.end_tick(&tempo_map, sample_rate);
+    let content_frames = tempo_map.tick_to_samples(end_tick, sample_rate);
+    let tail_frames = (tail_secs.max(0.0) * sample_rate as f32).round() as u64;
+    let total_frames = (content_frames + tail_frames).max(sample_rate as u64);
+
+    let snap = Arc::new(ArrangementSnapshot::compile(
+        &bounce_proj,
+        sample_rate,
+        audio_assets,
+        device_latencies,
+    ));
+
+    let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
+    engine.set_snapshot_direct(snap);
+
+    // Install off-thread SoundFonts and drum pad buffers directly into the offline engine.
+    for track in &bounce_proj.tracks {
+        if let Some(inst) = &track.instrument {
+            match &inst.kind {
+                DeviceKind::SoundFont {
+                    asset,
+                    bank,
+                    program,
+                    volume,
+                    pan,
+                    expression,
+                    reverb_send,
+                    chorus_send,
+                    ..
+                } => {
+                    if let Some(sf) = soundfonts.get(asset) {
+                        let mut synth = build_soundfont_synth(sf, sample_rate, *bank, *program)?;
+                        synth.process_midi_message(0, 0xB0, 7, *volume as i32);
+                        synth.process_midi_message(0, 0xB0, 10, *pan as i32);
+                        synth.process_midi_message(0, 0xB0, 11, *expression as i32);
+                        synth.process_midi_message(0, 0xB0, 91, *reverb_send as i32);
+                        synth.process_midi_message(0, 0xB0, 93, *chorus_send as i32);
+                        engine.install_processor_direct(
+                            inst.id,
+                            LiveProcessorPayload::SoundFont(synth),
+                        );
+                    }
+                }
+                DeviceKind::DrumSampler { pads } => {
+                    for pad in pads {
+                        if let Some(aid) = pad.asset
+                            && let Some(buf) = audio_assets.get(&aid)
+                        {
+                            engine.install_processor_direct(
+                                inst.id,
+                                LiveProcessorPayload::DrumPad {
+                                    pad_index: pad.index as usize,
+                                    buffer: Some(daw_engine::PadBuffer {
+                                        left: buf.left.clone(),
+                                        right: buf.right.clone(),
+                                    }),
+                                },
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    engine.set_playing(true);
+
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(output_path, spec)
+        .map_err(|e| format!("Failed to create WAV {}: {e}", output_path.display()))?;
+
+    let block = 256usize;
+    let mut left = vec![0.0f32; block];
+    let mut right = vec![0.0f32; block];
+    let mut rendered = 0u64;
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f64;
+
+    while rendered < total_frames {
+        let take = (total_frames - rendered).min(block as u64) as usize;
+        engine.process_planar(&mut left[..take], &mut right[..take]);
+        for i in 0..take {
+            let l = left[i];
+            let r = right[i];
+            peak = peak.max(l.abs()).max(r.abs());
+            sum_sq += (l as f64) * (l as f64) + (r as f64) * (r as f64);
+            writer
+                .write_sample(l)
+                .map_err(|e| format!("WAV write error: {e}"))?;
+            writer
+                .write_sample(r)
+                .map_err(|e| format!("WAV write error: {e}"))?;
+        }
+        rendered += take as u64;
+    }
+    writer
+        .finalize()
+        .map_err(|e| format!("WAV finalize error: {e}"))?;
+
+    let rms = (sum_sq / (rendered.max(1) * 2) as f64).sqrt() as f32;
+    Ok(BounceReport {
+        frames: rendered,
+        sample_rate,
+        peak,
+        rms,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::{
+        Asset, AssetKind, AssetLocation, AutomationCurve, AutomationLane, AutomationPoint, Clip,
+        ClipId, ParamId, Tick, Track,
+    };
+
+    #[test]
+    fn decode_wav_and_resample_44k_to_48k() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav_path = dir.path().join("tone_44k.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+        for i in 0..4_410 {
+            let s = (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.5;
+            w.write_sample((s * i16::MAX as f32) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+
+        let decoded = decode_audio_file(&wav_path, 48_000).unwrap();
+        assert_eq!(decoded.source_sample_rate, 44_100);
+        assert_eq!(decoded.source_frames, 4_410);
+        let len = decoded.buffer.len();
+        assert!((len as i64 - 4_800).abs() <= 4, "expected ~4800 frames, got {len}");
+        assert!(!decoded.peaks.buckets.is_empty());
+    }
+
+    #[test]
+    fn double_bounce_is_bit_identical_with_synth_audio_and_automation() {
+        let mut proj = Project::new_starter();
+        let mut ids = proj.next_id_gen();
+        let aid = ids.asset();
+        let audio_frames = 24_000usize;
+        let mono: Vec<f32> = (0..audio_frames)
+            .map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2)
+            .collect();
+        let buf = AudioBuffer::from_mono(mono);
+        proj.assets.push(Asset {
+            id: aid,
+            location: AssetLocation::Project { path: "assets/test.wav".into() },
+            kind: AssetKind::Audio { sample_rate: 48_000, frames: audio_frames as u64 },
+        });
+        let audio_tid = ids.track();
+        proj.tracks.push(Track {
+            id: audio_tid,
+            name: "Imported Audio".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: None,
+            clips: vec![Clip::Audio {
+                id: ClipId(ids.alloc()),
+                name: "Test Tone".into(),
+                start: Tick::from_beats(1),
+                asset: aid,
+                source_offset: 0,
+                source_length: audio_frames as u64,
+            }],
+            automation: vec![AutomationLane {
+                target: ParamId::TrackGain(audio_tid),
+                points: vec![
+                    AutomationPoint { tick: Tick::ZERO, value: -12.0, curve: AutomationCurve::Linear },
+                    AutomationPoint { tick: Tick::from_beats(4), value: 0.0, curve: AutomationCurve::Linear },
+                ],
+            }],
+            color_index: 1,
+        });
+
+        let mut assets = HashMap::new();
+        assets.insert(aid, buf);
+        let dir = tempfile::tempdir().unwrap();
+        let wav1 = dir.path().join("bounce1.wav");
+        let wav2 = dir.path().join("bounce2.wav");
+
+        let r1 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &wav1, 48_000, 0.5).unwrap();
+        let r2 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &wav2, 48_000, 0.5).unwrap();
+        assert!(r1.peak > 0.05);
+        assert_eq!(r1.frames, r2.frames);
+        assert_eq!(
+            std::fs::read(&wav1).unwrap(),
+            std::fs::read(&wav2).unwrap(),
+            "two bounces of the same project must match byte-for-byte!"
+        );
+    }
+}
