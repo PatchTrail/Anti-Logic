@@ -66,6 +66,18 @@ impl std::fmt::Display for AutoTargetChoice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClapChoice {
+    id: String,
+    name: String,
+}
+
+impl std::fmt::Display for ClapChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     // Transport
@@ -90,7 +102,6 @@ enum Message {
     AddSoundFontTrack,
     LoadCustomSoundFont,
     SwitchDrumKit(bool),
-    SelectDrumPad(u8),
     TriggerDrumPad(u8),
     DrumPadParamChanged(u8, u32, f32),
     DrumPadToggleMute(u8),
@@ -119,8 +130,8 @@ enum Message {
     VelocityUp,
     // CLAP plugins (Phase 4)
     ScanClapPlugins,
-    AddClapInstrument(String), // plugin_id
-    AddClapEffect(String),     // plugin_id
+    AddClapInstrument(ClapChoice),
+    AddClapEffect(ClapChoice),
     ToggleClapEditor(DeviceId),
     ClapParamChanged(DeviceId, u32, f32),
     SaveClapStates,
@@ -226,6 +237,10 @@ struct TaktApp {
 
 impl TaktApp {
     fn new() -> Self {
+        Self::new_with_open(None)
+    }
+
+    fn new_with_open(open_folder: Option<PathBuf>) -> Self {
         let project = Project::new_starter();
         let ids = project.next_id_gen();
         let selected_track = project.tracks.first().map(|t| t.id);
@@ -260,7 +275,7 @@ impl TaktApp {
             Err(e) => (None, format!("Audio offline: {e}")),
         };
 
-        Self {
+        let mut app = Self {
             project,
             project_folder: None,
             ids,
@@ -301,6 +316,66 @@ impl TaktApp {
             recording_notes: HashMap::new(),
             last_autosave: Instant::now(),
             dirty: false,
+        };
+        if let Some(dir) = open_folder {
+            app.load_folder(&dir);
+        }
+        app
+    }
+
+    fn load_folder(&mut self, dir: &std::path::Path) {
+        match project_io::load_project_folder(dir) {
+            Ok(loaded) => {
+                self.project = loaded.project;
+                self.project_folder = Some(loaded.folder);
+                self.ids = self.project.next_id_gen();
+                self.undo.clear();
+                self.selected_track = self.project.tracks.first().map(|t| t.id);
+                self.selected_clip = self
+                    .project
+                    .tracks
+                    .first()
+                    .and_then(|t| t.clips.first())
+                    .map(|c| c.id());
+                self.selected_note = None;
+                self.sync_drafts();
+                self.audio_assets.clear();
+                self.peaks.clear();
+                self.soundfonts.clear();
+                let folder = self.project_folder.clone().unwrap();
+                let mut load_warnings = loaded.missing_assets;
+                for asset in self.project.assets.clone() {
+                    if let Some(path) = project_io::resolve_asset_path(&folder, &asset.location) {
+                        match asset.kind {
+                            AssetKind::Audio { .. } => {
+                                match audio_files::decode_audio_file(&path, DEFAULT_SR) {
+                                    Ok(dec) => {
+                                        self.peaks.insert(asset.id, dec.peaks);
+                                        self.audio_assets.insert(asset.id, dec.buffer);
+                                    }
+                                    Err(e) => load_warnings.push(e),
+                                }
+                            }
+                            AssetKind::SoundFont => match audio_files::load_soundfont(&path) {
+                                Ok(sf) => {
+                                    self.soundfonts.insert(asset.id, sf);
+                                }
+                                Err(e) => load_warnings.push(e),
+                            },
+                        }
+                    }
+                }
+                self.hydrate_all_devices();
+                self.push_snapshot();
+                self.invalidate_timeline();
+                self.dirty = false;
+                self.notice = if load_warnings.is_empty() {
+                    format!("Opened {}", dir.display())
+                } else {
+                    format!("Missing assets: {}", load_warnings.join(", "))
+                };
+            }
+            Err(e) => self.notice = format!("Open error: {e}"),
         }
     }
 
@@ -774,61 +849,7 @@ impl TaktApp {
                     .set_title("Open Takt Project Folder")
                     .pick_folder()
                 {
-                    match project_io::load_project_folder(&dir) {
-                        Ok(loaded) => {
-                            self.project = loaded.project;
-                            self.project_folder = Some(loaded.folder);
-                            self.ids = self.project.next_id_gen();
-                            self.undo.clear();
-                            self.selected_track = self.project.tracks.first().map(|t| t.id);
-                            self.selected_clip = self
-                                .project
-                                .tracks
-                                .first()
-                                .and_then(|t| t.clips.first())
-                                .map(|c| c.id());
-                            self.selected_note = None;
-                            self.sync_drafts();
-                            self.audio_assets.clear();
-                            self.peaks.clear();
-                            self.soundfonts.clear();
-                            let folder = self.project_folder.clone().unwrap();
-                            let mut load_warnings = loaded.missing_assets;
-                            for asset in self.project.assets.clone() {
-                                if let Some(path) = project_io::resolve_asset_path(&folder, &asset.location) {
-                                    match asset.kind {
-                                        AssetKind::Audio { .. } => {
-                                            match audio_files::decode_audio_file(&path, DEFAULT_SR) {
-                                                Ok(dec) => {
-                                                    self.peaks.insert(asset.id, dec.peaks);
-                                                    self.audio_assets.insert(asset.id, dec.buffer);
-                                                }
-                                                Err(e) => load_warnings.push(e),
-                                            }
-                                        }
-                                        AssetKind::SoundFont => {
-                                            match audio_files::load_soundfont(&path) {
-                                                Ok(sf) => {
-                                                    self.soundfonts.insert(asset.id, sf);
-                                                }
-                                                Err(e) => load_warnings.push(e),
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            self.hydrate_all_devices();
-                            self.push_snapshot();
-                            self.invalidate_timeline();
-                            self.dirty = false;
-                            self.notice = if load_warnings.is_empty() {
-                                format!("Opened {}", dir.display())
-                            } else {
-                                format!("Missing assets: {}", load_warnings.join(", "))
-                            };
-                        }
-                        Err(e) => self.notice = format!("Open error: {e}"),
-                    }
+                    self.load_folder(&dir);
                 }
             }
             Message::ImportAudio => {
@@ -1255,9 +1276,6 @@ impl TaktApp {
                     self.commit_edit("Switch Drum Kit", before);
                 }
             }
-            Message::SelectDrumPad(idx) => {
-                self.selected_drum_pad = idx.min(15);
-            }
             Message::TriggerDrumPad(idx) => {
                 self.selected_drum_pad = idx.min(15);
                 if let Some(tid) = self.selected_track
@@ -1532,8 +1550,8 @@ impl TaktApp {
                     self.notice = "daw-scan binary not found next to takt executable.".into();
                 }
             }
-            Message::AddClapInstrument(plugin_id) => {
-                let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == plugin_id).cloned() else {
+            Message::AddClapInstrument(choice) => {
+                let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
                 match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, true) {
@@ -1589,11 +1607,11 @@ impl TaktApp {
                     Err(e) => self.notice = e,
                 }
             }
-            Message::AddClapEffect(plugin_id) => {
+            Message::AddClapEffect(choice) => {
                 let Some(tid) = self.selected_track else {
                     return iced::Task::none();
                 };
-                let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == plugin_id).cloned() else {
+                let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
                 match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, false) {
@@ -1953,48 +1971,51 @@ impl TaktApp {
 
         let topbar = container(
             row![
-                text("TAKT").size(17).color(theme::ACCENT_BLUE),
-                button(if self.playing { "Pause" } else { "Play" }).on_press(Message::TogglePlay),
-                button("Stop").on_press(Message::Stop),
-                button(text(if self.recording { "REC ●" } else { "Rec" }).color(if self.recording {
-                    theme::ACCENT_RED
-                } else {
-                    theme::TEXT_PRIMARY
-                }))
-                .on_press(Message::ToggleRecord),
-                button(text("Loop").color(if self.project.loop_enabled {
-                    theme::ACCENT_AMBER
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .on_press(Message::ToggleLoop),
-                container(text(bbt).size(16).color(theme::ACCENT_GREEN))
-                    .padding([3, 9])
+                text("TAKT").size(16).color(theme::ACCENT_BLUE),
+                button(text(if self.playing { "Pause" } else { "Play" }).size(12))
+                    .style(if self.playing { theme::btn_green } else { theme::btn_neutral })
+                    .padding([5, 9])
+                    .on_press(Message::TogglePlay),
+                button(text("Stop").size(12)).style(theme::btn_neutral).padding([5, 8]).on_press(Message::Stop),
+                button(text(if self.recording { "REC" } else { "Rec" }).size(12))
+                    .style(if self.recording { theme::btn_red } else { theme::btn_neutral })
+                    .padding([5, 8])
+                    .on_press(Message::ToggleRecord),
+                button(text("Loop").size(12))
+                    .style(if self.project.loop_enabled { theme::btn_amber } else { theme::btn_neutral })
+                    .padding([5, 8])
+                    .on_press(Message::ToggleLoop),
+                container(text(bbt).size(15).color(theme::ACCENT_GREEN))
+                    .padding([3, 8])
                     .style(theme::well_style),
                 text_input("BPM", &self.bpm_draft)
                     .on_input(Message::BpmInputChanged)
                     .on_submit(Message::BpmCommit)
-                    .width(Length::Fixed(56.0)),
-                text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1)).size(12).color(theme::TEXT_MUTED),
-                button("Undo").on_press(Message::Undo),
-                button("Redo").on_press(Message::Redo),
-                button("New").on_press(Message::NewProject),
-                button("Open").on_press(Message::OpenProject),
-                button("Save").on_press(Message::SaveProject),
-                button("Import").on_press(Message::ImportAudio),
-                button("Bounce").on_press(Message::BounceWav),
-                button("Scan CLAP").on_press(Message::ScanClapPlugins),
-                button("Panic").on_press(Message::Panic),
+                    .width(Length::Fixed(48.0)),
+                text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1)).size(11).color(theme::TEXT_MUTED),
+                button(text("Undo").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::Undo),
+                button(text("Redo").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::Redo),
+                button(text("New").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::NewProject),
+                button(text("Open").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::OpenProject),
+                button(text("Save").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::SaveProject),
+                button(text("Import").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::ImportAudio),
+                button(text("Bounce").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::BounceWav),
+                button(text("CLAP").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::ScanClapPlugins),
+                button(text("Panic").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::Panic),
                 space::horizontal(),
-                text(format!("Oct {}", self.kb.octave)).size(12),
-                button("-").on_press(Message::OctaveDown),
-                button("+").on_press(Message::OctaveUp),
-                text(format!("Vel {}", self.kb.velocity)).size(12),
-                button("-").on_press(Message::VelocityDown),
-                button("+").on_press(Message::VelocityUp),
-                text(format!("CPU {:.1}% XR {}", self.cpu_load * 100.0, self.xruns))
-                    .size(11)
-                    .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::TEXT_MUTED }),
+                text(format!("O{}", self.kb.octave)).size(11).color(theme::TEXT_MUTED),
+                button(text("-").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::OctaveDown),
+                button(text("+").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::OctaveUp),
+                text(format!("V{}", self.kb.velocity)).size(11).color(theme::TEXT_MUTED),
+                button(text("-").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::VelocityDown),
+                button(text("+").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::VelocityUp),
+                container(
+                    text(format!("{:.1}% | XR {}", self.cpu_load * 100.0, self.xruns))
+                        .size(11)
+                        .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::TEXT_MUTED }),
+                )
+                .padding([3, 6])
+                .style(theme::well_style),
             ]
             .spacing(5)
             .align_y(iced::Alignment::Center),
@@ -2012,30 +2033,25 @@ impl TaktApp {
         let mut track_list = column![].spacing(4);
         for t in &self.project.tracks {
             let active = self.selected_track == Some(t.id);
+            let col = theme::track_color(t.color_index);
             track_list = track_list.push(
-                button(text(&t.name).size(12).color(if active {
-                    theme::ACCENT_BLUE
-                } else {
-                    theme::TEXT_PRIMARY
-                }))
-                .on_press(Message::SelectTrack(t.id))
-                .width(Length::Fill),
+                button(text(&t.name).size(12))
+                    .style(theme::btn_track(active, col))
+                    .padding([5, 8])
+                    .on_press(Message::SelectTrack(t.id))
+                    .width(Length::Fill),
             );
         }
 
         let mut inspector_col = column![
+            text("TRACKS").size(11).color(theme::TEXT_MUTED),
             row![
-                text("TRACKS").size(11).color(theme::TEXT_MUTED),
-                space::horizontal(),
+                button(text("+Syn").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::AddSynthTrack),
+                button(text("+Drm").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::AddDrumTrack(false)),
+                button(text("+SF2").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::AddSoundFontTrack),
             ]
-            .align_y(iced::Alignment::Center),
-            row![
-                button("+Syn").on_press(Message::AddSynthTrack),
-                button("+Drm").on_press(Message::AddDrumTrack(false)),
-                button("+SF2").on_press(Message::AddSoundFontTrack),
-            ]
-            .spacing(3),
-            scrollable(track_list).height(Length::Fixed(120.0)),
+            .spacing(4),
+            scrollable(track_list).height(Length::Fixed(128.0)),
             text("CHANNEL STRIP").size(11).color(theme::TEXT_MUTED),
         ]
         .spacing(5);
@@ -2050,11 +2066,18 @@ impl TaktApp {
                 )
                 .push(
                     row![
-                        button(text("M").color(if t.strip.muted { theme::ACCENT_AMBER } else { theme::TEXT_MUTED }))
+                        button(text("M").size(12))
+                            .style(if t.strip.muted { theme::btn_amber } else { theme::btn_neutral })
+                            .padding([4, 10])
                             .on_press(Message::ToggleMute(tid)),
-                        button(text("S").color(if t.solo { theme::ACCENT_GREEN } else { theme::TEXT_MUTED }))
+                        button(text("S").size(12))
+                            .style(if t.solo { theme::btn_green } else { theme::btn_neutral })
+                            .padding([4, 10])
                             .on_press(Message::ToggleSolo(tid)),
-                        button("Del").on_press(Message::DeleteTrack(tid)),
+                        button(text("Del").size(12))
+                            .style(theme::btn_neutral)
+                            .padding([4, 10])
+                            .on_press(Message::DeleteTrack(tid)),
                     ]
                     .spacing(4),
                 )
@@ -2107,9 +2130,11 @@ impl TaktApp {
                         .size(10)
                         .color(theme::TEXT_MUTED),
                     space::horizontal(),
-                    button("Z-").on_press(Message::ZoomOut),
-                    button("Z+").on_press(Message::ZoomIn),
-                    button(if self.drawer_open { "Hide Drawer" } else { "Show Drawer" })
+                    button(text("Z-").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::ZoomOut),
+                    button(text("Z+").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::ZoomIn),
+                    button(text(if self.drawer_open { "Hide Drawer" } else { "Show Drawer" }).size(11))
+                        .style(theme::btn_neutral)
+                        .padding([3, 9])
                         .on_press(Message::ToggleDrawer),
                 ]
                 .spacing(6)
@@ -2126,32 +2151,29 @@ impl TaktApp {
         // Collapsible Bottom Drawer
         let mut center_col = column![timeline_box].spacing(8).height(Length::Fill);
         if self.drawer_open {
-            let tab_bar = row![
-                button(text("Piano Roll").color(if self.drawer_tab == DrawerTab::PianoRoll {
-                    theme::ACCENT_BLUE
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .on_press(Message::SelectDrawerTab(DrawerTab::PianoRoll)),
-                button(text("Automation").color(if self.drawer_tab == DrawerTab::Automation {
-                    theme::ACCENT_BLUE
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .on_press(Message::SelectDrawerTab(DrawerTab::Automation)),
-                button(text("Instrument").color(if self.drawer_tab == DrawerTab::Instrument {
-                    theme::ACCENT_BLUE
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .on_press(Message::SelectDrawerTab(DrawerTab::Instrument)),
+            let mut tab_bar = row![
+                button(text("Piano Roll").size(12))
+                    .style(if self.drawer_tab == DrawerTab::PianoRoll { theme::btn_blue } else { theme::btn_neutral })
+                    .padding([4, 10])
+                    .on_press(Message::SelectDrawerTab(DrawerTab::PianoRoll)),
+                button(text("Automation").size(12))
+                    .style(if self.drawer_tab == DrawerTab::Automation { theme::btn_blue } else { theme::btn_neutral })
+                    .padding([4, 10])
+                    .on_press(Message::SelectDrawerTab(DrawerTab::Automation)),
+                button(text("Instrument & FX").size(12))
+                    .style(if self.drawer_tab == DrawerTab::Instrument { theme::btn_blue } else { theme::btn_neutral })
+                    .padding([4, 10])
+                    .on_press(Message::SelectDrawerTab(DrawerTab::Instrument)),
                 space::horizontal(),
-                button("Mute Note").on_press(Message::ToggleSelectedNoteMute),
-                button("Del Note").on_press(Message::DeleteSelectedNote),
-                text(&self.notice).size(11).color(theme::ACCENT_AMBER),
             ]
             .spacing(6)
             .align_y(iced::Alignment::Center);
+            if self.drawer_tab == DrawerTab::PianoRoll {
+                tab_bar = tab_bar
+                    .push(button(text("Mute Note").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::ToggleSelectedNoteMute))
+                    .push(button(text("Del Note").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::DeleteSelectedNote));
+            }
+            tab_bar = tab_bar.push(text(&self.notice).size(11).color(theme::ACCENT_AMBER));
 
             let drawer_body: Element<'_, Message> = match self.drawer_tab {
                 DrawerTab::PianoRoll => {
@@ -2270,8 +2292,8 @@ impl TaktApp {
                                     row![
                                         text("16-PAD DRUM SAMPLER").size(12).color(theme::ACCENT_AMBER),
                                         space::horizontal(),
-                                        button("Acoustic Kit").on_press(Message::SwitchDrumKit(false)),
-                                        button("Electronic Kit").on_press(Message::SwitchDrumKit(true)),
+                                        button(text("Acoustic Kit").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(false)),
+                                        button(text("Electronic Kit").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(true)),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
@@ -2287,13 +2309,11 @@ impl TaktApp {
                                             .unwrap_or_else(|| format!("Pad {}", pi + 1));
                                         let sel = self.selected_drum_pad == pi;
                                         prow = prow.push(
-                                            button(text(label).size(11).color(if sel {
-                                                theme::ACCENT_AMBER
-                                            } else {
-                                                theme::TEXT_PRIMARY
-                                            }))
-                                            .on_press(Message::TriggerDrumPad(pi))
-                                            .width(Length::Fill),
+                                            button(text(label).size(11))
+                                                .style(if sel { theme::btn_amber } else { theme::btn_neutral })
+                                                .padding([5, 6])
+                                                .on_press(Message::TriggerDrumPad(pi))
+                                                .width(Length::Fill),
                                         );
                                     }
                                     left_col = left_col.push(prow);
@@ -2303,19 +2323,22 @@ impl TaktApp {
                                     left_col = left_col.push(
                                         row![
                                             text(format!("Pad {} ({}) choke={:?}", pi + 1, pad.name, pad.choke_group)).size(11).color(theme::TEXT_MUTED),
-                                            button(if pad.muted { "Unmute" } else { "Mute" })
+                                            space::horizontal(),
+                                            button(text(if pad.muted { "Unmute" } else { "Mute" }).size(11))
+                                                .style(if pad.muted { theme::btn_amber } else { theme::btn_neutral })
+                                                .padding([3, 8])
                                                 .on_press(Message::DrumPadToggleMute(pi)),
-                                            button("Select").on_press(Message::SelectDrumPad(pi)),
                                         ]
-                                        .spacing(6),
+                                        .spacing(6)
+                                        .align_y(iced::Alignment::Center),
                                     );
                                     left_col = left_col.push(
                                         row![
-                                            text("Gain").width(Length::Fixed(52.0)).size(11),
+                                            text(format!("Gain {:.1}dB", pad.gain_db)).width(Length::Fixed(72.0)).size(10).color(theme::TEXT_MUTED),
                                             slider(-48.0..=12.0, pad.gain_db, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::GainDb as u32, v)),
-                                            text("Pan").width(Length::Fixed(34.0)).size(11),
+                                            text(format!("Pan {:+.2}", pad.pan)).width(Length::Fixed(60.0)).size(10).color(theme::TEXT_MUTED),
                                             slider(-1.0..=1.0, pad.pan, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::Pan as u32, v)),
-                                            text("Tune").width(Length::Fixed(38.0)).size(11),
+                                            text(format!("Tune {:+.0}st", pad.tune_semitones)).width(Length::Fixed(64.0)).size(10).color(theme::TEXT_MUTED),
                                             slider(-24.0..=24.0, pad.tune_semitones, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::TuneSemitones as u32, v)),
                                         ]
                                         .spacing(6)
@@ -2338,18 +2361,18 @@ impl TaktApp {
                                     row![
                                         text("SOUNDFONT PLAYER (SF2)").size(12).color(theme::ACCENT_GREEN),
                                         space::horizontal(),
-                                        button("Load .sf2").on_press(Message::LoadCustomSoundFont),
+                                        button(text("Load .sf2").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::LoadCustomSoundFont),
                                     ]
                                     .align_y(iced::Alignment::Center),
                                 );
                                 left_col = left_col.push(
                                     row![
                                         text(format!("Bank {bank}")).size(12),
-                                        button("B-").on_press(Message::SoundFontBankChanged(bank.saturating_sub(1))),
-                                        button("B+").on_press(Message::SoundFontBankChanged(bank.saturating_add(1))),
+                                        button(text("-").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontBankChanged(bank.saturating_sub(1))),
+                                        button(text("+").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontBankChanged(bank.saturating_add(1))),
                                         text(format!("Program {program}")).size(12),
-                                        button("P-").on_press(Message::SoundFontProgramChanged(program.saturating_sub(1))),
-                                        button("P+").on_press(Message::SoundFontProgramChanged(program.saturating_add(1).min(127))),
+                                        button(text("-").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontProgramChanged(program.saturating_sub(1))),
+                                        button(text("+").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontProgramChanged(program.saturating_add(1).min(127))),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
@@ -2387,9 +2410,14 @@ impl TaktApp {
                                             theme::ACCENT_RED
                                         }),
                                         space::horizontal(),
-                                        button(if ed_open { "Close UI" } else { "Open UI" })
+                                        button(text(if ed_open { "Close UI" } else { "Open UI" }).size(11))
+                                            .style(if ed_open { theme::btn_blue } else { theme::btn_neutral })
+                                            .padding([4, 9])
                                             .on_press(Message::ToggleClapEditor(dev_id)),
-                                        button("Save State").on_press(Message::SaveClapStates),
+                                        button(text("Save").size(11))
+                                            .style(theme::btn_neutral)
+                                            .padding([4, 9])
+                                            .on_press(Message::SaveClapStates),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
@@ -2425,12 +2453,12 @@ impl TaktApp {
                     let mut fx_col = column![
                         text("INSERT EFFECTS").size(12).color(theme::ACCENT_BLUE),
                         row![
-                            button("+Filt").on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
-                            button("+EQ").on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
-                            button("+Cmp").on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
-                            button("+Dly").on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
-                            button("+Rev").on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
-                            button("+Drv").on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
+                            button(text("+Filt").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
+                            button(text("+EQ").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
+                            button(text("+Cmp").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
+                            button(text("+Dly").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
+                            button(text("+Rev").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
+                            button(text("+Drv").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
                         ]
                         .spacing(3),
                     ]
@@ -2450,9 +2478,14 @@ impl TaktApp {
                                                 theme::TEXT_PRIMARY
                                             }),
                                             space::horizontal(),
-                                            button(if fx.bypassed { "Off" } else { "On" })
+                                            button(text(if fx.bypassed { "Off" } else { "On" }).size(10))
+                                                .style(if fx.bypassed { theme::btn_neutral } else { theme::btn_green })
+                                                .padding([2, 7])
                                                 .on_press(Message::ToggleEffectBypass(fx_id)),
-                                            button("X").on_press(Message::RemoveEffect(fx_id)),
+                                            button(text("X").size(10))
+                                                .style(theme::btn_neutral)
+                                                .padding([2, 6])
+                                                .on_press(Message::RemoveEffect(fx_id)),
                                         ]
                                         .spacing(4)
                                         .align_y(iced::Alignment::Center),
@@ -2486,9 +2519,14 @@ impl TaktApp {
                                             space::horizontal(),
                                             button(if ed_open { "Hide" } else { "UI" })
                                                 .on_press(Message::ToggleClapEditor(fx_id)),
-                                            button(if fx.bypassed { "Off" } else { "On" })
+                                            button(text(if fx.bypassed { "Off" } else { "On" }).size(10))
+                                                .style(if fx.bypassed { theme::btn_neutral } else { theme::btn_green })
+                                                .padding([2, 7])
                                                 .on_press(Message::ToggleEffectBypass(fx_id)),
-                                            button("X").on_press(Message::RemoveEffect(fx_id)),
+                                            button(text("X").size(10))
+                                                .style(theme::btn_neutral)
+                                                .padding([2, 6])
+                                                .on_press(Message::RemoveEffect(fx_id)),
                                         ]
                                         .spacing(3)
                                         .align_y(iced::Alignment::Center),
@@ -2517,35 +2555,35 @@ impl TaktApp {
                         }
                     }
                     if !self.scanned_plugins.is_empty() {
-                        let clap_insts: Vec<String> = self
+                        let clap_insts: Vec<ClapChoice> = self
                             .scanned_plugins
                             .iter()
                             .filter(|p| p.is_instrument)
-                            .map(|p| p.id.clone())
+                            .map(|p| ClapChoice { id: p.id.clone(), name: p.name.clone() })
                             .collect();
-                        let clap_fxs: Vec<String> = self
+                        let clap_fxs: Vec<ClapChoice> = self
                             .scanned_plugins
                             .iter()
                             .filter(|p| !p.is_instrument)
-                            .map(|p| p.id.clone())
+                            .map(|p| ClapChoice { id: p.id.clone(), name: p.name.clone() })
                             .collect();
                         if !clap_insts.is_empty() {
                             fx_col = fx_col.push(
-                                pick_list(clap_insts, None::<String>, Message::AddClapInstrument)
+                                pick_list(clap_insts, None::<ClapChoice>, Message::AddClapInstrument)
                                     .placeholder("+ CLAP Inst"),
                             );
                         }
                         if !clap_fxs.is_empty() {
                             fx_col = fx_col.push(
-                                pick_list(clap_fxs, None::<String>, Message::AddClapEffect)
+                                pick_list(clap_fxs, None::<ClapChoice>, Message::AddClapEffect)
                                     .placeholder("+ CLAP FX"),
                             );
                         }
                     }
 
                     row![
-                        scrollable(left_col).height(Length::Fill),
-                        scrollable(fx_col).height(Length::Fill),
+                        scrollable(container(left_col).padding([0, 12])).height(Length::Fill).width(Length::FillPortion(3)),
+                        scrollable(container(fx_col).padding([0, 10])).height(Length::Fill).width(Length::FillPortion(2)),
                     ]
                     .spacing(12)
                     .height(Length::Fill)
@@ -2645,7 +2683,17 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
-    iced::application(TaktApp::new, TaktApp::update, TaktApp::view)
+    let open_folder = args
+        .iter()
+        .position(|a| a == "--open")
+        .and_then(|pos| args.get(pos + 1))
+        .map(PathBuf::from);
+    let _ = TaktApp::new;
+    iced::application(
+        move || TaktApp::new_with_open(open_folder.clone()),
+        TaktApp::update,
+        TaktApp::view,
+    )
         .title("Takt DAW")
         .subscription(TaktApp::subscription)
         .window_size(Size::new(1360.0, 820.0))

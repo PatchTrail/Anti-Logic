@@ -589,7 +589,7 @@ impl ClapHostedInstance {
                 .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY),
         )
         .map_err(|e| format!("X11 create_window failed: {e}"))?;
-        let title = format!("Takt — {}", self.plugin_name);
+        let title = format!("Takt - {}", self.plugin_name);
         let _ = conn.change_property8(
             PropMode::REPLACE,
             win_id,
@@ -597,6 +597,18 @@ impl ClapHostedInstance {
             AtomEnum::STRING,
             title.as_bytes(),
         );
+        if let (Some(net_wm_name), Some(utf8_string)) = (
+            conn.intern_atom(false, b"_NET_WM_NAME").ok().and_then(|c| c.reply().ok()),
+            conn.intern_atom(false, b"UTF8_STRING").ok().and_then(|c| c.reply().ok()),
+        ) {
+            let _ = conn.change_property8(
+                PropMode::REPLACE,
+                win_id,
+                net_wm_name.atom,
+                utf8_string.atom,
+                title.as_bytes(),
+            );
+        }
         let _ = conn.map_window(win_id);
         // Phase 0 critical fix: sync X11 before plugin opens its own Xlib connection for set_parent().
         conn.sync().map_err(|e| format!("X11 sync failed: {e}"))?;

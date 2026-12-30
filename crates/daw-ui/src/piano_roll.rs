@@ -10,8 +10,8 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 const KEYS_W: f32 = 46.0;
 const VEL_LANE_H: f32 = 46.0;
 const PB_LANE_H: f32 = 38.0;
-const LOW_PITCH: i32 = 36; // C2
-const HIGH_PITCH: i32 = 84; // C6
+const LOW_PITCH: i32 = 48; // C3
+const HIGH_PITCH: i32 = 77; // F5 (crisp 30-row studio view)
 
 #[derive(Debug, Clone)]
 pub enum PianoRollMsg {
@@ -318,9 +318,9 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             if p % 12 == 0 {
                 frame.fill_text(Text {
                     content: Self::note_name(p as u8),
-                    position: Point::new(4.0, y),
-                    color: Color::BLACK,
-                    size: 9.0.into(),
+                    position: Point::new(4.0, (y - 1.5).max(0.0)),
+                    color: Color::from_rgb(0.08, 0.09, 0.12),
+                    size: 9.5.into(),
                     ..Text::default()
                 });
             }
