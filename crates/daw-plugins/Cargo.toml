@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 daw-core.workspace = true
+daw-engine.workspace = true
 clack-host.workspace = true
 clack-extensions.workspace = true
 x11rb.workspace = true
