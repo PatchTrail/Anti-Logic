@@ -122,7 +122,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             section_heading("Piano Roll, Drum Editor & Automation"),
             bullet("Purpose of Piano Roll", "The Piano Roll edits MIDI notes inside the selected region. Vertical axis = pitch (or drum pad names on drum tracks); horizontal axis = bars and beats. Brightness shows velocity."),
             bullet("Adding & Moving Notes", "Click empty grid to add a note. Drag a note body to move it in pitch/time. Drag a note's right edge to resize its length. Right-click deletes a note; middle-click mutes/unmutes it."),
-            bullet("Drum Track Auto-Framing", "Selecting a drum track automatically locks the editor to MIDI 36-51 and displays real pad names (Kick, Rim, Snare, CHH, OHH, Crash, Ride) on the left keys."),
+            bullet("Drum Track Auto-Framing", "Selecting a drum track locks the Piano Roll to MIDI 36-51 with real pad names, auto-maps Musical Typing to Octave 2 (A-P), and maps 1-8 / Numpad 1-8 to Pads 1-8, Shift+1-8 or F1-F8 (for keyboards where Fn+1..8 emit F1..F8) to Pads 9-16, and 9 / F9 to toggle Acoustic vs. Electronic kits."),
             bullet("Velocity & Pitch Bend", "Drag inside the VELOCITY lollipop lane to adjust how hard notes hit (green soft, amber medium, red accent). Drag the PITCH BEND lane for smooth pitch sweeps."),
             bullet("Automation Curves", "Switch to the Automation tab, choose a Target (Track Gain, Pan, Synth/FX/CLAP param) and Curve shape (Linear, Step, EaseIn, EaseOut). Click to add nodes, drag to reshape, right-click to delete."),
         ]
@@ -131,7 +131,9 @@ pub fn render_manual<'a, M: Clone + 'a>(
 
         ManualSection::KeysAndCli => column![
             section_heading("Typing Keyboard & Command-Line Tools"),
-            bullet("Play with PC Keys", "While focus is not in a text input, the typing keyboard plays the selected track live. Use O-/O+ in the Control Bar for octave and V-/V+ for velocity."),
+            bullet("Play with PC Keys", "While focus is not in a text input, the typing keyboard plays the selected track live. Toggle the bottom 'Keys' strip next to O-/O+ V-/V+ to see every QWERTY-to-note keycap light up in real time (and click keys to audition)."),
+            bullet("CLAP Plugin Browser", "Click 'CLAP' in the Control Bar to scan and open the Plugin Browser modal with one-click + New Track, Use on Track, + Track FX, and + Master FX buttons. Use the filter box and All (N) toggle inside Instrument & FX to tune deep plugin parameters."),
+            bullet("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to adjust Master Gain/Pan and insert or edit master-bus effects."),
             bullet("Panic (! Button)", "Immediately silences all stuck notes and clears held typing keys. Losing window focus also triggers automatic All-Notes-Off."),
             bullet("Open a Project", "anti-logic --open /path/to/ProjectFolder"),
             bullet("Headless WAV Bounce", "anti-logic --bounce /path/to/ProjectFolder /path/to/output.wav"),

@@ -112,11 +112,46 @@ impl TypingKeyboard {
         self.held.drain().map(|(_, p)| p).collect()
     }
 
+    pub fn held_pitches(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = self.held.values().copied().collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    pub fn note_name(pitch: u8) -> String {
+        const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        let name = NAMES[(pitch % 12) as usize];
+        let oct = (pitch as i32 / 12) - 1;
+        format!("{name}{oct}")
+    }
+
     #[cfg(test)]
     pub fn held_count(&self) -> usize {
         self.held.len()
     }
 }
+
+/// Ordered 17-semitone typing-keyboard layout (`semitone_offset`, `keycap`, `is_black`).
+pub const TYPING_KEYS_LAYOUT: &[(i8, &str, bool)] = &[
+    (0, "A", false),
+    (1, "W", true),
+    (2, "S", false),
+    (3, "E", true),
+    (4, "D", false),
+    (5, "F", false),
+    (6, "T", true),
+    (7, "G", false),
+    (8, "Y", true),
+    (9, "H", false),
+    (10, "U", true),
+    (11, "J", false),
+    (12, "K", false),
+    (13, "O", true),
+    (14, "L", false),
+    (15, "P", true),
+    (16, ";", false),
+];
 
 #[cfg(test)]
 mod tests {

@@ -4,8 +4,10 @@
 
 mod audio_files;
 mod automation_view;
+mod clap_browser;
 mod icons;
 mod keyboard;
+mod keys_strip;
 mod kits;
 mod manual;
 mod piano_roll;
@@ -39,6 +41,7 @@ use iced::widget::{
 use iced::window::Event as WinEvent;
 use iced::{Element, Length, Point, Rectangle, Renderer, Size, Subscription, Theme};
 use keyboard::{KeyAction, TypingKeyboard};
+use keys_strip::{KeysStripCanvas, KeysStripMsg};
 use piano_roll::{PianoRollCanvas, PianoRollMsg};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -216,13 +219,29 @@ enum Message {
     OctaveUp,
     VelocityDown,
     VelocityUp,
-    // CLAP plugins (Phase 4)
+    ToggleKeysStrip,
+    KeysStrip(KeysStripMsg),
+    // CLAP plugins & browser
     ScanClapPlugins,
+    ToggleClapBrowser,
     AddClapInstrument(ClapChoice),
     AddClapEffect(ClapChoice),
+    AddClapMasterEffect(ClapChoice),
     ToggleClapEditor(DeviceId),
     ClapParamChanged(DeviceId, u32, f32),
+    ClapFilterChanged(String),
+    ClearClapFilter,
+    ClapFilterSubmit,
+    ToggleClapShowAll,
     SaveClapStates,
+    // Master Bus FX
+    SetFxScopeMaster(bool),
+    MasterGainChanged(f32),
+    MasterPanChanged(f32),
+    AddMasterEffect(EffectParams),
+    ToggleMasterEffectBypass(DeviceId),
+    RemoveMasterEffect(DeviceId),
+    MasterEffectParamChanged(DeviceId, u32, f32),
     // View & drawer / docking / manual
     ZoomIn,
     ZoomOut,
@@ -383,6 +402,13 @@ struct TaktApp {
     cursor_pos: Point,
     manual_open: bool,
     manual_section: manual::ManualSection,
+    keys_strip_open: bool,
+    prev_melodic_oct: Option<i8>,
+    last_note_label: String,
+    clap_browser_open: bool,
+    clap_param_filter: String,
+    clap_show_all_params: bool,
+    fx_scope_master: bool,
     drawer_tab: DrawerTab,
     piano_low_pitch: i32,
     scroll_x_beats: f32,
@@ -481,6 +507,13 @@ impl TaktApp {
             cursor_pos: Point::ORIGIN,
             manual_open: false,
             manual_section: manual::ManualSection::Layout,
+            keys_strip_open: true,
+            prev_melodic_oct: None,
+            last_note_label: "--".into(),
+            clap_browser_open: false,
+            clap_param_filter: String::new(),
+            clap_show_all_params: false,
+            fx_scope_master: false,
             drawer_tab: DrawerTab::PianoRoll,
             piano_low_pitch: 48,
             scroll_x_beats: 0.0,
@@ -528,7 +561,15 @@ impl TaktApp {
             Some(DeviceKind::DrumSampler { .. })
         ) {
             self.piano_low_pitch = 36;
+            // Auto-map typing keyboard to Oct 2 (MIDI 36..51 = Pads 1..16!)
+            if self.prev_melodic_oct.is_none() {
+                self.prev_melodic_oct = Some(self.kb.octave);
+            }
+            self.kb.octave = 2;
             return;
+        }
+        if let Some(prev) = self.prev_melodic_oct.take() {
+            self.kb.octave = prev;
         }
         let clip_opt = self
             .selected_clip
@@ -851,7 +892,7 @@ impl TaktApp {
                             )
                         {
                             let _ = inst_clap.load_state(state);
-                            let params = inst_clap.params(32);
+                            let params = inst_clap.params(512);
                             if let Ok(proc) = inst_clap.activate_processor(DEFAULT_SR) {
                                 let lat = proc.latency_samples();
                                 self.device_latencies.insert(inst.id, lat);
@@ -889,7 +930,7 @@ impl TaktApp {
                             )
                         {
                             let _ = inst_clap.load_state(state);
-                            let params = inst_clap.params(32);
+                            let params = inst_clap.params(512);
                             if let Ok(mut proc) = inst_clap.activate_processor(DEFAULT_SR) {
                                 let lat = proc.latency_samples();
                                 self.device_latencies.insert(fx.id, lat);
@@ -1412,7 +1453,7 @@ impl TaktApp {
                         };
                         match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, true) {
                             Ok(mut inst_clap) => {
-                                let params = inst_clap.params(32);
+                                let params = inst_clap.params(512);
                                 match inst_clap.activate_processor(DEFAULT_SR) {
                                     Ok(proc) => {
                                         let dev_id = self.ids.device();
@@ -1978,13 +2019,173 @@ impl TaktApp {
                     self.notice = "daw-scan binary not found next to anti-logic executable.".into();
                 }
             }
+            Message::ToggleClapBrowser => {
+                if self.clap_browser_open {
+                    self.clap_browser_open = false;
+                } else {
+                    if self.scanned_plugins.is_empty()
+                        && let Some(bin) = daw_plugins::locate_scanner_binary()
+                    {
+                        let (plugins, failures) = daw_plugins::scan_all_out_of_process(&bin);
+                        self.notice = if failures.is_empty() {
+                            format!("Scanned {} CLAP plugin(s)", plugins.len())
+                        } else {
+                            format!("Found {} CLAP ({} skipped)", plugins.len(), failures.len())
+                        };
+                        self.scanned_plugins = plugins;
+                    }
+                    self.clap_browser_open = true;
+                }
+            }
+            Message::ClapFilterChanged(s) => {
+                self.kb.enabled = s.is_empty();
+                self.clap_param_filter = s;
+            }
+            Message::ClearClapFilter => {
+                self.clap_param_filter.clear();
+                self.kb.enabled = true;
+            }
+            Message::ClapFilterSubmit => {
+                self.kb.enabled = true;
+            }
+            Message::ToggleClapShowAll => {
+                self.clap_show_all_params = !self.clap_show_all_params;
+            }
+            Message::SetFxScopeMaster(is_master) => {
+                self.fx_scope_master = is_master;
+            }
+            Message::MasterGainChanged(v) => {
+                self.project.master.gain_db = v;
+                if let Some(a) = &mut self.audio {
+                    a.send_snapshot(Arc::new(ArrangementSnapshot::compile(
+                        &self.project,
+                        DEFAULT_SR,
+                        &self.audio_assets,
+                        &self.device_latencies,
+                    )));
+                }
+                self.dirty = true;
+            }
+            Message::MasterPanChanged(v) => {
+                self.project.master.pan = v;
+                self.push_snapshot();
+            }
+            Message::AddMasterEffect(params) => {
+                let before = self.project.clone();
+                let dev_id = self.ids.device();
+                if let Some(a) = &mut self.audio {
+                    a.install_processor(
+                        dev_id,
+                        LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                            params,
+                            DEFAULT_SR as f32,
+                        ))),
+                    );
+                }
+                self.project.master.effects.push(Device {
+                    id: dev_id,
+                    bypassed: false,
+                    kind: DeviceKind::BuiltinEffect(params),
+                });
+                self.fx_scope_master = true;
+                self.drawer_open = true;
+                self.drawer_tab = DrawerTab::Instrument;
+                self.commit_edit("Add Master Effect", before);
+            }
+            Message::ToggleMasterEffectBypass(fx_id) => {
+                let before = self.project.clone();
+                if let Some(fx) = self.project.master.effects.iter_mut().find(|d| d.id == fx_id) {
+                    fx.bypassed = !fx.bypassed;
+                }
+                self.commit_edit("Toggle Master Effect Bypass", before);
+            }
+            Message::RemoveMasterEffect(fx_id) => {
+                let before = self.project.clone();
+                self.project.master.effects.retain(|d| d.id != fx_id);
+                self.commit_edit("Remove Master Effect", before);
+            }
+            Message::MasterEffectParamChanged(fx_id, param_id, val) => {
+                if let Some(fx) = self.project.master.effects.iter_mut().find(|d| d.id == fx_id)
+                    && let DeviceKind::BuiltinEffect(ref mut p) = fx.kind
+                {
+                    p.set(param_id, val);
+                }
+                if let Some(a) = &mut self.audio {
+                    a.send_param(ParamId::Device { device: fx_id, param: param_id }, val);
+                }
+                self.dirty = true;
+            }
+            Message::AddClapMasterEffect(choice) => {
+                let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
+                    return iced::Task::none();
+                };
+                match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, false) {
+                    Ok(mut inst_clap) => {
+                        let params = inst_clap.params(512);
+                        match inst_clap.activate_processor(DEFAULT_SR) {
+                            Ok(proc) => {
+                                let before = self.project.clone();
+                                let dev_id = self.ids.device();
+                                self.device_latencies.insert(dev_id, proc.latency_samples());
+                                if let Some(a) = &mut self.audio {
+                                    a.install_processor(dev_id, LiveProcessorPayload::External(Box::new(proc)));
+                                }
+                                let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
+                                self.clap_params.insert(dev_id, params);
+                                self.clap_instances.insert(dev_id, inst_clap);
+                                self.project.master.effects.push(Device {
+                                    id: dev_id,
+                                    bypassed: false,
+                                    kind: DeviceKind::Clap {
+                                        plugin_id: meta.id,
+                                        plugin_name: meta.name,
+                                        state: Vec::new(),
+                                        param_values: pvals,
+                                    },
+                                });
+                                self.fx_scope_master = true;
+                                self.drawer_open = true;
+                                self.drawer_tab = DrawerTab::Instrument;
+                                self.clap_browser_open = false;
+                                self.commit_edit("Add Master CLAP Effect", before);
+                            }
+                            Err(e) => self.notice = e,
+                        }
+                    }
+                    Err(e) => self.notice = e,
+                }
+            }
+            Message::ToggleKeysStrip => self.keys_strip_open = !self.keys_strip_open,
+            Message::KeysStrip(kmsg) => match kmsg {
+                KeysStripMsg::Press(pitch) => {
+                    self.last_note_label = format!("{} v{}", TypingKeyboard::note_name(pitch), self.kb.velocity);
+                    if let Some(tid) = self.selected_track
+                        && let Some(a) = &mut self.audio
+                    {
+                        a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: self.kb.velocity });
+                    }
+                    if self.recording && self.playing {
+                        self.record_note_on(pitch, self.kb.velocity);
+                    }
+                }
+                KeysStripMsg::Release(pitch) => {
+                    if let Some(tid) = self.selected_track
+                        && let Some(a) = &mut self.audio
+                    {
+                        a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
+                    }
+                    if self.recording_notes.contains_key(&pitch) {
+                        self.record_note_off(pitch);
+                    }
+                }
+            },
             Message::AddClapInstrument(choice) => {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
                 match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, true) {
                     Ok(mut inst_clap) => {
-                        let params = inst_clap.params(32);
+                        let params = inst_clap.params(512);
                         match inst_clap.activate_processor(DEFAULT_SR) {
                             Ok(proc) => {
                                 let before = self.project.clone();
@@ -2044,7 +2245,7 @@ impl TaktApp {
                 };
                 match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, false) {
                     Ok(mut inst_clap) => {
-                        let params = inst_clap.params(32);
+                        let params = inst_clap.params(512);
                         match inst_clap.activate_processor(DEFAULT_SR) {
                             Ok(proc) => {
                                 let before = self.project.clone();
@@ -2316,7 +2517,9 @@ impl TaktApp {
                     self.selected_clip = Some(cid);
                     self.drawer_open = true;
                     self.drawer_tab = DrawerTab::PianoRoll;
+                    self.sync_drafts();
                     self.commit_edit("Create MIDI Clip", before);
+                    self.invalidate_timeline();
                 }
                 TimelineMsg::ScrollX(x) => {
                     self.scroll_x_beats = x;
@@ -2471,18 +2674,104 @@ impl TaktApp {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     self.drag_handle = DragHandle::None;
                 }
-                Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, .. }) => {
-                    if let KeyAction::NoteOn { pitch, velocity } =
-                        self.kb.handle_press(physical_key, repeat)
+                Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, modifiers, .. }) => {
+                    // On Drum tracks, Digit/Numpad 1-8 trigger Pads 1-8, Shift+1-8 trigger Pads 9-16,
+                    // and 9 toggles Acoustic <-> Electronic kit! (Fn is firmware-only on Linux.)
+                    let is_drum_track = self.selected_track.is_some_and(|tid| {
+                        self.project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .is_some_and(|t| matches!(t.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. })))
+                    });
+                    if is_drum_track && self.kb.enabled && !repeat
+                        && let iced::keyboard::key::Physical::Code(code) = physical_key
                     {
-                        if let Some(tid) = self.selected_track
-                            && let Some(a) = &mut self.audio
-                        {
-                            a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity });
+                        use iced::keyboard::key::Code;
+                        let pad_base: Option<u8> = match code {
+                            Code::Digit1 | Code::Numpad1 => Some(0),
+                            Code::Digit2 | Code::Numpad2 => Some(1),
+                            Code::Digit3 | Code::Numpad3 => Some(2),
+                            Code::Digit4 | Code::Numpad4 => Some(3),
+                            Code::Digit5 | Code::Numpad5 => Some(4),
+                            Code::Digit6 | Code::Numpad6 => Some(5),
+                            Code::Digit7 | Code::Numpad7 => Some(6),
+                            Code::Digit8 | Code::Numpad8 => Some(7),
+                            // Support keyboards whose Fn+1..8 emit F1..F8 directly.
+                            Code::F1 => Some(8),
+                            Code::F2 => Some(9),
+                            Code::F3 => Some(10),
+                            Code::F4 => Some(11),
+                            Code::F5 => Some(12),
+                            Code::F6 => Some(13),
+                            Code::F7 => Some(14),
+                            Code::F8 => Some(15),
+                            Code::Digit9 | Code::Numpad9 | Code::F9 => {
+                                let is_elec = self.selected_track.is_some_and(|tid| {
+                                    self.project
+                                        .tracks
+                                        .iter()
+                                        .find(|t| t.id == tid)
+                                        .is_some_and(|t| matches!(
+                                            t.instrument.as_ref().map(|d| &d.kind),
+                                            Some(DeviceKind::DrumSampler { pads }) if pads.iter().any(|p| p.name.contains("808"))
+                                        ))
+                                });
+                                return self.update(Message::SwitchDrumKit(!is_elec));
+                            }
+                            _ => None,
+                        };
+                        if let Some(base) = pad_base {
+                            let idx = if base >= 8 {
+                                base
+                            } else {
+                                base + if modifiers.shift() { 8 } else { 0 }
+                            };
+                            let pitch = DRUM_BASE_NOTE + idx;
+                            let pad_name = self.selected_track.and_then(|tid| {
+                                self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
+                                    Some(DeviceKind::DrumSampler { pads }) => pads.iter().find(|p| p.index == idx).map(|p| p.name.clone()),
+                                    _ => None,
+                                })
+                            }).unwrap_or_else(|| format!("Pad {}", idx + 1));
+                            self.selected_drum_pad = idx;
+                            self.last_note_label = format!("{pad_name} v{}", self.kb.velocity);
+                            if let Some(tid) = self.selected_track
+                                && let Some(a) = &mut self.audio
+                            {
+                                a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: self.kb.velocity });
+                            }
+                            if self.recording && self.playing {
+                                self.record_note_on(pitch, self.kb.velocity);
+                            }
+                            return iced::Task::none();
                         }
-                        if self.recording && self.playing {
-                            self.record_note_on(pitch, velocity);
+                    }
+                    match self.kb.handle_press(physical_key, repeat) {
+                        KeyAction::NoteOn { pitch, velocity } => {
+                            let label = if is_drum_track && (36..=51).contains(&pitch) {
+                                self.selected_track.and_then(|tid| {
+                                    self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
+                                        Some(DeviceKind::DrumSampler { pads }) => pads.iter().find(|p| p.index == pitch - 36).map(|p| p.name.clone()),
+                                        _ => None,
+                                    })
+                                }).unwrap_or_else(|| TypingKeyboard::note_name(pitch))
+                            } else {
+                                TypingKeyboard::note_name(pitch)
+                            };
+                            self.last_note_label = format!("{label} v{velocity}");
+                            if let Some(tid) = self.selected_track
+                                && let Some(a) = &mut self.audio
+                            {
+                                a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity });
+                            }
+                            if self.recording && self.playing {
+                                self.record_note_on(pitch, velocity);
+                            }
                         }
+                        KeyAction::OctaveChanged(o) => self.notice = format!("Octave: {o}"),
+                        KeyAction::VelocityChanged(v) => self.notice = format!("Velocity: {v}"),
+                        _ => {}
                     }
                 }
                 Event::Keyboard(KbEvent::KeyReleased { physical_key, .. }) => {
@@ -2601,7 +2890,22 @@ impl TaktApp {
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::Undo, theme::TEXT_SECONDARY, Message::Undo, theme::btn_ghost, [5, 6]),
             icon_btn(IconKind::Redo, theme::TEXT_SECONDARY, Message::Redo, theme::btn_ghost, [5, 6]),
-            icon_label_btn(IconKind::Plugin, "CLAP", theme::LCD_TEAL, Message::ScanClapPlugins, theme::btn_control),
+            button(
+                row![
+                    icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
+                    text(if self.scanned_plugins.is_empty() {
+                        "CLAP".to_string()
+                    } else {
+                        format!("CLAP ({})", self.scanned_plugins.len())
+                    })
+                    .size(11),
+                ]
+                .spacing(4)
+                .align_y(iced::Alignment::Center),
+            )
+            .style(if self.clap_browser_open { theme::btn_blue } else { theme::btn_control })
+            .padding([5, 8])
+            .on_press(Message::ToggleClapBrowser),
         ]
         .spacing(4)
         .align_y(iced::Alignment::Center);
@@ -2676,6 +2980,15 @@ impl TaktApp {
                 ]
                 .spacing(2)
                 .align_x(iced::Alignment::Center),
+                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
+                column![
+                    text("NOTE").size(8).color(theme::LCD_MUTED),
+                    text(&self.last_note_label)
+                        .size(11)
+                        .color(theme::LCD_TEAL),
+                ]
+                .spacing(2)
+                .align_x(iced::Alignment::Center),
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center),
@@ -2690,6 +3003,13 @@ impl TaktApp {
             text(format!("V{}", self.kb.velocity)).size(10).color(theme::TEXT_MUTED),
             button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityDown),
             button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityUp),
+            icon_label_btn(
+                IconKind::SoundFontKeys,
+                "Keys",
+                if self.keys_strip_open { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                Message::ToggleKeysStrip,
+                theme::btn_tab(self.keys_strip_open),
+            ),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 7]),
             icon_label_btn(
@@ -3118,6 +3438,7 @@ impl TaktApp {
                         } else {
                             (self.piano_low_pitch, (self.piano_low_pitch + 27).min(108))
                         };
+                        let held_pitches = self.kb.held_pitches();
                         Element::from(
                             Canvas::new(PianoRollCanvas {
                                 track_id: tid,
@@ -3129,6 +3450,7 @@ impl TaktApp {
                                 low_pitch: lo,
                                 high_pitch: hi,
                                 drum_pads,
+                                active_pitches: held_pitches,
                             })
                             .width(Length::Fill)
                             .height(Length::Fill),
@@ -3289,7 +3611,7 @@ impl TaktApp {
                                     let pi = pad.index;
                                     card = card.push(
                                         row![
-                                            text(format!("Pad {} ({}) choke={:?}", pi + 1, pad.name, pad.choke_group)).size(10.5).color(theme::TEXT_MUTED),
+                                            text(format!("Pad {} ({}) choke={:?}  |  Keys: 1-8 / Numpad 1-8 · Shift+1-8 (9-16) · 9 Switch Kit · A-P", pi + 1, pad.name, pad.choke_group)).size(10).color(theme::TEXT_MUTED),
                                             space::horizontal(),
                                             button(text(if pad.muted { "Unmute" } else { "Mute" }).size(10.5))
                                                 .style(theme::btn_mute(pad.muted))
@@ -3424,16 +3746,47 @@ impl TaktApp {
                                         text("Plugin missing — saved state preserved safely.").size(10.5).color(theme::ACCENT_YELLOW),
                                     );
                                 } else if let Some(params) = self.clap_params.get(&dev_id) {
-                                    for p in params.iter().take(12) {
+                                    let q = self.clap_param_filter.trim().to_lowercase();
+                                    let filtered: Vec<&ClapParamInfo> = params
+                                        .iter()
+                                        .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+                                        .collect();
+                                    let show_limit = if self.clap_show_all_params { filtered.len() } else { 12 };
+                                    card = card.push(
+                                        row![
+                                            text_input("Filter params...", &self.clap_param_filter)
+                                                .style(theme::text_input_style)
+                                                .on_input(Message::ClapFilterChanged)
+                                                .on_submit(Message::ClapFilterSubmit)
+                                                .size(10.5)
+                                                .padding([3, 7])
+                                                .width(Length::Fill),
+                                            button(text("Clear").size(9.5))
+                                                .style(theme::btn_ghost)
+                                                .padding([3, 6])
+                                                .on_press(Message::ClearClapFilter),
+                                            button(text(if self.clap_show_all_params {
+                                                "Top 12".to_string()
+                                            } else {
+                                                format!("All ({})", filtered.len())
+                                            }).size(9.5))
+                                                .style(theme::btn_control)
+                                                .padding([3, 7])
+                                                .on_press(Message::ToggleClapShowAll),
+                                        ]
+                                        .spacing(4)
+                                        .align_y(iced::Alignment::Center),
+                                    );
+                                    for p in filtered.into_iter().take(show_limit) {
                                         let pid = p.id;
                                         card = card.push(
                                             row![
-                                                text(&p.name).width(Length::Fixed(110.0)).size(10.5).color(theme::TEXT_SECONDARY),
+                                                text(&p.name).width(Length::Fixed(130.0)).size(10.5).color(theme::TEXT_SECONDARY),
                                                 slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(dev_id, pid, v))
                                                     .style(theme::slider_style(accent)),
                                                 container(text(format!("{:.2}", p.current)).size(9.5).color(theme::LCD_TEAL))
                                                     .padding([2, 5])
-                                                    .width(Length::Fixed(50.0))
+                                                    .width(Length::Fixed(52.0))
                                                     .style(theme::well_style),
                                             ]
                                             .spacing(6)
@@ -3455,29 +3808,68 @@ impl TaktApp {
                         );
                     }
 
-                    // Right column: Logic Pro-style Insert Effects Chain
+                    // Right column: Track FX | Master Bus scope switcher + always-visible CLAP card
                     let mut fx_col = column![
                         row![
                             icon(IconKind::SmartControls, 13.0, theme::LCD_TEAL),
-                            text("INSERT EFFECTS").size(11.5).color(theme::TEXT_PRIMARY),
+                            text(if self.fx_scope_master { "MASTER BUS FX" } else { "TRACK INSERT FX" })
+                                .size(11.5)
+                                .color(theme::TEXT_PRIMARY),
+                            space::horizontal(),
+                            button(text("Track").size(10))
+                                .style(theme::btn_tab(!self.fx_scope_master))
+                                .padding([3, 8])
+                                .on_press(Message::SetFxScopeMaster(false)),
+                            button(text("Master").size(10))
+                                .style(theme::btn_tab(self.fx_scope_master))
+                                .padding([3, 8])
+                                .on_press(Message::SetFxScopeMaster(true)),
                         ]
-                        .spacing(5)
+                        .spacing(4)
                         .align_y(iced::Alignment::Center),
-                        row![
-                            button(text("+Filt").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
-                            button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
-                            button(text("+Cmp").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
-                            button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
-                            button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
-                            button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
-                        ]
-                        .spacing(3),
                     ]
                     .spacing(6)
                     .width(Length::FillPortion(2));
 
-                    if let Some(t) = sel_track {
-                        for fx in &t.strip.effects {
+                    if self.fx_scope_master {
+                        fx_col = fx_col
+                            .push(
+                                container(
+                                    column![
+                                        row![
+                                            text("MASTER GAIN").size(9).color(theme::TEXT_MUTED),
+                                            space::horizontal(),
+                                            text(format!("{:+.1} dB", self.project.master.gain_db)).size(10).color(theme::LCD_TEAL),
+                                        ],
+                                        slider(-24.0..=6.0, self.project.master.gain_db, Message::MasterGainChanged)
+                                            .step(0.5_f32)
+                                            .style(theme::fader_style),
+                                        row![
+                                            text("MASTER PAN").size(9).color(theme::TEXT_MUTED),
+                                            space::horizontal(),
+                                            text(format!("{:+.2}", self.project.master.pan)).size(10).color(theme::TEXT_SECONDARY),
+                                        ],
+                                        slider(-1.0..=1.0, self.project.master.pan, Message::MasterPanChanged)
+                                            .step(0.01_f32)
+                                            .style(theme::slider_style(theme::LCD_TEAL)),
+                                    ]
+                                    .spacing(4),
+                                )
+                                .padding(8)
+                                .style(theme::card_style),
+                            )
+                            .push(
+                                row![
+                                    button(text("+Filt").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_filter())),
+                                    button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_eq())),
+                                    button(text("+Cmp").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_compressor())),
+                                    button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_delay())),
+                                    button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_reverb())),
+                                    button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_drive())),
+                                ]
+                                .spacing(3),
+                            );
+                        for fx in &self.project.master.effects {
                             let fx_id = fx.id;
                             match &fx.kind {
                                 DeviceKind::BuiltinEffect(params) => {
@@ -3486,17 +3878,13 @@ impl TaktApp {
                                             icon_btn(
                                                 IconKind::Power,
                                                 if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
-                                                Message::ToggleEffectBypass(fx_id),
+                                                Message::ToggleMasterEffectBypass(fx_id),
                                                 if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                 [3, 5],
                                             ),
-                                            text(params.kind_name()).size(11.5).color(if fx.bypassed {
-                                                theme::TEXT_MUTED
-                                            } else {
-                                                theme::TEXT_PRIMARY
-                                            }),
+                                            text(params.kind_name()).size(11.5).color(if fx.bypassed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY }),
                                             space::horizontal(),
-                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
                                         ]
                                         .spacing(6)
                                         .align_y(iced::Alignment::Center),
@@ -3508,8 +3896,8 @@ impl TaktApp {
                                         card = card.push(
                                             row![
                                                 text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
-                                                slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v))
-                                                    .style(theme::slider_style(theme::ACCENT_BLUE)),
+                                                slider(d.min..=d.max, val, move |v| Message::MasterEffectParamChanged(fx_id, pid, v))
+                                                    .style(theme::slider_style(theme::ACCENT_YELLOW)),
                                                 container(text(format!("{val:.1}")).size(9.5).color(theme::LCD_TEAL))
                                                     .padding([1, 4])
                                                     .width(Length::Fixed(46.0))
@@ -3529,24 +3917,14 @@ impl TaktApp {
                                             icon_btn(
                                                 IconKind::Power,
                                                 if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
-                                                Message::ToggleEffectBypass(fx_id),
+                                                Message::ToggleMasterEffectBypass(fx_id),
                                                 if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                 [3, 5],
                                             ),
-                                            text(format!("CLAP: {plugin_name}")).size(11).color(if loaded {
-                                                theme::TEXT_PRIMARY
-                                            } else {
-                                                theme::ACCENT_RED
-                                            }),
+                                            text(format!("CLAP: {plugin_name}")).size(11).color(if loaded { theme::TEXT_PRIMARY } else { theme::ACCENT_RED }),
                                             space::horizontal(),
-                                            icon_btn(
-                                                IconKind::ExternalUi,
-                                                if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY },
-                                                Message::ToggleClapEditor(fx_id),
-                                                if ed_open { theme::btn_blue } else { theme::btn_neutral },
-                                                [3, 5],
-                                            ),
-                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                            icon_btn(IconKind::ExternalUi, if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY }, Message::ToggleClapEditor(fx_id), if ed_open { theme::btn_blue } else { theme::btn_neutral }, [3, 5]),
+                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
                                         ]
                                         .spacing(4)
                                         .align_y(iced::Alignment::Center),
@@ -3577,7 +3955,144 @@ impl TaktApp {
                                 _ => {}
                             }
                         }
+                    } else {
+                        fx_col = fx_col.push(
+                            row![
+                                button(text("+Filt").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
+                                button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
+                                button(text("+Cmp").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
+                                button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
+                                button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
+                                button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
+                            ]
+                            .spacing(3),
+                        );
+
+                        if let Some(t) = sel_track {
+                            for fx in &t.strip.effects {
+                                let fx_id = fx.id;
+                                match &fx.kind {
+                                    DeviceKind::BuiltinEffect(params) => {
+                                        let mut card = column![
+                                            row![
+                                                icon_btn(
+                                                    IconKind::Power,
+                                                    if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                    Message::ToggleEffectBypass(fx_id),
+                                                    if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
+                                                    [3, 5],
+                                                ),
+                                                text(params.kind_name()).size(11.5).color(if fx.bypassed {
+                                                    theme::TEXT_MUTED
+                                                } else {
+                                                    theme::TEXT_PRIMARY
+                                                }),
+                                                space::horizontal(),
+                                                icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                            ]
+                                            .spacing(6)
+                                            .align_y(iced::Alignment::Center),
+                                        ]
+                                        .spacing(4);
+                                        for d in params.descriptors() {
+                                            let val = params.get(d.id).unwrap_or(d.default);
+                                            let pid = d.id;
+                                            card = card.push(
+                                                row![
+                                                    text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
+                                                    slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v))
+                                                        .style(theme::slider_style(theme::ACCENT_BLUE)),
+                                                    container(text(format!("{val:.1}")).size(9.5).color(theme::LCD_TEAL))
+                                                        .padding([1, 4])
+                                                        .width(Length::Fixed(46.0))
+                                                        .style(theme::well_style),
+                                                ]
+                                                .spacing(5)
+                                                .align_y(iced::Alignment::Center),
+                                            );
+                                        }
+                                        fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
+                                    }
+                                    DeviceKind::Clap { plugin_name, .. } => {
+                                        let ed_open = self.clap_instances.get(&fx_id).is_some_and(|c| c.is_editor_open());
+                                        let loaded = self.clap_instances.contains_key(&fx_id);
+                                        let mut card = column![
+                                            row![
+                                                icon_btn(
+                                                    IconKind::Power,
+                                                    if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                    Message::ToggleEffectBypass(fx_id),
+                                                    if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
+                                                    [3, 5],
+                                                ),
+                                                text(format!("CLAP: {plugin_name}")).size(11).color(if loaded {
+                                                    theme::TEXT_PRIMARY
+                                                } else {
+                                                    theme::ACCENT_RED
+                                                }),
+                                                space::horizontal(),
+                                                icon_btn(
+                                                    IconKind::ExternalUi,
+                                                    if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY },
+                                                    Message::ToggleClapEditor(fx_id),
+                                                    if ed_open { theme::btn_blue } else { theme::btn_neutral },
+                                                    [3, 5],
+                                                ),
+                                                icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                            ]
+                                            .spacing(4)
+                                            .align_y(iced::Alignment::Center),
+                                        ]
+                                        .spacing(4);
+                                        if !loaded {
+                                            card = card.push(text("Missing — state preserved").size(10).color(theme::ACCENT_YELLOW));
+                                        } else if let Some(params) = self.clap_params.get(&fx_id) {
+                                            for p in params.iter().take(6) {
+                                                let pid = p.id;
+                                                card = card.push(
+                                                    row![
+                                                        text(&p.name).width(Length::Fixed(86.0)).size(10).color(theme::TEXT_SECONDARY),
+                                                        slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(fx_id, pid, v))
+                                                            .style(theme::slider_style(theme::LCD_TEAL)),
+                                                        container(text(format!("{:.2}", p.current)).size(9.5).color(theme::LCD_TEAL))
+                                                            .padding([1, 4])
+                                                            .width(Length::Fixed(44.0))
+                                                            .style(theme::well_style),
+                                                    ]
+                                                    .spacing(4)
+                                                    .align_y(iced::Alignment::Center),
+                                                );
+                                            }
+                                        }
+                                        fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
+
+                    // Always-visible CLAP Plugins card (no hidden dropdowns!)
+                    let mut clap_card = column![
+                        row![
+                            icon(IconKind::ClapPlug, 12.0, theme::LCD_TEAL),
+                            text(if self.scanned_plugins.is_empty() {
+                                "CLAP PLUGINS".to_string()
+                            } else {
+                                format!("CLAP PLUGINS ({})", self.scanned_plugins.len())
+                            })
+                            .size(10.5)
+                            .color(theme::TEXT_PRIMARY),
+                            space::horizontal(),
+                            button(text(if self.scanned_plugins.is_empty() { "Scan..." } else { "Browse..." }).size(10))
+                                .style(theme::btn_control)
+                                .padding([3, 8])
+                                .on_press(Message::ToggleClapBrowser),
+                        ]
+                        .spacing(5)
+                        .align_y(iced::Alignment::Center),
+                    ]
+                    .spacing(5);
                     if !self.scanned_plugins.is_empty() {
                         let clap_insts: Vec<ClapChoice> = self
                             .scanned_plugins
@@ -3592,24 +4107,31 @@ impl TaktApp {
                             .map(|p| ClapChoice { id: p.id.clone(), name: p.name.clone() })
                             .collect();
                         if !clap_insts.is_empty() {
-                            fx_col = fx_col.push(
+                            clap_card = clap_card.push(
                                 pick_list(clap_insts, None::<ClapChoice>, Message::AddClapInstrument)
                                     .style(theme::pick_list_style)
                                     .menu_style(theme::menu_style)
-                                    .text_size(11)
-                                    .placeholder("+ CLAP Inst"),
+                                    .text_size(10.5)
+                                    .placeholder("+ Add CLAP Instrument Track...")
+                                    .width(Length::Fill),
                             );
                         }
                         if !clap_fxs.is_empty() {
-                            fx_col = fx_col.push(
-                                pick_list(clap_fxs, None::<ClapChoice>, Message::AddClapEffect)
+                            clap_card = clap_card.push(
+                                pick_list(clap_fxs, None::<ClapChoice>, if self.fx_scope_master { Message::AddClapMasterEffect } else { Message::AddClapEffect })
                                     .style(theme::pick_list_style)
                                     .menu_style(theme::menu_style)
-                                    .text_size(11)
-                                    .placeholder("+ CLAP FX"),
+                                    .text_size(10.5)
+                                    .placeholder(if self.fx_scope_master { "+ Add Master CLAP Effect..." } else { "+ Add Track CLAP Effect..." })
+                                    .width(Length::Fill),
                             );
                         }
+                    } else {
+                        clap_card = clap_card.push(
+                            text("Click Scan... to discover installed CLAP synths & effects.").size(9.5).color(theme::TEXT_MUTED),
+                        );
                     }
+                    fx_col = fx_col.push(container(clap_card).padding(8).style(theme::well_style));
 
                     row![
                         scrollable(container(left_col).padding([0, 10]))
@@ -3701,6 +4223,43 @@ impl TaktApp {
         let insp_min = self.inspector_open && matches!(self.inspector_mode, PanelMode::Minimized);
         let ed_min = self.drawer_open && matches!(self.editor_mode, PanelMode::Minimized);
         let mut base_col = column![topbar, workspace].height(Length::Fill);
+        if self.keys_strip_open {
+            let strip_accent = sel_track
+                .map(|t| theme::track_color(t.color_index))
+                .unwrap_or(theme::ACCENT_BLUE);
+            let drum_labels = sel_track.and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
+                Some(DeviceKind::DrumSampler { pads }) => {
+                    let mut v = vec![String::new(); 16];
+                    for p in pads {
+                        if (p.index as usize) < 16 {
+                            v[p.index as usize] = p.name.clone();
+                        }
+                    }
+                    Some(v)
+                }
+                _ => None,
+            });
+            let held_now = self.kb.held_pitches();
+            base_col = base_col.push(
+                container(
+                    Element::from(
+                        Canvas::new(KeysStripCanvas {
+                            octave: self.kb.octave,
+                            velocity: self.kb.velocity,
+                            held_pitches: held_now,
+                            accent: strip_accent,
+                            drum_labels,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fixed(62.0)),
+                    )
+                    .map(Message::KeysStrip),
+                )
+                .padding([2, 8])
+                .width(Length::Fill)
+                .style(theme::topbar_style),
+            );
+        }
         if insp_min || ed_min {
             let mut rail = row![text("DOCK:").size(9.5).color(theme::TEXT_MUTED)].spacing(6).align_y(iced::Alignment::Center);
             if insp_min {
@@ -3774,6 +4333,30 @@ impl TaktApp {
                 ]
                 .width(Length::Fill)
                 .height(Length::Fill),
+            );
+        }
+
+        if self.clap_browser_open {
+            let has_track = self.selected_track.is_some();
+            layers = layers.push(
+                container(clap_browser::render_clap_browser(
+                    &self.scanned_plugins,
+                    has_track,
+                    Message::ScanClapPlugins,
+                    Message::ToggleClapBrowser,
+                    |id, name| Message::AddClapInstrument(ClapChoice { id, name }),
+                    |id, name| Message::SwitchTrackInstrument(InstrumentChoice::Clap(ClapChoice { id, name })),
+                    |id, name| Message::AddClapEffect(ClapChoice { id, name }),
+                    |id, name| Message::AddClapMasterEffect(ClapChoice { id, name }),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
+                    ..Default::default()
+                }),
             );
         }
 

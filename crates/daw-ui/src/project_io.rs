@@ -78,7 +78,7 @@ pub fn default_autosave_dir() -> PathBuf {
     } else if let Ok(home) = std::env::var("HOME") {
         PathBuf::from(home).join(".local/share/anti-logic/autosave")
     } else {
-        PathBuf::from("/tmp/anti-logic-autosave")
+        std::env::temp_dir().join("anti-logic-autosave")
     }
 }
 

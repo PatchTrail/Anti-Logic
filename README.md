@@ -6,7 +6,7 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.2.1)
+## Highlights (v1.3.0)
 
 - **Cohesive Logic Pro-inspired dark UI (`daw-ui` / `anti-logic`)**:
   - Neutral pro-audio graphite theme (`theme.rs`) applied uniformly across every widget, slider, fader cap, recessed LCD display, dropdown menu, scrollbar, and popup.
@@ -15,6 +15,9 @@ A native Linux digital audio workstation written in Rust, inspired by Logic Pro'
   - Left Inspector Channel Strip with track list, blue **M**ute / yellow **S**olo toggles, brushed-silver volume fader, pan control, and 16-segment dual LED Stereo Out meter.
   - Multi-layer cached Timeline with accurate time-signature bar lines (`4/4`, `3/4`, `6/8`), yellow Cycle bar, white Playhead pentagon, inline track headers with `M`/`S`, vertical track scrolling + scrollbar (plus auto-scroll on track selection), rounded regions, waveform peaks, and overlap warnings.
   - Adobe Audition-style full-arrangement Overview Minimap above the Timeline + `Fit` zoom button.
+  - Collapsible bottom **Musical Typing Keyboard** visualizer strip (`Keys` toggle) displaying exact QWERTY-to-note keycaps (`A`..`;`, `W/E/T/Y/U/O/P`), lighting up live presses in the active track color, mirroring held rows in the Piano Roll, and showing the last played note in the LCD.
+  - **`CLAP (N)` Plugin Browser** popover with one-click `+ New Track`, `Use on Track`, `+ Track FX`, and `+ Master FX` actions, always-visible CLAP card in `Instrument & FX`, and searchable/expandable CLAP Controls (`params(512)` + `Top 12` / `All`).
+  - **Master Bus FX** rack switcher (`Track` | `Master`) inside `Instrument & FX` for live Master Gain/Pan and master-bus insert effects.
   - Draggable horizontal/vertical splitters, dockable/undockable/minimizable Inspector & Editor panels with smart space checks on redock, `+ Add Track` / `Instrument` / SoundFont `Preset` dropdowns, and an interactive built-in User Manual (`? Guide`).
   - Auto-framed Piano Roll: drum tracks automatically lock to `36..=51` with real pad names (`Kick`, `Rim`, `Snare`, `CHH`, `OHH`, `Crash`, etc.); melodic tracks auto-center on notes with vertical scroll and octave shift buttons, velocity lollipop lane, and pitch-bend curve.
   - Automation editor with `Step`/`Linear`/`EaseIn`/`EaseOut` curves and translucent yellow fill.
@@ -28,7 +31,19 @@ A native Linux digital audio workstation written in Rust, inspired by Logic Pro'
   - 32 bundled stereo 48 kHz 24-bit WAV drum samples (`assets/drums/acoustic/`, `assets/drums/electronic/`).
   - Optional GeneralUser GS v2.0.3 SoundFont fetched via `scripts/fetch-assets.sh` (resolves from `~/.local/share/anti-logic/bundled/` or legacy `~/.local/share/takt/bundled/`).
 
-## Build & Run
+## Quick Install (Any Linux Distro)
+
+```bash
+git clone https://github.com/PatchTrail/Anti-Logic.git
+cd Anti-Logic
+./scripts/install.sh
+```
+
+`scripts/install.sh` detects `pacman` (Arch/CachyOS), `apt` (Debian/Ubuntu), `dnf` (Fedora), or `zypper` (openSUSE), checks/installs missing build & audio dependencies (only prompting for `sudo` when needed), installs Rust via `rustup.rs` if missing, copies the CC0 drum kits & fetches GeneralUser GS v2.0.3 once into `~/.local/share/anti-logic/bundled/`, builds release binaries (`anti-logic` and `daw-scan`), and installs icons + desktop launcher into `~/.local/`.
+
+Pass `--yes` for non-interactive setup, `--skip-deps` to manage packages manually, or `--skip-soundfont` to skip the optional 32 MB GeneralUser GS download.
+
+## Manual Build & Run
 
 ```bash
 # Optional: fetch GeneralUser GS v2.0.3 SoundFont

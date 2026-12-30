@@ -559,81 +559,91 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 frame.stroke(&badge, Stroke::default().with_color(Color { a: 0.65, ..accent }).with_width(1.0));
                 draw_icon(frame, track_icon_kind(track), Point::new(16.0, y + 16.0), 16.0, accent);
 
-                // Track title & subtitle
-                frame.fill_text(Text {
-                    content: track.name.clone(),
-                    position: Point::new(42.0, y + 10.0),
-                    color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
-                    size: 12.5.into(),
-                    ..Text::default()
-                });
-                let inst_lbl = track
-                    .instrument
-                    .as_ref()
-                    .map(|d| d.display_name())
-                    .unwrap_or_else(|| "Audio".into());
-                frame.fill_text(Text {
-                    content: inst_lbl,
-                    position: Point::new(42.0, y + 26.0),
-                    color: theme::TEXT_MUTED,
-                    size: 10.0.into(),
-                    ..Text::default()
-                });
+                // Track title & subtitle (clipped cleanly beneath ruler)
+                if y + 10.0 >= RULER_HEIGHT {
+                    frame.fill_text(Text {
+                        content: track.name.clone(),
+                        position: Point::new(42.0, y + 10.0),
+                        color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
+                        size: 12.5.into(),
+                        ..Text::default()
+                    });
+                }
+                if y + 26.0 >= RULER_HEIGHT {
+                    let inst_lbl = track
+                        .instrument
+                        .as_ref()
+                        .map(|d| d.display_name())
+                        .unwrap_or_else(|| "Audio".into());
+                    frame.fill_text(Text {
+                        content: inst_lbl,
+                        position: Point::new(42.0, y + 26.0),
+                        color: theme::TEXT_MUTED,
+                        size: 10.0.into(),
+                        ..Text::default()
+                    });
+                }
 
                 // Inline Logic Pro M (blue) and S (yellow) buttons
                 let mr = mute_btn_rect(y);
-                let mp = rounded_rect(mr.x, mr.y, mr.width, mr.height, 3.0);
-                frame.fill(
-                    &mp,
-                    if track.strip.muted { theme::ACCENT_BLUE } else { Color::from_rgb(0.135, 0.135, 0.148) },
-                );
-                frame.stroke(
-                    &mp,
-                    Stroke::default()
-                        .with_color(if track.strip.muted { Color::from_rgb(0.45, 0.72, 1.0) } else { theme::BORDER_SUBTLE })
-                        .with_width(1.0),
-                );
-                frame.fill_text(Text {
-                    content: "M".into(),
-                    position: Point::new(mr.x + 6.5, mr.y + 3.0),
-                    color: if track.strip.muted { Color::WHITE } else { theme::TEXT_SECONDARY },
-                    size: 10.0.into(),
-                    ..Text::default()
-                });
+                if mr.y >= RULER_HEIGHT {
+                    let mp = rounded_rect(mr.x, mr.y, mr.width, mr.height, 3.0);
+                    frame.fill(
+                        &mp,
+                        if track.strip.muted { theme::ACCENT_BLUE } else { Color::from_rgb(0.135, 0.135, 0.148) },
+                    );
+                    frame.stroke(
+                        &mp,
+                        Stroke::default()
+                            .with_color(if track.strip.muted { Color::from_rgb(0.45, 0.72, 1.0) } else { theme::BORDER_SUBTLE })
+                            .with_width(1.0),
+                    );
+                    frame.fill_text(Text {
+                        content: "M".into(),
+                        position: Point::new(mr.x + 6.5, mr.y + 3.0),
+                        color: if track.strip.muted { Color::WHITE } else { theme::TEXT_SECONDARY },
+                        size: 10.0.into(),
+                        ..Text::default()
+                    });
+                }
 
                 let sr = solo_btn_rect(y);
-                let sp = rounded_rect(sr.x, sr.y, sr.width, sr.height, 3.0);
-                frame.fill(
-                    &sp,
-                    if track.solo { theme::ACCENT_YELLOW } else { Color::from_rgb(0.135, 0.135, 0.148) },
-                );
-                frame.stroke(
-                    &sp,
-                    Stroke::default()
-                        .with_color(if track.solo { Color::from_rgb(1.0, 0.90, 0.50) } else { theme::BORDER_SUBTLE })
-                        .with_width(1.0),
-                );
-                frame.fill_text(Text {
-                    content: "S".into(),
-                    position: Point::new(sr.x + 7.5, sr.y + 3.0),
-                    color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::TEXT_SECONDARY },
-                    size: 10.0.into(),
-                    ..Text::default()
-                });
+                if sr.y >= RULER_HEIGHT {
+                    let sp = rounded_rect(sr.x, sr.y, sr.width, sr.height, 3.0);
+                    frame.fill(
+                        &sp,
+                        if track.solo { theme::ACCENT_YELLOW } else { Color::from_rgb(0.135, 0.135, 0.148) },
+                    );
+                    frame.stroke(
+                        &sp,
+                        Stroke::default()
+                            .with_color(if track.solo { Color::from_rgb(1.0, 0.90, 0.50) } else { theme::BORDER_SUBTLE })
+                            .with_width(1.0),
+                    );
+                    frame.fill_text(Text {
+                        content: "S".into(),
+                        position: Point::new(sr.x + 7.5, sr.y + 3.0),
+                        color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::TEXT_SECONDARY },
+                        size: 10.0.into(),
+                        ..Text::default()
+                    });
+                }
 
                 // Subtle gain badge on right side of track header
-                let gain_lbl = if track.strip.gain_db <= -59.0 {
-                    "-inf".into()
-                } else {
-                    format!("{:+.1}dB", track.strip.gain_db)
-                };
-                frame.fill_text(Text {
-                    content: gain_lbl,
-                    position: Point::new(124.0, y + 46.0),
-                    color: theme::TEXT_MUTED,
-                    size: 9.5.into(),
-                    ..Text::default()
-                });
+                if y + 46.0 >= RULER_HEIGHT {
+                    let gain_lbl = if track.strip.gain_db <= -59.0 {
+                        "-inf".into()
+                    } else {
+                        format!("{:+.1}dB", track.strip.gain_db)
+                    };
+                    frame.fill_text(Text {
+                        content: gain_lbl,
+                        position: Point::new(124.0, y + 46.0),
+                        color: theme::TEXT_MUTED,
+                        size: 9.5.into(),
+                        ..Text::default()
+                    });
+                }
 
                 // Bottom separator
                 frame.stroke(
@@ -782,20 +792,22 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             ..base_color
                         },
                     );
-                    frame.fill_text(Text {
-                        content: if clip.name().is_empty() {
-                            match clip {
-                                Clip::Midi { .. } => "MIDI Region".into(),
-                                Clip::Audio { .. } => "Audio Region".into(),
-                            }
-                        } else {
-                            clip.name().to_string()
-                        },
-                        position: Point::new(clipped_x + 6.0, y + 2.0),
-                        color: if track.strip.muted { theme::TEXT_MUTED } else { Color::from_rgb(0.06, 0.07, 0.09) },
-                        size: 10.5.into(),
-                        ..Text::default()
-                    });
+                    if y + 2.0 >= RULER_HEIGHT {
+                        frame.fill_text(Text {
+                            content: if clip.name().is_empty() {
+                                match clip {
+                                    Clip::Midi { .. } => "MIDI Region".into(),
+                                    Clip::Audio { .. } => "Audio Region".into(),
+                                }
+                            } else {
+                                clip.name().to_string()
+                            },
+                            position: Point::new(clipped_x + 6.0, y + 2.0),
+                            color: if track.strip.muted { theme::TEXT_MUTED } else { Color::from_rgb(0.06, 0.07, 0.09) },
+                            size: 10.5.into(),
+                            ..Text::default()
+                        });
+                    }
 
                     // Region preview (MIDI bars or mirrored stereo waveform)
                     match clip {

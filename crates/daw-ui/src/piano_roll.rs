@@ -51,6 +51,7 @@ pub struct PianoRollCanvas<'a> {
     pub low_pitch: i32,
     pub high_pitch: i32,
     pub drum_pads: Option<&'a [DrumPad]>,
+    pub active_pitches: Vec<u8>,
 }
 
 fn note_rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
@@ -364,7 +365,10 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         for p in self.low_pitch..=self.high_pitch {
             let y = RULER_H + (self.high_pitch - p) as f32 * rh;
             let is_black = matches!(p % 12, 1 | 3 | 6 | 8 | 10);
-            let row_bg = if self.drum_pads.is_some() {
+            let is_active = self.active_pitches.contains(&(p as u8));
+            let row_bg = if is_active {
+                Color { a: 0.24, ..self.accent }
+            } else if self.drum_pads.is_some() {
                 if p % 2 == 0 {
                     Color::from_rgb(0.118, 0.118, 0.128)
                 } else {
@@ -406,7 +410,13 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 frame.fill_rectangle(
                     Point::new(0.0, y),
                     Size::new(KEYS_W, rh),
-                    if is_black { Color::from_rgb(0.135, 0.135, 0.148) } else { Color::from_rgb(0.82, 0.82, 0.85) },
+                    if is_active {
+                        self.accent
+                    } else if is_black {
+                        Color::from_rgb(0.135, 0.135, 0.148)
+                    } else {
+                        Color::from_rgb(0.82, 0.82, 0.85)
+                    },
                 );
                 if p % 12 == 0 {
                     frame.fill_text(Text {

@@ -59,7 +59,7 @@ Command: `./target/debug/pipewire_spike 2`
 - `Fixed(256)`: 373 callbacks / 2 s, `min=256, max=256`, `max gap=5.48 ms`, 0 late callbacks.
 - Thread scheduling obtained via `cpal` alone: `SCHED_OTHER`, `rt_priority=0`, `nice=-4`.
   - `cpal`'s `realtime-dbus` emitted: `Failed to promote audio thread to real-time priority: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable` (no `rtkit-daemon`).
-  - `/etc/security/limits.d/20-audio.conf` and `99-realtime-privileges.conf` grant `@audio` `rtprio 99` and `nice -11`, and `taha` is in group `audio`.
+  - `/etc/security/limits.d/20-audio.conf` and `99-realtime-privileges.conf` grant `@audio` `rtprio 99` and `nice -11` when the user is in group `audio`.
 - **Actionable findings:**
   1. `daw-audio` must distinguish non-fatal RT-promotion messages from real audio errors/xruns.
   2. `daw-audio` should log the actual scheduling policy/priority/nice obtained inside the callback and attempt a direct `pthread_setschedparam(SCHED_FIFO, ...)` fallback if `realtime-dbus` did not elevate the thread.
