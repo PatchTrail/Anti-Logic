@@ -11,14 +11,14 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.2.1"
 edition = "2024"
 license = "MIT"
 authors = ["PatchTrail"]
-repository = "https://github.com/PatchTrail/takt-daw"
+repository = "https://github.com/PatchTrail/Anti-Logic"
 
 [workspace.dependencies]
-iced = { version = "0.14.0", features = ["wgpu", "canvas", "crisp"] }
+iced = { version = "0.14.0", features = ["wgpu", "canvas", "crisp", "image"] }
 cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
 rtrb = "0.3.6"
 symphonia = { version = "0.6.1", features = ["wav", "flac", "pcm"] }

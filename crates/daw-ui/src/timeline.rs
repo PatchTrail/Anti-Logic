@@ -1,26 +1,218 @@
-//! Multi-track timeline canvas with separate cached layers for grid, clips, and playhead.
-//! Draws only visible regions, marks audio clip overlaps, and supports seeking & clip dragging.
+//! Logic Pro-inspired multi-track timeline canvas with separate cached layers for
+//! grid/headers, rounded regions, and dynamic playhead/cycle bar.
+//! Supports accurate time signatures (4/4, 3/4, 6/8), inline track M/S toggles,
+//! instrument vector icons, waveform peaks, and overlap warnings.
 
+use crate::icons::{IconKind, draw_icon};
 use crate::theme;
-use daw_core::{AssetKind, Clip, ClipId, Project, TICKS_PER_QUARTER, TempoMap, Tick, TrackId};
+use daw_core::{AssetKind, Clip, ClipId, DeviceKind, Project, TICKS_PER_QUARTER, TempoMap, Tick, TrackId};
 use iced::mouse;
-use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Path, Stroke, Text};
+use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, LineJoin, Path, Stroke, Text};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 use std::collections::HashMap;
 
-pub const RULER_HEIGHT: f32 = 28.0;
-pub const TRACK_HEIGHT: f32 = 68.0;
-pub const HEADER_WIDTH: f32 = 128.0;
+pub const RULER_HEIGHT: f32 = 30.0;
+pub const TRACK_HEIGHT: f32 = 70.0;
+pub const HEADER_WIDTH: f32 = 184.0;
 
 #[derive(Debug, Clone)]
 pub enum TimelineMsg {
     Seek(Tick),
     SelectTrack(TrackId),
+    ToggleMute(TrackId),
+    ToggleSolo(TrackId),
     SelectClip(TrackId, ClipId),
     DragClipTo { track: TrackId, clip: ClipId, start: Tick },
     EndClipDrag,
     CreateMidiClip { track: TrackId, start: Tick },
     ScrollX(f32),
+    ScrollY(f32),
+    OverviewJump { center_beats: f32 },
+    OverviewSeek(Tick),
+}
+
+/// Adobe Audition-style full-arrangement overview minimap showing all tracks,
+/// regions, loop range, playhead, and the currently visible timeline viewport box.
+#[derive(Default)]
+pub struct OverviewState {
+    dragging: bool,
+}
+
+pub struct TimelineOverviewCanvas<'a> {
+    pub project: &'a Project,
+    pub tempo_map: &'a TempoMap,
+    pub sample_rate: u32,
+    pub playhead_tick: Tick,
+    pub scroll_x_beats: f32,
+    pub visible_beats: f32,
+    pub total_beats: f32,
+}
+
+impl<'a> TimelineOverviewCanvas<'a> {
+    fn clip_len_beats(&self, clip: &Clip) -> f32 {
+        match clip {
+            Clip::Midi { length, .. } => length.as_beats_f64() as f32,
+            Clip::Audio {
+                start,
+                asset,
+                source_length,
+                ..
+            } => {
+                let asset_sr = self
+                    .project
+                    .assets
+                    .iter()
+                    .find(|a| a.id == *asset)
+                    .and_then(|a| match a.kind {
+                        AssetKind::Audio { sample_rate, .. } => Some(sample_rate),
+                        _ => None,
+                    })
+                    .unwrap_or(self.sample_rate);
+                let start_s = self.tempo_map.tick_to_samples(*start, self.sample_rate);
+                let dur_s = (*source_length as f64 * self.sample_rate as f64
+                    / asset_sr.max(1) as f64)
+                    .round() as u64;
+                let end_tick = self.tempo_map.samples_to_tick(start_s + dur_s, self.sample_rate);
+                (end_tick - *start).as_beats_f64().max(0.05) as f32
+            }
+        }
+    }
+}
+
+impl<'a> canvas::Program<TimelineMsg> for TimelineOverviewCanvas<'a> {
+    type State = OverviewState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<TimelineMsg>> {
+        let total = self.total_beats.max(8.0);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let pos = cursor.position_in(bounds)?;
+                let frac = (pos.x / bounds.width.max(1.0)).clamp(0.0, 1.0);
+                let tick = Tick::from_beats_f64((frac * total) as f64);
+                return Some(Action::publish(TimelineMsg::OverviewSeek(tick)).and_capture());
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let pos = cursor.position_in(bounds)?;
+                state.dragging = true;
+                let frac = (pos.x / bounds.width.max(1.0)).clamp(0.0, 1.0);
+                return Some(Action::publish(TimelineMsg::OverviewJump { center_beats: frac * total }).and_capture());
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.dragging
+                    && let Some(pos) = cursor.position_in(bounds)
+                {
+                    let frac = (pos.x / bounds.width.max(1.0)).clamp(0.0, 1.0);
+                    return Some(Action::publish(TimelineMsg::OverviewJump { center_beats: frac * total }));
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.dragging {
+                    state.dragging = false;
+                    return Some(Action::capture());
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width.max(1.0);
+        let h = bounds.height.max(1.0);
+        let total = self.total_beats.max(8.0);
+
+        frame.fill(&rounded_rect(0.0, 0.0, w, h, 4.0), theme::BG_LCD);
+
+        // Bar grid ticks across the whole song
+        let num = self.project.time_sig.0.max(1) as f32;
+        let den = self.project.time_sig.1.max(1) as f32;
+        let bpb = (num * 4.0 / den).max(1.0);
+        let bars = (total / bpb).ceil() as i32;
+        for b in 0..=bars {
+            let x = (b as f32 * bpb / total) * w;
+            frame.stroke(
+                &Path::line(Point::new(x, 0.0), Point::new(x, h)),
+                Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+                    .with_width(1.0),
+            );
+            if bars <= 32 || b % 4 == 0 {
+                frame.fill_text(Text {
+                    content: format!("{}", b + 1),
+                    position: Point::new(x + 2.0, 1.0),
+                    color: Color::from_rgba(0.65, 0.72, 0.78, 0.45),
+                    size: 8.5.into(),
+                    ..Text::default()
+                });
+            }
+        }
+
+        // Miniature track region lanes
+        let n_tracks = self.project.tracks.len().max(1) as f32;
+        let lane_h = ((h - 10.0) / n_tracks).max(2.0);
+        for (idx, track) in self.project.tracks.iter().enumerate() {
+            let y = 9.0 + idx as f32 * lane_h;
+            let accent = theme::track_color(track.color_index);
+            for clip in &track.clips {
+                let s = clip.start().as_beats_f64() as f32;
+                let len = self.clip_len_beats(clip);
+                let cx = (s / total) * w;
+                let cw = ((len / total) * w).max(2.0);
+                frame.fill_rectangle(
+                    Point::new(cx, y),
+                    Size::new(cw, (lane_h - 0.8).max(1.6)),
+                    Color { a: if track.strip.muted { 0.25 } else { 0.78 }, ..accent },
+                );
+            }
+        }
+
+        // Loop range highlight along top edge
+        if self.project.loop_enabled {
+            let ls = (self.project.loop_start.as_beats_f64() as f32 / total) * w;
+            let le = (self.project.loop_end.as_beats_f64() as f32 / total) * w;
+            if le > ls {
+                frame.fill_rectangle(Point::new(ls, 0.0), Size::new(le - ls, 3.0), theme::ACCENT_YELLOW);
+            }
+        }
+
+        // Current viewport box (bright translucent frame like Adobe Audition)
+        let vx0 = (self.scroll_x_beats / total).clamp(0.0, 1.0) * w;
+        let vw = ((self.visible_beats / total) * w).clamp(10.0, w - vx0);
+        let vp_rect = rounded_rect(vx0 + 0.5, 1.0, (vw - 1.0).max(8.0), h - 2.0, 3.0);
+        frame.fill(&vp_rect, Color::from_rgba(0.88, 0.94, 1.0, 0.12));
+        frame.stroke(
+            &vp_rect,
+            Stroke::default().with_color(Color::from_rgba(0.88, 0.94, 1.0, 0.82)).with_width(1.4),
+        );
+
+        // Playhead line
+        let ph_x = (self.playhead_tick.as_beats_f64() as f32 / total).clamp(0.0, 1.0) * w;
+        frame.stroke(
+            &Path::line(Point::new(ph_x, 0.0), Point::new(ph_x, h)),
+            Stroke::default().with_color(theme::ACCENT_RED).with_width(1.5),
+        );
+
+        frame.stroke(
+            &rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, 4.0),
+            Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+        );
+
+        vec![frame.into_geometry()]
+    }
 }
 
 /// Min/max waveform peaks (downsampled) for fast audio clip rendering.
@@ -61,7 +253,7 @@ impl WaveformPeaks {
 
 #[derive(Default)]
 pub struct TimelineInteraction {
-    dragging_clip: Option<(TrackId, ClipId, f32, Tick)>, // (track, clip, grab_offset_px, orig_start)
+    dragging_clip: Option<(TrackId, ClipId, f32, Tick)>,
     scrubbing_ruler: bool,
 }
 
@@ -70,16 +262,73 @@ pub struct TimelineCanvas<'a> {
     pub tempo_map: &'a TempoMap,
     pub sample_rate: u32,
     pub playhead_tick: Tick,
+    pub recording: bool,
     pub selected_track: Option<TrackId>,
     pub selected_clip: Option<ClipId>,
     pub scroll_x_beats: f32,
+    pub scroll_y_px: f32,
     pub px_per_beat: f32,
     pub grid_cache: &'a Cache,
     pub clips_cache: &'a Cache,
     pub peaks: &'a HashMap<daw_core::AssetId, WaveformPeaks>,
 }
 
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    Path::new(|b| {
+        b.move_to(Point::new(x + r, y));
+        b.line_to(Point::new(x + w - r, y));
+        b.quadratic_curve_to(Point::new(x + w, y), Point::new(x + w, y + r));
+        b.line_to(Point::new(x + w, y + h - r));
+        b.quadratic_curve_to(Point::new(x + w, y + h), Point::new(x + w - r, y + h));
+        b.line_to(Point::new(x + r, y + h));
+        b.quadratic_curve_to(Point::new(x, y + h), Point::new(x, y + h - r));
+        b.line_to(Point::new(x, y + r));
+        b.quadratic_curve_to(Point::new(x, y), Point::new(x + r, y));
+        b.close();
+    })
+}
+
+fn rounded_top_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
+    let r = r.min(w * 0.5).min(h).max(0.0);
+    Path::new(|b| {
+        b.move_to(Point::new(x + r, y));
+        b.line_to(Point::new(x + w - r, y));
+        b.quadratic_curve_to(Point::new(x + w, y), Point::new(x + w, y + r));
+        b.line_to(Point::new(x + w, y + h));
+        b.line_to(Point::new(x, y + h));
+        b.line_to(Point::new(x, y + r));
+        b.quadratic_curve_to(Point::new(x, y), Point::new(x + r, y));
+        b.close();
+    })
+}
+
+fn track_icon_kind(track: &daw_core::Track) -> IconKind {
+    match track.instrument.as_ref().map(|d| &d.kind) {
+        Some(DeviceKind::BuiltinSynth(_)) => IconKind::SynthWave,
+        Some(DeviceKind::DrumSampler { .. }) => IconKind::DrumPads,
+        Some(DeviceKind::SoundFont { .. }) => IconKind::SoundFontKeys,
+        Some(DeviceKind::Clap { .. }) => IconKind::ClapPlug,
+        _ => IconKind::AudioWave,
+    }
+}
+
+fn mute_btn_rect(y: f32) -> Rectangle {
+    Rectangle::new(Point::new(42.0, y + 43.0), Size::new(22.0, 18.0))
+}
+
+fn solo_btn_rect(y: f32) -> Rectangle {
+    Rectangle::new(Point::new(68.0, y + 43.0), Size::new(22.0, 18.0))
+}
+
 impl<'a> TimelineCanvas<'a> {
+    /// Quarter-note beats per musical bar (e.g. 4/4 -> 4.0, 3/4 -> 3.0, 6/8 -> 3.0).
+    fn qbeats_per_bar(&self) -> f32 {
+        let num = self.project.time_sig.0.max(1) as f32;
+        let den = self.project.time_sig.1.max(1) as f32;
+        (num * 4.0 / den).max(1.0)
+    }
+
     fn clip_len_beats(&self, clip: &Clip) -> f32 {
         match clip {
             Clip::Midi { length, .. } => length.as_beats_f64() as f32,
@@ -111,7 +360,6 @@ impl<'a> TimelineCanvas<'a> {
 
     fn x_to_tick(&self, x: f32) -> Tick {
         let beats = ((x - HEADER_WIDTH) / self.px_per_beat + self.scroll_x_beats).max(0.0);
-        // Snap to 1/4 beat (16th note)
         let snapped = (beats * 4.0).round() / 4.0;
         Tick::from_beats_f64(snapped as f64)
     }
@@ -124,7 +372,7 @@ impl<'a> TimelineCanvas<'a> {
         if pos.x < HEADER_WIDTH || pos.y < RULER_HEIGHT {
             return None;
         }
-        let track_idx = ((pos.y - RULER_HEIGHT) / TRACK_HEIGHT) as usize;
+        let track_idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
         let track = self.project.tracks.get(track_idx)?;
         for clip in track.clips.iter().rev() {
             let cx = self.tick_to_x(clip.start());
@@ -134,6 +382,12 @@ impl<'a> TimelineCanvas<'a> {
             }
         }
         None
+    }
+
+    fn max_scroll_y(&self, bounds: Rectangle) -> f32 {
+        let total_h = self.project.tracks.len() as f32 * TRACK_HEIGHT;
+        let view_h = (bounds.height - RULER_HEIGHT).max(1.0);
+        (total_h - view_h + 12.0).max(0.0)
     }
 }
 
@@ -149,14 +403,24 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
     ) -> Option<Action<TimelineMsg>> {
         match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                if let Some(pos) = cursor.position_in(bounds) {
-                    let _ = pos;
-                    let dx = match delta {
-                        mouse::ScrollDelta::Lines { x, y } => if x.abs() > 0.01 { -*x * 2.0 } else { -*y * 1.5 },
-                        mouse::ScrollDelta::Pixels { x, y } => if x.abs() > 0.1 { -*x / 48.0 } else { -*y / 48.0 },
+                if cursor.position_in(bounds).is_some() {
+                    let (dx, dy) = match delta {
+                        mouse::ScrollDelta::Lines { x, y } => (-*x * 2.0, -*y * 42.0),
+                        mouse::ScrollDelta::Pixels { x, y } => (-*x / 48.0, -*y),
                     };
-                    let next = (self.scroll_x_beats + dx).max(0.0);
-                    return Some(Action::publish(TimelineMsg::ScrollX(next)));
+                    if dx.abs() > 0.01 {
+                        let next = (self.scroll_x_beats + dx).max(0.0);
+                        return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
+                    }
+                    let max_y = self.max_scroll_y(bounds);
+                    if max_y > 0.0 && dy.abs() > 0.01 {
+                        let next_y = (self.scroll_y_px + dy).clamp(0.0, max_y);
+                        return Some(Action::publish(TimelineMsg::ScrollY(next_y)).and_capture());
+                    }
+                    if dy.abs() > 0.01 {
+                        let next = (self.scroll_x_beats + dy / 28.0).max(0.0);
+                        return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
+                    }
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -166,8 +430,15 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     return Some(Action::publish(TimelineMsg::Seek(self.x_to_tick(pos.x))).and_capture());
                 }
                 if pos.y >= RULER_HEIGHT && pos.x < HEADER_WIDTH {
-                    let idx = ((pos.y - RULER_HEIGHT) / TRACK_HEIGHT) as usize;
+                    let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
                     if let Some(t) = self.project.tracks.get(idx) {
+                        let y = RULER_HEIGHT + idx as f32 * TRACK_HEIGHT - self.scroll_y_px;
+                        if mute_btn_rect(y).contains(pos) {
+                            return Some(Action::publish(TimelineMsg::ToggleMute(t.id)).and_capture());
+                        }
+                        if solo_btn_rect(y).contains(pos) {
+                            return Some(Action::publish(TimelineMsg::ToggleSolo(t.id)).and_capture());
+                        }
                         return Some(Action::publish(TimelineMsg::SelectTrack(t.id)).and_capture());
                     }
                 }
@@ -176,11 +447,11 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     state.dragging_clip = Some((tid, cid, pos.x - cx, start));
                     return Some(Action::publish(TimelineMsg::SelectClip(tid, cid)).and_capture());
                 } else if pos.y >= RULER_HEIGHT && pos.x >= HEADER_WIDTH {
-                    let idx = ((pos.y - RULER_HEIGHT) / TRACK_HEIGHT) as usize;
+                    let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
                     if let Some(t) = self.project.tracks.get(idx) {
                         let start = self.x_to_tick(pos.x);
-                        let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
-                        let snapped = Tick((start.0 / bar_ticks) * bar_ticks);
+                        let ticks_per_bar = (self.qbeats_per_bar() * TICKS_PER_QUARTER as f32).round() as i64;
+                        let snapped = Tick((start.0 / ticks_per_bar) * ticks_per_bar);
                         return Some(
                             Action::publish(TimelineMsg::CreateMidiClip {
                                 track: t.id,
@@ -230,52 +501,70 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
         let vis_beats = ((bounds.width - HEADER_WIDTH).max(0.0)) / self.px_per_beat;
         let vis_start = self.scroll_x_beats;
         let vis_end = vis_start + vis_beats;
-        let bpb = self.project.time_sig.0.max(1) as i32;
+        let bpb_q = self.qbeats_per_bar().round() as i32;
 
-        // Layer 1: cached grid, ruler, and track lanes
+        // Layer 1: cached ruler, track headers, and lane grid
         let grid = self.grid_cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
+            // Ruler background
             frame.fill_rectangle(
                 Point::ORIGIN,
                 Size::new(bounds.width, RULER_HEIGHT),
-                theme::BG_PANEL_ALT,
+                Color::from_rgb(0.145, 0.145, 0.157),
+            );
+            frame.stroke(
+                &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(bounds.width, RULER_HEIGHT)),
+                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
             );
 
-            // Track lane backgrounds & headers
+            // Track lane backgrounds & Logic Pro-style headers (vertically scrolled)
             for (idx, track) in self.project.tracks.iter().enumerate() {
-                let y = RULER_HEIGHT + idx as f32 * TRACK_HEIGHT;
+                let y = RULER_HEIGHT + idx as f32 * TRACK_HEIGHT - self.scroll_y_px;
+                if y + TRACK_HEIGHT <= RULER_HEIGHT {
+                    continue;
+                }
                 if y > bounds.height {
                     break;
                 }
                 let is_sel = self.selected_track == Some(track.id);
+                let accent = theme::track_color(track.color_index);
+
                 let lane_bg = if is_sel {
-                    Color::from_rgb(0.115, 0.132, 0.172)
+                    Color::from_rgb(0.125, 0.128, 0.140)
                 } else if idx % 2 == 0 {
-                    Color::from_rgb(0.085, 0.094, 0.120)
+                    Color::from_rgb(0.104, 0.104, 0.112)
                 } else {
-                    Color::from_rgb(0.075, 0.082, 0.106)
+                    Color::from_rgb(0.092, 0.092, 0.100)
                 };
                 frame.fill_rectangle(
                     Point::new(HEADER_WIDTH, y),
                     Size::new((bounds.width - HEADER_WIDTH).max(0.0), TRACK_HEIGHT),
                     lane_bg,
                 );
-                frame.fill_rectangle(
-                    Point::new(0.0, y),
-                    Size::new(HEADER_WIDTH, TRACK_HEIGHT),
-                    if is_sel { theme::BG_PANEL_ALT } else { theme::BG_PANEL },
-                );
-                // Color strip
-                frame.fill_rectangle(
-                    Point::new(0.0, y),
-                    Size::new(5.0, TRACK_HEIGHT),
-                    theme::track_color(track.color_index),
-                );
+
+                // Track header surface
+                let hdr_bg = if is_sel {
+                    Color::from_rgb(0.228, 0.228, 0.250)
+                } else {
+                    Color::from_rgb(0.168, 0.168, 0.184)
+                };
+                frame.fill_rectangle(Point::new(0.0, y), Size::new(HEADER_WIDTH, TRACK_HEIGHT), hdr_bg);
+
+                // Left Logic color bar
+                frame.fill_rectangle(Point::new(0.0, y + 1.0), Size::new(5.0, TRACK_HEIGHT - 2.0), accent);
+
+                // Instrument icon badge
+                let badge = rounded_rect(12.0, y + 12.0, 24.0, 24.0, 5.0);
+                frame.fill(&badge, Color { a: 0.24, ..accent });
+                frame.stroke(&badge, Stroke::default().with_color(Color { a: 0.65, ..accent }).with_width(1.0));
+                draw_icon(frame, track_icon_kind(track), Point::new(16.0, y + 16.0), 16.0, accent);
+
+                // Track title & subtitle
                 frame.fill_text(Text {
                     content: track.name.clone(),
-                    position: Point::new(12.0, y + 12.0),
-                    color: theme::TEXT_PRIMARY,
-                    size: 13.0.into(),
+                    position: Point::new(42.0, y + 10.0),
+                    color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
+                    size: 12.5.into(),
                     ..Text::default()
                 });
                 let inst_lbl = track
@@ -285,73 +574,169 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     .unwrap_or_else(|| "Audio".into());
                 frame.fill_text(Text {
                     content: inst_lbl,
-                    position: Point::new(12.0, y + 32.0),
+                    position: Point::new(42.0, y + 26.0),
                     color: theme::TEXT_MUTED,
-                    size: 11.0.into(),
+                    size: 10.0.into(),
                     ..Text::default()
                 });
-                // Horizontal separator
+
+                // Inline Logic Pro M (blue) and S (yellow) buttons
+                let mr = mute_btn_rect(y);
+                let mp = rounded_rect(mr.x, mr.y, mr.width, mr.height, 3.0);
+                frame.fill(
+                    &mp,
+                    if track.strip.muted { theme::ACCENT_BLUE } else { Color::from_rgb(0.135, 0.135, 0.148) },
+                );
+                frame.stroke(
+                    &mp,
+                    Stroke::default()
+                        .with_color(if track.strip.muted { Color::from_rgb(0.45, 0.72, 1.0) } else { theme::BORDER_SUBTLE })
+                        .with_width(1.0),
+                );
+                frame.fill_text(Text {
+                    content: "M".into(),
+                    position: Point::new(mr.x + 6.5, mr.y + 3.0),
+                    color: if track.strip.muted { Color::WHITE } else { theme::TEXT_SECONDARY },
+                    size: 10.0.into(),
+                    ..Text::default()
+                });
+
+                let sr = solo_btn_rect(y);
+                let sp = rounded_rect(sr.x, sr.y, sr.width, sr.height, 3.0);
+                frame.fill(
+                    &sp,
+                    if track.solo { theme::ACCENT_YELLOW } else { Color::from_rgb(0.135, 0.135, 0.148) },
+                );
+                frame.stroke(
+                    &sp,
+                    Stroke::default()
+                        .with_color(if track.solo { Color::from_rgb(1.0, 0.90, 0.50) } else { theme::BORDER_SUBTLE })
+                        .with_width(1.0),
+                );
+                frame.fill_text(Text {
+                    content: "S".into(),
+                    position: Point::new(sr.x + 7.5, sr.y + 3.0),
+                    color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::TEXT_SECONDARY },
+                    size: 10.0.into(),
+                    ..Text::default()
+                });
+
+                // Subtle gain badge on right side of track header
+                let gain_lbl = if track.strip.gain_db <= -59.0 {
+                    "-inf".into()
+                } else {
+                    format!("{:+.1}dB", track.strip.gain_db)
+                };
+                frame.fill_text(Text {
+                    content: gain_lbl,
+                    position: Point::new(124.0, y + 46.0),
+                    color: theme::TEXT_MUTED,
+                    size: 9.5.into(),
+                    ..Text::default()
+                });
+
+                // Bottom separator
                 frame.stroke(
                     &Path::line(Point::new(0.0, y + TRACK_HEIGHT), Point::new(bounds.width, y + TRACK_HEIGHT)),
-                    Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+                    Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
                 );
+                // Top subtle bevel on selected header
+                if is_sel {
+                    frame.stroke(
+                        &Path::line(Point::new(5.0, y + 0.5), Point::new(HEADER_WIDTH, y + 0.5)),
+                        Stroke::default().with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)).with_width(1.0),
+                    );
+                }
             }
 
-            // Vertical bar & beat gridlines (culled to visible range)
+            // Vertical bar & beat gridlines respecting time signature
             let first = vis_start.floor() as i32;
             let last = vis_end.ceil() as i32;
+            // Repaint ruler strip cleanly so scrolled track headers never bleed over bar numbers
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                Size::new(bounds.width, RULER_HEIGHT),
+                Color::from_rgb(0.145, 0.145, 0.157),
+            );
+            frame.stroke(
+                &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(bounds.width, RULER_HEIGHT)),
+                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+            );
             for b in first..=last {
+                if b < 0 {
+                    continue;
+                }
                 let x = HEADER_WIDTH + (b as f32 - vis_start) * self.px_per_beat;
-                let is_bar = b % bpb == 0;
+                let is_bar = b % bpb_q == 0;
                 let color = if is_bar {
-                    Color::from_rgb(0.27, 0.30, 0.38)
+                    Color::from_rgb(0.245, 0.245, 0.268)
                 } else {
-                    Color::from_rgb(0.15, 0.17, 0.22)
+                    Color::from_rgb(0.155, 0.155, 0.170)
                 };
                 frame.stroke(
                     &Path::line(Point::new(x, RULER_HEIGHT), Point::new(x, bounds.height)),
                     Stroke::default().with_color(color).with_width(1.0),
                 );
                 if is_bar {
-                    let bar_num = b / bpb + 1;
+                    let bar_num = b / bpb_q + 1;
                     frame.fill_text(Text {
                         content: format!("{bar_num}"),
-                        position: Point::new(x + 4.0, 6.0),
-                        color: theme::TEXT_MUTED,
-                        size: 12.0.into(),
+                        position: Point::new(x + 5.0, 13.0),
+                        color: theme::TEXT_SECONDARY,
+                        size: 11.0.into(),
                         ..Text::default()
                     });
                     frame.stroke(
-                        &Path::line(Point::new(x, 0.0), Point::new(x, RULER_HEIGHT)),
+                        &Path::line(Point::new(x, 12.0), Point::new(x, RULER_HEIGHT)),
+                        Stroke::default().with_color(theme::BORDER_LIGHT).with_width(1.0),
+                    );
+                } else {
+                    frame.stroke(
+                        &Path::line(Point::new(x, RULER_HEIGHT - 6.0), Point::new(x, RULER_HEIGHT)),
                         Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
                     );
                 }
             }
-            // Header divider
+
+            // Header / ruler corner block
+            frame.fill_rectangle(Point::ORIGIN, Size::new(HEADER_WIDTH, RULER_HEIGHT), Color::from_rgb(0.173, 0.173, 0.188));
             frame.stroke(
                 &Path::line(Point::new(HEADER_WIDTH, 0.0), Point::new(HEADER_WIDTH, bounds.height)),
-                Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.5),
+            );
+            frame.stroke(
+                &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(HEADER_WIDTH, RULER_HEIGHT)),
+                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
             );
             frame.fill_text(Text {
                 content: "TRACKS".into(),
-                position: Point::new(12.0, 7.0),
+                position: Point::new(12.0, 9.0),
                 color: theme::TEXT_MUTED,
-                size: 11.0.into(),
+                size: 10.0.into(),
+                ..Text::default()
+            });
+            frame.fill_text(Text {
+                content: format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1),
+                position: Point::new(HEADER_WIDTH - 34.0, 9.0),
+                color: theme::LCD_TEAL,
+                size: 10.0.into(),
                 ..Text::default()
             });
         });
 
-        // Layer 2: cached clips layer (culled to visible range)
+        // Layer 2: cached rounded regions
         let clips = self.clips_cache.draw(renderer, bounds.size(), |frame| {
             for (idx, track) in self.project.tracks.iter().enumerate() {
-                let y = RULER_HEIGHT + idx as f32 * TRACK_HEIGHT + 4.0;
+                let y = RULER_HEIGHT + idx as f32 * TRACK_HEIGHT + 4.0 - self.scroll_y_px;
                 let h = TRACK_HEIGHT - 8.0;
+                if y + h <= RULER_HEIGHT {
+                    continue;
+                }
                 if y > bounds.height {
                     break;
                 }
                 let base_color = theme::track_color(track.color_index);
 
-                // Detect audio clip overlaps for visual warning badge
                 let mut audio_spans: Vec<(f32, f32, ClipId)> = track
                     .clips
                     .iter()
@@ -384,51 +769,61 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     }
                     let selected = self.selected_clip == Some(clip.id());
 
-                    // Clip body
-                    frame.fill_rectangle(
-                        Point::new(clipped_x, y),
-                        Size::new(clipped_w, h),
-                        Color { a: 0.24, ..base_color },
-                    );
-                    // Title strip
-                    frame.fill_rectangle(
-                        Point::new(clipped_x, y),
-                        Size::new(clipped_w, 16.0),
-                        Color { a: if selected { 0.85 } else { 0.58 }, ..base_color },
+                    // Rounded Logic Pro region body
+                    let body = rounded_rect(clipped_x, y, clipped_w, h, 4.0);
+                    frame.fill(&body, Color { a: if track.strip.muted { 0.14 } else { 0.28 }, ..base_color });
+
+                    // Saturated region title bar
+                    let title_bar = rounded_top_rect(clipped_x, y, clipped_w, 16.0, 4.0);
+                    frame.fill(
+                        &title_bar,
+                        Color {
+                            a: if track.strip.muted { 0.35 } else if selected { 0.94 } else { 0.72 },
+                            ..base_color
+                        },
                     );
                     frame.fill_text(Text {
                         content: if clip.name().is_empty() {
                             match clip {
-                                Clip::Midi { .. } => "MIDI".into(),
-                                Clip::Audio { .. } => "Audio".into(),
+                                Clip::Midi { .. } => "MIDI Region".into(),
+                                Clip::Audio { .. } => "Audio Region".into(),
                             }
                         } else {
                             clip.name().to_string()
                         },
-                        position: Point::new(clipped_x + 5.0, y + 2.0),
-                        color: Color::from_rgb(0.05, 0.06, 0.08),
-                        size: 11.0.into(),
+                        position: Point::new(clipped_x + 6.0, y + 2.0),
+                        color: if track.strip.muted { theme::TEXT_MUTED } else { Color::from_rgb(0.06, 0.07, 0.09) },
+                        size: 10.5.into(),
                         ..Text::default()
                     });
 
-                    // Mini content preview
+                    // Region preview (MIDI bars or mirrored stereo waveform)
                     match clip {
                         Clip::Midi { notes, length, .. } => {
                             let clip_len = length.0.max(1) as f32;
+                            let mut lo = 127u8;
+                            let mut hi = 0u8;
+                            for n in notes {
+                                lo = lo.min(n.pitch);
+                                hi = hi.max(n.pitch);
+                            }
+                            let lo_f = lo.saturating_sub(2) as f32;
+                            let span_f = ((hi.saturating_add(2)) as f32 - lo_f).max(16.0);
                             for n in notes {
                                 let nx = x + (n.start.0 as f32 / clip_len) * w;
                                 let nw = ((n.length.0 as f32 / clip_len) * w).max(2.0);
                                 if nx + nw < HEADER_WIDTH || nx > bounds.width {
                                     continue;
                                 }
-                                let ny = y + 19.0 + (1.0 - (n.pitch as f32 - 30.0).clamp(0.0, 60.0) / 60.0) * (h - 24.0);
+                                let norm = ((n.pitch as f32 - lo_f) / span_f).clamp(0.0, 1.0);
+                                let ny = y + 20.0 + (1.0 - norm) * (h - 26.0);
                                 frame.fill_rectangle(
                                     Point::new(nx.max(HEADER_WIDTH), ny),
-                                    Size::new(nw.min(bounds.width - nx.max(HEADER_WIDTH)), 3.0),
-                                    if n.muted {
-                                        Color::from_rgba(0.6, 0.6, 0.6, 0.4)
+                                    Size::new(nw.min(bounds.width - nx.max(HEADER_WIDTH)), 2.8),
+                                    if n.muted || track.strip.muted {
+                                        Color::from_rgba(0.6, 0.6, 0.6, 0.35)
                                     } else {
-                                        Color { a: 0.9, ..base_color }
+                                        Color::from_rgba(0.95, 0.96, 0.98, 0.85)
                                     },
                                 );
                             }
@@ -457,24 +852,23 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                                     frame.stroke(
                                         &Path::line(Point::new(px, y1), Point::new(px, y2.max(y1 + 1.0))),
                                         Stroke::default()
-                                            .with_color(Color { a: 0.85, ..base_color })
-                                            .with_width(1.5),
+                                            .with_color(Color::from_rgba(0.92, 0.94, 0.98, 0.78))
+                                            .with_width(1.3),
                                     );
                                 }
                             }
                         }
                     }
 
-                    // Selection border
                     frame.stroke(
-                        &Path::rectangle(Point::new(clipped_x, y), Size::new(clipped_w, h)),
+                        &body,
                         Stroke::default()
-                            .with_color(if selected { Color::WHITE } else { base_color })
-                            .with_width(if selected { 2.0 } else { 1.0 }),
+                            .with_color(if selected { Color::WHITE } else { Color { a: 0.75, ..base_color } })
+                            .with_width(if selected { 1.8 } else { 1.0 }),
                     );
                 }
 
-                // Mark audio clip overlap takeover zones in amber.
+                // Mark audio clip overlaps in amber
                 for (os, oe) in overlapping {
                     if oe < vis_start || os > vis_end {
                         continue;
@@ -484,7 +878,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.fill_rectangle(
                         Point::new(ox, y),
                         Size::new(ow, h),
-                        Color::from_rgba(0.96, 0.68, 0.18, 0.25),
+                        Color::from_rgba(0.92, 0.60, 0.19, 0.25),
                     );
                     frame.stroke(
                         &Path::line(Point::new(ox, y), Point::new(ox, y + h)),
@@ -494,34 +888,115 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             }
         });
 
-        // Layer 3: uncached dynamic playhead + loop region overlay
+        // Layer 3: uncached yellow Logic Pro Cycle Bar + white Playhead pentagon
         let mut dyn_frame = Frame::new(renderer, bounds.size());
+        // Mask any partially scrolled region/header pixels above RULER_HEIGHT cleanly
+        dyn_frame.fill_rectangle(
+            Point::ORIGIN,
+            Size::new(bounds.width, RULER_HEIGHT),
+            Color::from_rgb(0.145, 0.145, 0.157),
+        );
+        dyn_frame.fill_rectangle(Point::ORIGIN, Size::new(HEADER_WIDTH, RULER_HEIGHT), Color::from_rgb(0.173, 0.173, 0.188));
+        dyn_frame.stroke(
+            &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(bounds.width, RULER_HEIGHT)),
+            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+        );
+        dyn_frame.stroke(
+            &Path::line(Point::new(HEADER_WIDTH, 0.0), Point::new(HEADER_WIDTH, RULER_HEIGHT)),
+            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.5),
+        );
+        dyn_frame.fill_text(Text {
+            content: "TRACKS".into(),
+            position: Point::new(12.0, 9.0),
+            color: theme::TEXT_MUTED,
+            size: 10.0.into(),
+            ..Text::default()
+        });
+        dyn_frame.fill_text(Text {
+            content: format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1),
+            position: Point::new(HEADER_WIDTH - 34.0, 9.0),
+            color: theme::LCD_TEAL,
+            size: 10.0.into(),
+            ..Text::default()
+        });
+        let first_r = vis_start.floor() as i32;
+        let last_r = vis_end.ceil() as i32;
+        for b in first_r..=last_r {
+            if b < 0 { continue; }
+            let x = HEADER_WIDTH + (b as f32 - vis_start) * self.px_per_beat;
+            if b % bpb_q == 0 {
+                dyn_frame.fill_text(Text {
+                    content: format!("{}", b / bpb_q + 1),
+                    position: Point::new(x + 5.0, 13.0),
+                    color: theme::TEXT_SECONDARY,
+                    size: 11.0.into(),
+                    ..Text::default()
+                });
+                dyn_frame.stroke(
+                    &Path::line(Point::new(x, 12.0), Point::new(x, RULER_HEIGHT)),
+                    Stroke::default().with_color(theme::BORDER_LIGHT).with_width(1.0),
+                );
+            } else {
+                dyn_frame.stroke(
+                    &Path::line(Point::new(x, RULER_HEIGHT - 6.0), Point::new(x, RULER_HEIGHT)),
+                    Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+                );
+            }
+        }
         if self.project.loop_enabled {
             let ls = self.tick_to_x(self.project.loop_start).max(HEADER_WIDTH);
             let le = self.tick_to_x(self.project.loop_end).min(bounds.width);
             if le > ls {
-                dyn_frame.fill_rectangle(
-                    Point::new(ls, 0.0),
-                    Size::new(le - ls, 6.0),
-                    theme::ACCENT_AMBER,
-                );
+                let cycle_bar = rounded_rect(ls, 1.0, le - ls, 10.0, 3.0);
+                dyn_frame.fill(&cycle_bar, theme::ACCENT_YELLOW);
                 dyn_frame.fill_rectangle(
                     Point::new(ls, RULER_HEIGHT),
                     Size::new(le - ls, (bounds.height - RULER_HEIGHT).max(0.0)),
-                    Color::from_rgba(0.96, 0.68, 0.18, 0.05),
+                    Color::from_rgba(0.90, 0.72, 0.16, 0.04),
                 );
             }
         }
         let ph_x = self.tick_to_x(self.playhead_tick);
         if ph_x >= HEADER_WIDTH && ph_x <= bounds.width {
+            let ph_col = if self.recording { theme::ACCENT_RED } else { Color::from_rgb(0.92, 0.94, 0.96) };
             dyn_frame.stroke(
-                &Path::line(Point::new(ph_x, 0.0), Point::new(ph_x, bounds.height)),
-                Stroke::default().with_color(theme::ACCENT_RED).with_width(2.0),
+                &Path::line(Point::new(ph_x, 12.0), Point::new(ph_x, bounds.height)),
+                Stroke::default().with_color(ph_col).with_width(1.6),
             );
+            let head = Path::new(|b| {
+                b.move_to(Point::new(ph_x - 6.0, 1.0));
+                b.line_to(Point::new(ph_x + 6.0, 1.0));
+                b.line_to(Point::new(ph_x + 6.0, 9.0));
+                b.line_to(Point::new(ph_x, 15.0));
+                b.line_to(Point::new(ph_x - 6.0, 9.0));
+                b.close();
+            });
+            dyn_frame.fill(&head, ph_col);
+            dyn_frame.stroke(
+                &head,
+                Stroke::default()
+                    .with_color(theme::BORDER_DARK)
+                    .with_width(0.8)
+                    .with_line_join(LineJoin::Round),
+            );
+        }
+
+        // Crisp vertical scrollbar indicator when tracks overflow the visible Timeline box
+        let total_h = self.project.tracks.len() as f32 * TRACK_HEIGHT;
+        let view_h = (bounds.height - RULER_HEIGHT).max(1.0);
+        if total_h > view_h {
+            let max_y = (total_h - view_h + 12.0).max(1.0);
+            let frac_vis = (view_h / (total_h + 12.0)).clamp(0.12, 1.0);
+            let thumb_h = (view_h * frac_vis).max(26.0);
+            let thumb_y = RULER_HEIGHT + (self.scroll_y_px / max_y).clamp(0.0, 1.0) * (view_h - thumb_h);
             dyn_frame.fill_rectangle(
-                Point::new(ph_x - 4.0, 0.0),
-                Size::new(8.0, 8.0),
-                theme::ACCENT_RED,
+                Point::new(bounds.width - 8.0, RULER_HEIGHT),
+                Size::new(8.0, view_h),
+                Color::from_rgba(0.0, 0.0, 0.0, 0.24),
+            );
+            dyn_frame.fill(
+                &rounded_rect(bounds.width - 6.0, thumb_y + 2.0, 4.5, (thumb_h - 4.0).max(12.0), 2.5),
+                Color::from_rgba(0.75, 0.78, 0.85, 0.45),
             );
         }
 

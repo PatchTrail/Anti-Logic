@@ -239,7 +239,7 @@ pub fn bounce_project_to_wav(
     ));
 
     let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
-    engine.set_snapshot_direct(snap);
+    engine.set_snapshot_direct(snap.clone());
 
     // Install off-thread SoundFonts and drum pad buffers directly into the offline engine.
     for track in &bounce_proj.tracks {
@@ -292,6 +292,9 @@ pub fn bounce_project_to_wav(
         }
     }
 
+    // Re-apply snapshot after installing SoundFont processors so saved bank, program,
+    // CCs, and per-device gain trim override LiveProcessorPayload defaults cleanly.
+    engine.set_snapshot_direct(snap);
     engine.set_playing(true);
 
     let spec = hound::WavSpec {

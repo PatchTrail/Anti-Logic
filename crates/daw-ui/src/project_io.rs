@@ -74,21 +74,29 @@ pub fn autosave_recovery(folder: &Path, project: &Project) -> Result<PathBuf, St
 
 pub fn default_autosave_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        PathBuf::from(xdg).join("takt").join("autosave")
+        PathBuf::from(xdg).join("anti-logic").join("autosave")
     } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".local/share/takt/autosave")
+        PathBuf::from(home).join(".local/share/anti-logic/autosave")
     } else {
-        PathBuf::from("/tmp/takt-autosave")
+        PathBuf::from("/tmp/anti-logic-autosave")
     }
 }
 
 pub fn bundled_data_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let primary = PathBuf::from(&xdg).join("anti-logic").join("bundled");
+        if primary.exists() {
+            return primary;
+        }
         PathBuf::from(xdg).join("takt").join("bundled")
     } else if let Ok(home) = std::env::var("HOME") {
+        let primary = PathBuf::from(&home).join(".local/share/anti-logic/bundled");
+        if primary.exists() {
+            return primary;
+        }
         PathBuf::from(home).join(".local/share/takt/bundled")
     } else {
-        PathBuf::from("/usr/share/takt/bundled")
+        PathBuf::from("/usr/share/anti-logic/bundled")
     }
 }
 
@@ -96,11 +104,14 @@ pub fn bundled_data_dir() -> PathBuf {
 /// to an existing path on disk if present.
 pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
     if key == "generaluser-gs" {
-        let candidates = [
+        let mut candidates = vec![
             bundled_data_dir().join("GeneralUser-GS.sf2"),
             PathBuf::from("assets/bundled/GeneralUser-GS.sf2"),
             PathBuf::from("/usr/share/soundfonts/GeneralUser-GS.sf2"),
         ];
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(PathBuf::from(&home).join(".local/share/takt/bundled/GeneralUser-GS.sf2"));
+        }
         return candidates.into_iter().find(|p| p.exists());
     }
     let candidates = [

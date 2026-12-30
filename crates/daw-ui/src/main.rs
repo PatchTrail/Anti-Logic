@@ -1,11 +1,13 @@
-//! Takt DAW — Phase 2: Full single-window Logic-Pro-inspired composition environment
-//! (timeline with cached layers, piano roll + velocity/pitch-bend, MIDI recording, undo/redo,
-//! atomic project folder save/load + autosave recovery).
+//! Anti-Logic — Cohesive Logic Pro-inspired dark studio composition environment
+//! (timeline with cached layers & inline M/S, auto-framed piano roll + drum lanes,
+//! automation curves, instrument & FX smart controls, CLAP hosting, atomic project I/O).
 
 mod audio_files;
 mod automation_view;
+mod icons;
 mod keyboard;
 mod kits;
+mod manual;
 mod piano_roll;
 mod project_io;
 mod theme;
@@ -25,12 +27,14 @@ use daw_engine::{
 };
 use daw_plugins::{ClapHostedInstance, ClapParamInfo, ScannedPlugin};
 use automation_view::{AutomationCanvas, AutomationMsg};
+use icons::{IconKind, icon};
 use iced::event::{self, Event};
 use iced::keyboard::Event as KbEvent;
 use iced::mouse;
 use iced::widget::canvas::{self, Cache, Canvas, Frame, Geometry};
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, slider, space, text, text_input,
+    Stack, button, column, container, image, mouse_area, pick_list, row, scrollable, slider, space,
+    text, text_input,
 };
 use iced::window::Event as WinEvent;
 use iced::{Element, Length, Point, Rectangle, Renderer, Size, Subscription, Theme};
@@ -40,7 +44,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use timeline::{TimelineCanvas, TimelineMsg, WaveformPeaks};
+use timeline::{TimelineCanvas, TimelineMsg, TimelineOverviewCanvas, WaveformPeaks};
 
 const DEFAULT_SR: u32 = 48_000;
 const DEFAULT_BUFFER: u32 = 128;
@@ -78,9 +82,91 @@ impl std::fmt::Display for ClapChoice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelId {
+    Inspector,
+    Editor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PanelMode {
+    Docked,
+    Undocked { x: f32, y: f32, w: f32, h: f32 },
+    Minimized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragHandle {
+    None,
+    InspectorSplit,
+    EditorSplit,
+    FloatMove(PanelId),
+    FloatResize(PanelId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrackAddChoice {
+    Synth,
+    AcousticDrums,
+    ElectronicDrums,
+    SoundFont,
+    AudioTrack,
+    Clap(ClapChoice),
+}
+
+impl std::fmt::Display for TrackAddChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Synth => f.write_str("Subtractive Synth"),
+            Self::AcousticDrums => f.write_str("Acoustic Drums (16-Pad)"),
+            Self::ElectronicDrums => f.write_str("Electronic Drums (16-Pad)"),
+            Self::SoundFont => f.write_str("SoundFont Player (GS)"),
+            Self::AudioTrack => f.write_str("Audio Track (empty)"),
+            Self::Clap(c) => write!(f, "CLAP: {}", c.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InstrumentChoice {
+    Synth,
+    AcousticDrums,
+    ElectronicDrums,
+    SoundFont,
+    AudioOnly,
+    Clap(ClapChoice),
+}
+
+impl std::fmt::Display for InstrumentChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Synth => f.write_str("Subtractive Synth"),
+            Self::AcousticDrums => f.write_str("Acoustic Drums"),
+            Self::ElectronicDrums => f.write_str("Electronic Drums"),
+            Self::SoundFont => f.write_str("SoundFont (GS)"),
+            Self::AudioOnly => f.write_str("Audio (No Instrument)"),
+            Self::Clap(c) => write!(f, "CLAP: {}", c.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SfPresetChoice {
+    name: String,
+    bank: u16,
+    program: u8,
+}
+
+impl std::fmt::Display for SfPresetChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     // Transport
+    Rewind,
     TogglePlay,
     Stop,
     ToggleRecord,
@@ -97,6 +183,9 @@ enum Message {
     Undo,
     Redo,
     // Tracks & channel strip
+    AddTrackByChoice(TrackAddChoice),
+    SwitchTrackInstrument(InstrumentChoice),
+    SelectSoundFontPreset(SfPresetChoice),
     AddSynthTrack,
     AddDrumTrack(bool), // true = electronic
     AddSoundFontTrack,
@@ -105,7 +194,6 @@ enum Message {
     TriggerDrumPad(u8),
     DrumPadParamChanged(u8, u32, f32),
     DrumPadToggleMute(u8),
-    SoundFontBankChanged(u16),
     SoundFontProgramChanged(u8),
     SoundFontParamChanged(u32, f32),
     AddBuiltinEffect(EffectParams),
@@ -135,11 +223,20 @@ enum Message {
     ToggleClapEditor(DeviceId),
     ClapParamChanged(DeviceId, u32, f32),
     SaveClapStates,
-    // View & drawer
+    // View & drawer / docking / manual
     ZoomIn,
     ZoomOut,
+    FitTimeline,
+    ToggleInspector,
     ToggleDrawer,
     SelectDrawerTab(DrawerTab),
+    SetPanelMode(PanelId, PanelMode),
+    RedockPanel(PanelId),
+    BeginDrag(DragHandle),
+    ToggleManual,
+    SelectManualSection(manual::ManualSection),
+    PianoOctDown,
+    PianoOctUp,
     ToggleSelectedNoteMute,
     DeleteSelectedNote,
     // Automation
@@ -170,26 +267,87 @@ impl canvas::Program<Message> for MeterProgram {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
-        let h = (bounds.height - 6.0) * 0.5;
-        for (i, peak) in [self.peak_l, self.peak_r].iter().enumerate() {
-            let y = 2.0 + i as f32 * (h + 2.0);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_LCD);
+        let segs = 16usize;
+        let gap = 2.0f32;
+        let inner_w = (bounds.width - 10.0).max(8.0);
+        let seg_w = ((inner_w - gap * (segs as f32 - 1.0)) / segs as f32).max(2.0);
+        let bar_h = ((bounds.height - 8.0) * 0.5).max(3.0);
+
+        for (row_i, peak) in [self.peak_l, self.peak_r].iter().enumerate() {
+            let y = 3.0 + row_i as f32 * (bar_h + 2.0);
             let frac = peak.clamp(0.0, 1.0);
-            let color = if *peak > 0.95 {
-                theme::ACCENT_RED
-            } else if *peak > 0.72 {
-                theme::ACCENT_AMBER
-            } else {
-                theme::ACCENT_GREEN
-            };
-            frame.fill_rectangle(
-                Point::new(2.0, y),
-                Size::new((bounds.width - 4.0) * frac, h),
-                color,
-            );
+            for s in 0..segs {
+                let x = 5.0 + s as f32 * (seg_w + gap);
+                let threshold = (s as f32 + 0.5) / segs as f32;
+                let lit = frac >= threshold;
+                let base = if s >= 14 {
+                    theme::ACCENT_RED
+                } else if s >= 11 {
+                    theme::ACCENT_YELLOW
+                } else {
+                    theme::ACCENT_GREEN
+                };
+                let color = if lit {
+                    base
+                } else {
+                    iced::Color { a: 0.14, ..base }
+                };
+                frame.fill_rectangle(Point::new(x, y), Size::new(seg_w, bar_h), color);
+            }
         }
         vec![frame.into_geometry()]
     }
+}
+
+fn peak_db_label(peak: f32) -> String {
+    if peak <= 0.0005 {
+        "-inf dB".into()
+    } else {
+        format!("{:+.1} dB", 20.0 * peak.log10())
+    }
+}
+
+fn track_icon_kind(track: &Track) -> IconKind {
+    match track.instrument.as_ref().map(|d| &d.kind) {
+        Some(DeviceKind::BuiltinSynth(_)) => IconKind::SynthWave,
+        Some(DeviceKind::DrumSampler { .. }) => IconKind::DrumPads,
+        Some(DeviceKind::SoundFont { .. }) => IconKind::SoundFontKeys,
+        Some(DeviceKind::Clap { .. }) => IconKind::ClapPlug,
+        _ => IconKind::AudioWave,
+    }
+}
+
+fn icon_btn<'a>(
+    kind: IconKind,
+    color: iced::Color,
+    msg: Message,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+    pad: [u16; 2],
+) -> Element<'a, Message> {
+    button(icon(kind, 14.0, color))
+        .style(style)
+        .padding(pad)
+        .on_press(msg)
+        .into()
+}
+
+fn icon_label_btn<'a>(
+    kind: IconKind,
+    label: &'a str,
+    color: iced::Color,
+    msg: Message,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+) -> Element<'a, Message> {
+    button(
+        row![icon(kind, 12.0, color), text(label).size(11)]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+    )
+    .style(style)
+    .padding([5, 8])
+    .on_press(msg)
+    .into()
 }
 
 struct TaktApp {
@@ -212,9 +370,23 @@ struct TaktApp {
     selected_clip: Option<ClipId>,
     selected_note: Option<NoteId>,
     selected_drum_pad: u8,
+    inspector_open: bool,
     drawer_open: bool,
+    inspector_mode: PanelMode,
+    editor_mode: PanelMode,
+    inspector_w: f32,
+    drawer_ratio: f32,
+    win_size: Size,
+    drag_handle: DragHandle,
+    drag_start_pos: Point,
+    drag_start_val: (f32, f32, f32, f32),
+    cursor_pos: Point,
+    manual_open: bool,
+    manual_section: manual::ManualSection,
     drawer_tab: DrawerTab,
+    piano_low_pitch: i32,
     scroll_x_beats: f32,
+    scroll_y_px: f32,
     px_per_beat: f32,
     grid_cache: Cache,
     clips_cache: Cache,
@@ -230,6 +402,7 @@ struct TaktApp {
     tempo_map: TempoMap,
     bpm_draft: String,
     track_name_draft: String,
+    logo_handle: image::Handle,
     recording_notes: HashMap<u8, (ClipId, Tick, u8)>, // pitch -> (clip, start_tick, vel)
     last_autosave: Instant,
     dirty: bool,
@@ -295,9 +468,23 @@ impl TaktApp {
             selected_clip,
             selected_note: None,
             selected_drum_pad: 0,
+            inspector_open: true,
             drawer_open: true,
+            inspector_mode: PanelMode::Docked,
+            editor_mode: PanelMode::Docked,
+            inspector_w: 248.0,
+            drawer_ratio: 0.58,
+            win_size: Size::new(1440.0, 860.0),
+            drag_handle: DragHandle::None,
+            drag_start_pos: Point::ORIGIN,
+            drag_start_val: (0.0, 0.0, 0.0, 0.0),
+            cursor_pos: Point::ORIGIN,
+            manual_open: false,
+            manual_section: manual::ManualSection::Layout,
             drawer_tab: DrawerTab::PianoRoll,
+            piano_low_pitch: 48,
             scroll_x_beats: 0.0,
+            scroll_y_px: 0.0,
             px_per_beat: 52.0,
             grid_cache: Cache::default(),
             clips_cache: Cache::default(),
@@ -313,6 +500,11 @@ impl TaktApp {
             tempo_map,
             bpm_draft,
             track_name_draft,
+            logo_handle: image::Handle::from_rgba(
+                32,
+                32,
+                include_bytes!("../../../assets/branding/emblem-32.rgba").to_vec(),
+            ),
             recording_notes: HashMap::new(),
             last_autosave: Instant::now(),
             dirty: false,
@@ -320,7 +512,37 @@ impl TaktApp {
         if let Some(dir) = open_folder {
             app.load_folder(&dir);
         }
+        app.auto_frame_piano_roll();
         app
+    }
+
+    fn auto_frame_piano_roll(&mut self) {
+        let Some(tid) = self.selected_track else {
+            return;
+        };
+        let Some(track) = self.project.tracks.iter().find(|t| t.id == tid) else {
+            return;
+        };
+        if matches!(
+            track.instrument.as_ref().map(|d| &d.kind),
+            Some(DeviceKind::DrumSampler { .. })
+        ) {
+            self.piano_low_pitch = 36;
+            return;
+        }
+        let clip_opt = self
+            .selected_clip
+            .and_then(|cid| track.clips.iter().find(|c| c.id() == cid));
+        if let Some(Clip::Midi { notes, .. }) = clip_opt
+            && !notes.is_empty()
+        {
+            let mut sum = 0i32;
+            for n in notes {
+                sum += n.pitch as i32;
+            }
+            let avg = sum / notes.len() as i32;
+            self.piano_low_pitch = (avg - 13).clamp(12, 84);
+        }
     }
 
     fn load_folder(&mut self, dir: &std::path::Path) {
@@ -366,6 +588,7 @@ impl TaktApp {
                     }
                 }
                 self.hydrate_all_devices();
+                self.auto_frame_piano_roll();
                 self.push_snapshot();
                 self.invalidate_timeline();
                 self.dirty = false;
@@ -728,6 +951,12 @@ impl TaktApp {
 
     fn update(&mut self, msg: Message) -> iced::Task<Message> {
         match msg {
+            Message::Rewind => {
+                self.playhead_samples = 0;
+                if let Some(a) = &mut self.audio {
+                    a.send_transport(TransportCmd::Seek(0));
+                }
+            }
             Message::TogglePlay => {
                 self.playing = !self.playing;
                 if !self.playing {
@@ -846,7 +1075,7 @@ impl TaktApp {
             }
             Message::OpenProject => {
                 if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Open Takt Project Folder")
+                    .set_title("Open Anti-Logic Project Folder")
                     .pick_folder()
                 {
                     self.load_folder(&dir);
@@ -1048,6 +1277,196 @@ impl TaktApp {
                     self.invalidate_timeline();
                     self.notice = format!("Redo: {lbl}");
                 }
+            }
+            Message::AddTrackByChoice(choice) => match choice {
+                TrackAddChoice::Synth => return self.update(Message::AddSynthTrack),
+                TrackAddChoice::AcousticDrums => return self.update(Message::AddDrumTrack(false)),
+                TrackAddChoice::ElectronicDrums => return self.update(Message::AddDrumTrack(true)),
+                TrackAddChoice::SoundFont => return self.update(Message::AddSoundFontTrack),
+                TrackAddChoice::AudioTrack => {
+                    let before = self.project.clone();
+                    let tid = self.ids.track();
+                    let idx = self.project.tracks.len();
+                    self.project.tracks.push(Track {
+                        id: tid,
+                        name: format!("Audio {}", idx + 1),
+                        strip: Default::default(),
+                        solo: false,
+                        instrument: None,
+                        clips: Vec::new(),
+                        automation: Vec::new(),
+                        color_index: (idx % 8) as u8,
+                    });
+                    self.selected_track = Some(tid);
+                    self.selected_clip = None;
+                    self.sync_drafts();
+                    self.commit_edit("Add Audio Track", before);
+                    self.invalidate_timeline();
+                }
+                TrackAddChoice::Clap(c) => return self.update(Message::AddClapInstrument(c)),
+            },
+            Message::SwitchTrackInstrument(choice) => {
+                let Some(tid) = self.selected_track else {
+                    return iced::Task::none();
+                };
+                let before = self.project.clone();
+                let new_dev: Option<Device> = match choice {
+                    InstrumentChoice::Synth => {
+                        let params = SynthParams::default();
+                        let dev_id = self.ids.device();
+                        if let Some(a) = &mut self.audio {
+                            a.install_processor(
+                                dev_id,
+                                LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
+                                    DEFAULT_SR as f32,
+                                    params,
+                                ))),
+                            );
+                        }
+                        Some(Device {
+                            id: dev_id,
+                            bypassed: false,
+                            kind: DeviceKind::BuiltinSynth(params),
+                        })
+                    }
+                    InstrumentChoice::AcousticDrums | InstrumentChoice::ElectronicDrums => {
+                        let elec = matches!(choice, InstrumentChoice::ElectronicDrums);
+                        let (pads, _) = kits::load_drum_kit(
+                            &mut self.project,
+                            &mut self.ids,
+                            &mut self.audio_assets,
+                            &mut self.peaks,
+                            DEFAULT_SR,
+                            elec,
+                        );
+                        let dev_id = self.ids.device();
+                        let mut ds = DrumSampler::new(DEFAULT_SR as f32);
+                        ds.apply_pad_configs(&pads);
+                        for pad in &pads {
+                            if let Some(aid) = pad.asset
+                                && let Some(buf) = self.audio_assets.get(&aid)
+                            {
+                                ds.swap_pad_buffer(
+                                    pad.index as usize,
+                                    Some(PadBuffer {
+                                        left: buf.left.clone(),
+                                        right: buf.right.clone(),
+                                    }),
+                                );
+                            }
+                        }
+                        if let Some(a) = &mut self.audio {
+                            a.install_processor(dev_id, LiveProcessorPayload::Drums(Box::new(ds)));
+                        }
+                        Some(Device {
+                            id: dev_id,
+                            bypassed: false,
+                            kind: DeviceKind::DrumSampler { pads },
+                        })
+                    }
+                    InstrumentChoice::SoundFont => {
+                        if let Some(path) = project_io::resolve_bundled_key("generaluser-gs") {
+                            match audio_files::load_soundfont(&path) {
+                                Ok(sf) => {
+                                    let existing_aid = self.project.assets.iter().find_map(|a| {
+                                        if matches!(&a.location, AssetLocation::Bundled { key } if key == "generaluser-gs") {
+                                            Some(a.id)
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    let aid = if let Some(id) = existing_aid {
+                                        id
+                                    } else {
+                                        let id = self.ids.asset();
+                                        self.project.assets.push(Asset {
+                                            id,
+                                            location: AssetLocation::Bundled { key: "generaluser-gs".into() },
+                                            kind: AssetKind::SoundFont,
+                                        });
+                                        id
+                                    };
+                                    self.soundfonts.insert(aid, sf.clone());
+                                    let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
+                                    if let Ok(synth) = audio_files::build_soundfont_synth(&sf, DEFAULT_SR, 0, 0)
+                                        && let Some(a) = &mut self.audio
+                                    {
+                                        a.install_processor(dev.id, LiveProcessorPayload::SoundFont(synth));
+                                    }
+                                    Some(dev)
+                                }
+                                Err(e) => {
+                                    self.notice = format!("SF2 load failed: {e}");
+                                    return iced::Task::none();
+                                }
+                            }
+                        } else {
+                            self.notice = "GeneralUser GS not found. Run scripts/fetch-assets.sh.".into();
+                            return iced::Task::none();
+                        }
+                    }
+                    InstrumentChoice::AudioOnly => None,
+                    InstrumentChoice::Clap(c) => {
+                        let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == c.id).cloned() else {
+                            return iced::Task::none();
+                        };
+                        match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, true) {
+                            Ok(mut inst_clap) => {
+                                let params = inst_clap.params(32);
+                                match inst_clap.activate_processor(DEFAULT_SR) {
+                                    Ok(proc) => {
+                                        let dev_id = self.ids.device();
+                                        self.device_latencies.insert(dev_id, proc.latency_samples());
+                                        if let Some(a) = &mut self.audio {
+                                            a.install_processor(dev_id, LiveProcessorPayload::External(Box::new(proc)));
+                                        }
+                                        let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
+                                        self.clap_params.insert(dev_id, params);
+                                        self.clap_instances.insert(dev_id, inst_clap);
+                                        Some(Device {
+                                            id: dev_id,
+                                            bypassed: false,
+                                            kind: DeviceKind::Clap {
+                                                plugin_id: meta.id,
+                                                plugin_name: meta.name,
+                                                state: Vec::new(),
+                                                param_values: pvals,
+                                            },
+                                        })
+                                    }
+                                    Err(e) => {
+                                        self.notice = e;
+                                        return iced::Task::none();
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                self.notice = e;
+                                return iced::Task::none();
+                            }
+                        }
+                    }
+                };
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                    t.instrument = new_dev;
+                }
+                self.auto_frame_piano_roll();
+                self.commit_edit("Switch Instrument", before);
+                self.invalidate_timeline();
+                self.notice = "Switched track instrument".into();
+            }
+            Message::SelectSoundFontPreset(preset) => {
+                let before = self.project.clone();
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::SoundFont { bank: ref mut b, program: ref mut p, .. } = inst.kind
+                {
+                    *b = preset.bank;
+                    *p = preset.program;
+                }
+                self.commit_edit("Change SoundFont Preset", before);
+                self.notice = format!("Preset: {}", preset.name);
             }
             Message::AddSynthTrack => {
                 let before = self.project.clone();
@@ -1321,17 +1740,6 @@ impl TaktApp {
                 }
                 self.commit_edit("Toggle Drum Pad Mute", before);
             }
-            Message::SoundFontBankChanged(bank) => {
-                let before = self.project.clone();
-                if let Some(tid) = self.selected_track
-                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
-                    && let Some(inst) = &mut t.instrument
-                    && let DeviceKind::SoundFont { bank: ref mut b, .. } = inst.kind
-                {
-                    *b = bank;
-                }
-                self.commit_edit("Change SF2 Bank", before);
-            }
             Message::SoundFontProgramChanged(program) => {
                 let before = self.project.clone();
                 if let Some(tid) = self.selected_track
@@ -1436,6 +1844,23 @@ impl TaktApp {
                     .and_then(|t| t.clips.first())
                     .map(|c| c.id());
                 self.selected_note = None;
+                self.auto_frame_piano_roll();
+                // Auto-scroll timeline vertically so the newly selected track lane is visible
+                if let Some(idx) = self.project.tracks.iter().position(|t| t.id == tid) {
+                    let top = idx as f32 * timeline::TRACK_HEIGHT;
+                    let body_h = (self.win_size.height - 90.0).max(240.0);
+                    let tl_h = if self.drawer_open && matches!(self.editor_mode, PanelMode::Docked) {
+                        body_h * self.drawer_ratio
+                    } else {
+                        body_h
+                    };
+                    let lanes_h = (tl_h - 108.0).max(timeline::TRACK_HEIGHT);
+                    if top < self.scroll_y_px {
+                        self.scroll_y_px = top;
+                    } else if top + timeline::TRACK_HEIGHT > self.scroll_y_px + lanes_h {
+                        self.scroll_y_px = (top + timeline::TRACK_HEIGHT - lanes_h + 12.0).max(0.0);
+                    }
+                }
                 self.sync_drafts();
                 self.grid_cache.clear();
                 self.clips_cache.clear();
@@ -1483,6 +1908,7 @@ impl TaktApp {
                         a.send_param(ParamId::TrackGain(tid), v);
                     }
                     self.push_snapshot();
+                    self.grid_cache.clear();
                 }
             }
             Message::TrackPanChanged(v) => {
@@ -1502,6 +1928,7 @@ impl TaktApp {
                     t.strip.muted = !t.strip.muted;
                 }
                 self.commit_edit("Toggle Mute", before);
+                self.invalidate_timeline();
             }
             Message::ToggleSolo(tid) => {
                 let before = self.project.clone();
@@ -1509,6 +1936,7 @@ impl TaktApp {
                     t.solo = !t.solo;
                 }
                 self.commit_edit("Toggle Solo", before);
+                self.invalidate_timeline();
             }
             Message::SynthParamChanged(param_id, val) => {
                 if let Some(tid) = self.selected_track
@@ -1547,7 +1975,7 @@ impl TaktApp {
                     };
                     self.scanned_plugins = plugins;
                 } else {
-                    self.notice = "daw-scan binary not found next to takt executable.".into();
+                    self.notice = "daw-scan binary not found next to anti-logic executable.".into();
                 }
             }
             Message::AddClapInstrument(choice) => {
@@ -1713,14 +2141,105 @@ impl TaktApp {
                 self.invalidate_timeline();
             }
             Message::ZoomOut => {
-                self.px_per_beat = (self.px_per_beat / 1.25).max(16.0);
+                self.px_per_beat = (self.px_per_beat / 1.25).max(12.0);
                 self.invalidate_timeline();
             }
-            Message::ToggleDrawer => self.drawer_open = !self.drawer_open,
+            Message::FitTimeline => {
+                let total_beats = self
+                    .project
+                    .end_tick(&self.tempo_map, DEFAULT_SR)
+                    .as_beats_f64()
+                    .max(8.0) as f32;
+                let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                    self.inspector_w + 14.0
+                } else {
+                    0.0
+                };
+                let avail_w = (self.win_size.width - insp - timeline::HEADER_WIDTH - 40.0).max(200.0);
+                self.px_per_beat = (avail_w / total_beats).clamp(8.0, 200.0);
+                self.scroll_x_beats = 0.0;
+                self.invalidate_timeline();
+            }
+            Message::ToggleInspector => {
+                if self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized) {
+                    self.inspector_open = false;
+                } else {
+                    self.inspector_open = true;
+                    return self.update(Message::RedockPanel(PanelId::Inspector));
+                }
+            }
+            Message::ToggleDrawer => {
+                if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) {
+                    self.drawer_open = false;
+                } else {
+                    self.drawer_open = true;
+                    return self.update(Message::RedockPanel(PanelId::Editor));
+                }
+            }
             Message::SelectDrawerTab(tab) => {
                 self.drawer_open = true;
+                if matches!(self.editor_mode, PanelMode::Minimized) {
+                    self.editor_mode = PanelMode::Docked;
+                }
                 self.drawer_tab = tab;
             }
+            Message::SetPanelMode(id, mode) => match id {
+                PanelId::Inspector => {
+                    self.inspector_open = true;
+                    self.inspector_mode = mode;
+                }
+                PanelId::Editor => {
+                    self.drawer_open = true;
+                    self.editor_mode = mode;
+                }
+            },
+            Message::RedockPanel(id) => match id {
+                PanelId::Inspector => {
+                    self.inspector_open = true;
+                    if self.win_size.width < 720.0 {
+                        self.inspector_mode = PanelMode::Minimized;
+                        self.notice = "Not enough width to redock Inspector — minimized to bottom dock rail.".into();
+                    } else {
+                        self.inspector_mode = PanelMode::Docked;
+                    }
+                    self.invalidate_timeline();
+                }
+                PanelId::Editor => {
+                    self.drawer_open = true;
+                    if self.win_size.height < 520.0 {
+                        self.editor_mode = PanelMode::Minimized;
+                        self.notice = "Not enough height to redock Editor — minimized to bottom dock rail.".into();
+                    } else {
+                        self.editor_mode = PanelMode::Docked;
+                    }
+                    self.invalidate_timeline();
+                }
+            },
+            Message::BeginDrag(handle) => {
+                self.drag_handle = handle;
+                self.drag_start_pos = self.cursor_pos;
+                self.drag_start_val = match handle {
+                    DragHandle::InspectorSplit => (self.inspector_w, 0.0, 0.0, 0.0),
+                    DragHandle::EditorSplit => (self.drawer_ratio, 0.0, 0.0, 0.0),
+                    DragHandle::FloatMove(PanelId::Inspector) | DragHandle::FloatResize(PanelId::Inspector) => {
+                        match self.inspector_mode {
+                            PanelMode::Undocked { x, y, w, h } => (x, y, w, h),
+                            _ => (24.0, 72.0, 290.0, 560.0),
+                        }
+                    }
+                    DragHandle::FloatMove(PanelId::Editor) | DragHandle::FloatResize(PanelId::Editor) => {
+                        match self.editor_mode {
+                            PanelMode::Undocked { x, y, w, h } => (x, y, w, h),
+                            _ => (280.0, 360.0, 920.0, 380.0),
+                        }
+                    }
+                    DragHandle::None => (0.0, 0.0, 0.0, 0.0),
+                };
+            }
+            Message::ToggleManual => self.manual_open = !self.manual_open,
+            Message::SelectManualSection(s) => self.manual_section = s,
+            Message::PianoOctDown => self.piano_low_pitch = (self.piano_low_pitch - 12).clamp(12, 84),
+            Message::PianoOctUp => self.piano_low_pitch = (self.piano_low_pitch + 12).clamp(12, 84),
             Message::ToggleSelectedNoteMute => {
                 if let (Some(tid), Some(cid), Some(nid)) =
                     (self.selected_track, self.selected_clip, self.selected_note)
@@ -1758,11 +2277,14 @@ impl TaktApp {
                     }
                 }
                 TimelineMsg::SelectTrack(tid) => return self.update(Message::SelectTrack(tid)),
+                TimelineMsg::ToggleMute(tid) => return self.update(Message::ToggleMute(tid)),
+                TimelineMsg::ToggleSolo(tid) => return self.update(Message::ToggleSolo(tid)),
                 TimelineMsg::SelectClip(tid, cid) => {
                     self.selected_track = Some(tid);
                     self.selected_clip = Some(cid);
                     self.selected_note = None;
                     self.drawer_open = true;
+                    self.auto_frame_piano_roll();
                     self.sync_drafts();
                     self.invalidate_timeline();
                 }
@@ -1800,6 +2322,22 @@ impl TaktApp {
                     self.scroll_x_beats = x;
                     self.invalidate_timeline();
                 }
+                TimelineMsg::ScrollY(y) => {
+                    self.scroll_y_px = y;
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::OverviewJump { center_beats } => {
+                    let vis = self.timeline_visible_beats();
+                    let total = self
+                        .project
+                        .end_tick(&self.tempo_map, DEFAULT_SR)
+                        .as_beats_f64()
+                        .max(8.0) as f32;
+                    let max_scroll = (total - vis * 0.5).max(0.0);
+                    self.scroll_x_beats = (center_beats - vis * 0.5).clamp(0.0, max_scroll);
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::OverviewSeek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
             },
             Message::PianoRoll(pmsg) => match pmsg {
                 PianoRollMsg::AddNote { track, clip, pitch, start, length } => {
@@ -1879,9 +2417,60 @@ impl TaktApp {
                     }
                     self.push_snapshot();
                 }
+                PianoRollMsg::ScrollPitch(delta) => {
+                    self.piano_low_pitch = (self.piano_low_pitch + delta).clamp(12, 84);
+                }
                 PianoRollMsg::EndEdit => self.undo.commit_group(&self.project),
             },
             Message::AppEvent(ev) => match ev {
+                Event::Window(WinEvent::Resized(size)) => {
+                    self.win_size = size;
+                    self.invalidate_timeline();
+                }
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    self.cursor_pos = position;
+                    let dx = position.x - self.drag_start_pos.x;
+                    let dy = position.y - self.drag_start_pos.y;
+                    match self.drag_handle {
+                        DragHandle::None => {}
+                        DragHandle::InspectorSplit => {
+                            self.inspector_w = (self.drag_start_val.0 + dx).clamp(205.0, 420.0);
+                            self.invalidate_timeline();
+                        }
+                        DragHandle::EditorSplit => {
+                            let body_h = (self.win_size.height - 86.0).max(240.0);
+                            self.drawer_ratio = (self.drag_start_val.0 + dy / body_h).clamp(0.28, 0.80);
+                            self.invalidate_timeline();
+                        }
+                        DragHandle::FloatMove(PanelId::Inspector) => {
+                            let (_, _, w, h) = self.drag_start_val;
+                            let nx = (self.drag_start_val.0 + dx).clamp(0.0, (self.win_size.width - 120.0).max(0.0));
+                            let ny = (self.drag_start_val.1 + dy).clamp(52.0, (self.win_size.height - 100.0).max(52.0));
+                            self.inspector_mode = PanelMode::Undocked { x: nx, y: ny, w, h };
+                        }
+                        DragHandle::FloatResize(PanelId::Inspector) => {
+                            let (x, y, _, _) = self.drag_start_val;
+                            let nw = (self.drag_start_val.2 + dx).clamp(220.0, (self.win_size.width - 40.0).max(220.0));
+                            let nh = (self.drag_start_val.3 + dy).clamp(280.0, (self.win_size.height - 80.0).max(280.0));
+                            self.inspector_mode = PanelMode::Undocked { x, y, w: nw, h: nh };
+                        }
+                        DragHandle::FloatMove(PanelId::Editor) => {
+                            let (_, _, w, h) = self.drag_start_val;
+                            let nx = (self.drag_start_val.0 + dx).clamp(0.0, (self.win_size.width - 200.0).max(0.0));
+                            let ny = (self.drag_start_val.1 + dy).clamp(52.0, (self.win_size.height - 120.0).max(52.0));
+                            self.editor_mode = PanelMode::Undocked { x: nx, y: ny, w, h };
+                        }
+                        DragHandle::FloatResize(PanelId::Editor) => {
+                            let (x, y, _, _) = self.drag_start_val;
+                            let nw = (self.drag_start_val.2 + dx).clamp(420.0, (self.win_size.width - 40.0).max(420.0));
+                            let nh = (self.drag_start_val.3 + dy).clamp(220.0, (self.win_size.height - 90.0).max(220.0));
+                            self.editor_mode = PanelMode::Undocked { x, y, w: nw, h: nh };
+                        }
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    self.drag_handle = DragHandle::None;
+                }
                 Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, .. }) => {
                     if let KeyAction::NoteOn { pitch, velocity } =
                         self.kb.handle_press(physical_key, repeat)
@@ -1932,9 +2521,9 @@ impl TaktApp {
                     }
                     let info = a.info();
                     self.status_line = format!(
-                        "{} {}Hz/{}f {} p{}",
+                        "{} {}kHz/{}f · {} p{}",
                         info.host_name,
-                        info.sample_rate,
+                        info.sample_rate / 1000,
                         info.requested_buffer,
                         info.rt_policy,
                         info.rt_priority
@@ -1965,155 +2554,430 @@ impl TaktApp {
         ])
     }
 
+    fn timeline_visible_beats(&self) -> f32 {
+        let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+            self.inspector_w + 14.0
+        } else {
+            0.0
+        };
+        let avail = (self.win_size.width - insp - timeline::HEADER_WIDTH - 36.0).max(160.0);
+        avail / self.px_per_beat.max(1.0)
+    }
+
+    fn current_instrument_choice(&self, track: &Track) -> InstrumentChoice {
+        match track.instrument.as_ref().map(|d| &d.kind) {
+            Some(DeviceKind::BuiltinSynth(_)) => InstrumentChoice::Synth,
+            Some(DeviceKind::DrumSampler { pads }) => {
+                if pads.iter().any(|p| p.name.contains("808")) {
+                    InstrumentChoice::ElectronicDrums
+                } else {
+                    InstrumentChoice::AcousticDrums
+                }
+            }
+            Some(DeviceKind::SoundFont { .. }) => InstrumentChoice::SoundFont,
+            Some(DeviceKind::Clap { plugin_id, plugin_name, .. }) => InstrumentChoice::Clap(ClapChoice {
+                id: plugin_id.clone(),
+                name: plugin_name.clone(),
+            }),
+            _ => InstrumentChoice::AudioOnly,
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let playhead_tick = self.tempo_map.samples_to_tick(self.playhead_samples, DEFAULT_SR);
         let bbt = playhead_tick.format_bbt(self.project.time_sig);
+        let peak_max = self.peak_l.max(self.peak_r);
+
+        // --- Logic Pro 3-Zone Top Control Bar ---
+        let left_controls = row![
+            image(self.logo_handle.clone()).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
+            text("ANTI-LOGIC").size(13).color(theme::TEXT_PRIMARY),
+            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
+            icon_btn(IconKind::FileNew, theme::TEXT_SECONDARY, Message::NewProject, theme::btn_ghost, [5, 6]),
+            icon_btn(IconKind::FolderOpen, theme::TEXT_SECONDARY, Message::OpenProject, theme::btn_ghost, [5, 6]),
+            icon_btn(IconKind::Save, theme::TEXT_SECONDARY, Message::SaveProject, theme::btn_ghost, [5, 6]),
+            icon_btn(IconKind::ImportAudio, theme::TEXT_SECONDARY, Message::ImportAudio, theme::btn_ghost, [5, 6]),
+            icon_btn(IconKind::Bounce, theme::TEXT_SECONDARY, Message::BounceWav, theme::btn_ghost, [5, 6]),
+            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
+            icon_btn(IconKind::Undo, theme::TEXT_SECONDARY, Message::Undo, theme::btn_ghost, [5, 6]),
+            icon_btn(IconKind::Redo, theme::TEXT_SECONDARY, Message::Redo, theme::btn_ghost, [5, 6]),
+            icon_label_btn(IconKind::Plugin, "CLAP", theme::LCD_TEAL, Message::ScanClapPlugins, theme::btn_control),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center);
+
+        let transport_cluster = row![
+            icon_btn(IconKind::Rewind, theme::TEXT_PRIMARY, Message::Rewind, theme::btn_control, [6, 8]),
+            icon_btn(IconKind::Stop, theme::TEXT_PRIMARY, Message::Stop, theme::btn_control, [6, 8]),
+            icon_btn(
+                if self.playing { IconKind::Pause } else { IconKind::Play },
+                if self.playing { iced::Color::WHITE } else { theme::ACCENT_GREEN },
+                Message::TogglePlay,
+                if self.playing { theme::btn_green } else { theme::btn_control },
+                [6, 10],
+            ),
+            icon_btn(
+                IconKind::Record,
+                if self.recording { iced::Color::WHITE } else { theme::ACCENT_RED },
+                Message::ToggleRecord,
+                if self.recording { theme::btn_red } else { theme::btn_control },
+                [6, 8],
+            ),
+            icon_btn(
+                IconKind::Cycle,
+                if self.project.loop_enabled {
+                    iced::Color::from_rgb(0.08, 0.07, 0.03)
+                } else {
+                    theme::ACCENT_YELLOW
+                },
+                Message::ToggleLoop,
+                theme::btn_cycle(self.project.loop_enabled),
+                [6, 8],
+            ),
+        ]
+        .spacing(3)
+        .align_y(iced::Alignment::Center);
+
+        let lcd = container(
+            row![
+                column![
+                    text("POSITION").size(8).color(theme::LCD_MUTED),
+                    text(bbt).size(15).color(theme::LCD_TEXT),
+                ]
+                .spacing(1)
+                .align_x(iced::Alignment::Center),
+                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
+                column![
+                    text("TEMPO").size(8).color(theme::LCD_MUTED),
+                    text_input("BPM", &self.bpm_draft)
+                        .style(theme::lcd_input_style)
+                        .on_input(Message::BpmInputChanged)
+                        .on_submit(Message::BpmCommit)
+                        .size(12)
+                        .padding([1, 4])
+                        .width(Length::Fixed(46.0)),
+                ]
+                .spacing(1)
+                .align_x(iced::Alignment::Center),
+                column![
+                    text("SIG").size(8).color(theme::LCD_MUTED),
+                    text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
+                        .size(13)
+                        .color(theme::LCD_TEAL),
+                ]
+                .spacing(1)
+                .align_x(iced::Alignment::Center),
+                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
+                column![
+                    text("CPU / XR").size(8).color(theme::LCD_MUTED),
+                    text(format!("{:.1}% | {}", self.cpu_load * 100.0, self.xruns))
+                        .size(11)
+                        .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::LCD_TEXT }),
+                ]
+                .spacing(2)
+                .align_x(iced::Alignment::Center),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding([4, 12])
+        .style(theme::lcd_style);
+
+        let right_controls = row![
+            text(format!("O{}", self.kb.octave)).size(10).color(theme::TEXT_MUTED),
+            button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::OctaveDown),
+            button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::OctaveUp),
+            text(format!("V{}", self.kb.velocity)).size(10).color(theme::TEXT_MUTED),
+            button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityDown),
+            button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityUp),
+            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
+            icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 7]),
+            icon_label_btn(
+                IconKind::Help,
+                "Guide",
+                if self.manual_open { iced::Color::WHITE } else { theme::LCD_TEAL },
+                Message::ToggleManual,
+                if self.manual_open { theme::btn_blue } else { theme::btn_control },
+            ),
+            icon_btn(
+                IconKind::Drawer,
+                if self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized) {
+                    iced::Color::WHITE
+                } else {
+                    theme::TEXT_SECONDARY
+                },
+                Message::ToggleInspector,
+                theme::btn_tab(self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized)),
+                [5, 7],
+            ),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center);
 
         let topbar = container(
             row![
-                text("TAKT").size(16).color(theme::ACCENT_BLUE),
-                button(text(if self.playing { "Pause" } else { "Play" }).size(12))
-                    .style(if self.playing { theme::btn_green } else { theme::btn_neutral })
-                    .padding([5, 9])
-                    .on_press(Message::TogglePlay),
-                button(text("Stop").size(12)).style(theme::btn_neutral).padding([5, 8]).on_press(Message::Stop),
-                button(text(if self.recording { "REC" } else { "Rec" }).size(12))
-                    .style(if self.recording { theme::btn_red } else { theme::btn_neutral })
-                    .padding([5, 8])
-                    .on_press(Message::ToggleRecord),
-                button(text("Loop").size(12))
-                    .style(if self.project.loop_enabled { theme::btn_amber } else { theme::btn_neutral })
-                    .padding([5, 8])
-                    .on_press(Message::ToggleLoop),
-                container(text(bbt).size(15).color(theme::ACCENT_GREEN))
-                    .padding([3, 8])
-                    .style(theme::well_style),
-                text_input("BPM", &self.bpm_draft)
-                    .on_input(Message::BpmInputChanged)
-                    .on_submit(Message::BpmCommit)
-                    .width(Length::Fixed(48.0)),
-                text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1)).size(11).color(theme::TEXT_MUTED),
-                button(text("Undo").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::Undo),
-                button(text("Redo").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::Redo),
-                button(text("New").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::NewProject),
-                button(text("Open").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::OpenProject),
-                button(text("Save").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::SaveProject),
-                button(text("Import").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::ImportAudio),
-                button(text("Bounce").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::BounceWav),
-                button(text("CLAP").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::ScanClapPlugins),
-                button(text("Panic").size(12)).style(theme::btn_neutral).padding([5, 7]).on_press(Message::Panic),
+                left_controls,
                 space::horizontal(),
-                text(format!("O{}", self.kb.octave)).size(11).color(theme::TEXT_MUTED),
-                button(text("-").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::OctaveDown),
-                button(text("+").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::OctaveUp),
-                text(format!("V{}", self.kb.velocity)).size(11).color(theme::TEXT_MUTED),
-                button(text("-").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::VelocityDown),
-                button(text("+").size(11)).style(theme::btn_neutral).padding([3, 6]).on_press(Message::VelocityUp),
-                container(
-                    text(format!("{:.1}% | XR {}", self.cpu_load * 100.0, self.xruns))
-                        .size(11)
-                        .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::TEXT_MUTED }),
-                )
-                .padding([3, 6])
-                .style(theme::well_style),
+                transport_cluster,
+                lcd,
+                space::horizontal(),
+                right_controls,
             ]
-            .spacing(5)
+            .spacing(10)
             .align_y(iced::Alignment::Center),
         )
-        .padding([6, 10])
+        .padding([6, 12])
         .width(Length::Fill)
         .style(theme::topbar_style);
 
-        // Left Inspector Channel Strip
+        // --- Left Inspector Channel Strip ---
         let sel_track = self
             .selected_track
             .and_then(|id| self.project.tracks.iter().find(|t| t.id == id))
             .or_else(|| self.project.tracks.first());
 
-        let mut track_list = column![].spacing(4);
+        let mut track_list = column![].spacing(3);
         for t in &self.project.tracks {
             let active = self.selected_track == Some(t.id);
             let col = theme::track_color(t.color_index);
             track_list = track_list.push(
-                button(text(&t.name).size(12))
-                    .style(theme::btn_track(active, col))
-                    .padding([5, 8])
-                    .on_press(Message::SelectTrack(t.id))
-                    .width(Length::Fill),
+                button(
+                    row![
+                        icon(track_icon_kind(t), 12.0, col),
+                        text(&t.name).size(11.5),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                )
+                .style(theme::btn_track(active, col))
+                .padding([5, 8])
+                .on_press(Message::SelectTrack(t.id))
+                .width(Length::Fill),
             );
         }
 
-        let mut inspector_col = column![
-            text("TRACKS").size(11).color(theme::TEXT_MUTED),
+        let mut add_opts = vec![
+            TrackAddChoice::Synth,
+            TrackAddChoice::AcousticDrums,
+            TrackAddChoice::ElectronicDrums,
+            TrackAddChoice::SoundFont,
+            TrackAddChoice::AudioTrack,
+        ];
+        let mut inst_opts = vec![
+            InstrumentChoice::Synth,
+            InstrumentChoice::AcousticDrums,
+            InstrumentChoice::ElectronicDrums,
+            InstrumentChoice::SoundFont,
+            InstrumentChoice::AudioOnly,
+        ];
+        for p in &self.scanned_plugins {
+            if p.is_instrument {
+                let cc = ClapChoice { id: p.id.clone(), name: p.name.clone() };
+                add_opts.push(TrackAddChoice::Clap(cc.clone()));
+                inst_opts.push(InstrumentChoice::Clap(cc));
+            }
+        }
+
+        let insp_is_undocked = matches!(self.inspector_mode, PanelMode::Undocked { .. });
+        let insp_header: Element<'_, Message> = if insp_is_undocked {
             row![
-                button(text("+Syn").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::AddSynthTrack),
-                button(text("+Drm").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::AddDrumTrack(false)),
-                button(text("+SF2").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::AddSoundFontTrack),
+                mouse_area(
+                    row![
+                        icon(IconKind::Drawer, 11.0, theme::LCD_TEAL),
+                        text("INSPECTOR (drag)").size(9.5).color(theme::TEXT_PRIMARY),
+                        space::horizontal(),
+                    ]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
+                )
+                .on_press(Message::BeginDrag(DragHandle::FloatMove(PanelId::Inspector)))
+                .interaction(mouse::Interaction::Grab),
+                icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Inspector, PanelMode::Minimized), theme::btn_ghost, [2, 4]),
+                icon_btn(IconKind::Redock, theme::LCD_TEAL, Message::RedockPanel(PanelId::Inspector), theme::btn_ghost, [2, 4]),
             ]
-            .spacing(4),
-            scrollable(track_list).height(Length::Fixed(128.0)),
-            text("CHANNEL STRIP").size(11).color(theme::TEXT_MUTED),
+            .spacing(2)
+            .align_y(iced::Alignment::Center)
+            .into()
+        } else {
+            row![
+                text("TRACKS · click to select").size(9.5).color(theme::TEXT_MUTED),
+                space::horizontal(),
+                icon_btn(
+                    IconKind::Undock,
+                    theme::TEXT_SECONDARY,
+                    Message::SetPanelMode(PanelId::Inspector, PanelMode::Undocked { x: 24.0, y: 74.0, w: self.inspector_w.max(260.0), h: 560.0 }),
+                    theme::btn_ghost,
+                    [2, 4],
+                ),
+                icon_btn(
+                    IconKind::Minimize,
+                    theme::TEXT_SECONDARY,
+                    Message::SetPanelMode(PanelId::Inspector, PanelMode::Minimized),
+                    theme::btn_ghost,
+                    [2, 4],
+                ),
+            ]
+            .spacing(2)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+
+        let mut inspector_col = column![
+            insp_header,
+            pick_list(add_opts, None::<TrackAddChoice>, Message::AddTrackByChoice)
+                .style(theme::pick_list_style)
+                .menu_style(theme::menu_style)
+                .text_size(11)
+                .placeholder("+ Add Track...")
+                .width(Length::Fill),
+            scrollable(track_list).style(theme::scrollable_style).height(Length::Fixed(186.0)),
+            container(space::vertical().height(1)).width(Length::Fill).height(Length::Fixed(1.0)).style(theme::divider_v_style),
+            text("CHANNEL STRIP").size(9.5).color(theme::TEXT_MUTED),
         ]
         .spacing(5);
 
         if let Some(t) = sel_track {
             let tid = t.id;
+            let accent = theme::track_color(t.color_index);
+            let cur_inst = self.current_instrument_choice(t);
+            let inst_label = t.instrument.as_ref().map(|d| d.display_name()).unwrap_or_else(|| "Audio".into());
             inspector_col = inspector_col
                 .push(
                     text_input("Track name", &self.track_name_draft)
+                        .style(theme::text_input_style)
                         .on_input(Message::TrackNameChanged)
-                        .on_submit(Message::TrackNameCommit),
+                        .on_submit(Message::TrackNameCommit)
+                        .size(12)
+                        .padding([4, 7]),
+                )
+                .push(
+                    column![
+                        text("INSTRUMENT").size(8.5).color(theme::TEXT_MUTED),
+                        pick_list(inst_opts, Some(cur_inst), Message::SwitchTrackInstrument)
+                            .style(theme::pick_list_style)
+                            .menu_style(theme::menu_style)
+                            .text_size(11)
+                            .width(Length::Fill),
+                        text(format!("{} · {} clip(s)", inst_label, t.clips.len()))
+                            .size(9.5)
+                            .color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(3),
                 )
                 .push(
                     row![
-                        button(text("M").size(12))
-                            .style(if t.strip.muted { theme::btn_amber } else { theme::btn_neutral })
-                            .padding([4, 10])
+                        button(text("M").size(11))
+                            .style(theme::btn_mute(t.strip.muted))
+                            .padding([4, 12])
                             .on_press(Message::ToggleMute(tid)),
-                        button(text("S").size(12))
-                            .style(if t.solo { theme::btn_green } else { theme::btn_neutral })
-                            .padding([4, 10])
+                        button(text("S").size(11))
+                            .style(theme::btn_solo(t.solo))
+                            .padding([4, 12])
                             .on_press(Message::ToggleSolo(tid)),
-                        button(text("Del").size(12))
-                            .style(theme::btn_neutral)
-                            .padding([4, 10])
-                            .on_press(Message::DeleteTrack(tid)),
+                        text("Mute · Solo").size(9.5).color(theme::TEXT_MUTED),
+                        space::horizontal(),
+                        icon_btn(IconKind::Trash, theme::TEXT_SECONDARY, Message::DeleteTrack(tid), theme::btn_neutral, [4, 7]),
                     ]
-                    .spacing(4),
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
                 )
-                .push(text(format!("Gain: {:.1} dB", t.strip.gain_db)).size(12))
-                .push(slider(-48.0..=6.0, t.strip.gain_db, Message::TrackGainChanged).step(0.5_f32))
-                .push(text(format!("Pan: {:+.2}", t.strip.pan)).size(12))
-                .push(slider(-1.0..=1.0, t.strip.pan, Message::TrackPanChanged).step(0.01_f32));
+                .push(
+                    container(
+                        column![
+                            row![
+                                text("VOLUME (Track Level)").size(8.5).color(theme::TEXT_MUTED),
+                                space::horizontal(),
+                                text(format!("{:+.1} dB", t.strip.gain_db)).size(10.5).color(theme::LCD_TEAL),
+                            ],
+                            slider(-48.0..=6.0, t.strip.gain_db, Message::TrackGainChanged)
+                                .step(0.5_f32)
+                                .style(theme::fader_style),
+                            row![
+                                text("PAN (L / R)").size(8.5).color(theme::TEXT_MUTED),
+                                space::horizontal(),
+                                text(format!("{:+.2}", t.strip.pan)).size(10.5).color(theme::TEXT_SECONDARY),
+                            ],
+                            slider(-1.0..=1.0, t.strip.pan, Message::TrackPanChanged)
+                                .step(0.01_f32)
+                                .style(theme::slider_style(accent)),
+                        ]
+                        .spacing(4),
+                    )
+                    .padding(8)
+                    .style(theme::card_style),
+                );
         }
         inspector_col = inspector_col
             .push(space::vertical())
-            .push(text("MASTER").size(11).color(theme::TEXT_MUTED))
             .push(
-                Canvas::new(MeterProgram {
-                    peak_l: self.peak_l,
-                    peak_r: self.peak_r,
-                })
-                .width(Length::Fill)
-                .height(Length::Fixed(28.0)),
+                container(
+                    column![
+                        row![
+                            text("MASTER OUTPUT (L/R)").size(9).color(theme::TEXT_MUTED),
+                            space::horizontal(),
+                            text(peak_db_label(peak_max))
+                                .size(10)
+                                .color(if peak_max > 0.95 {
+                                    theme::ACCENT_RED
+                                } else if peak_max > 0.72 {
+                                    theme::ACCENT_YELLOW
+                                } else {
+                                    theme::LCD_TEAL
+                                }),
+                        ],
+                        Canvas::new(MeterProgram {
+                            peak_l: self.peak_l,
+                            peak_r: self.peak_r,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fixed(24.0)),
+                        text("Combined peak of all active tracks").size(8.5).color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(3),
+                )
+                .padding(7)
+                .style(theme::well_style),
             )
-            .push(text(&self.status_line).size(10).color(theme::TEXT_MUTED));
+            .push(text(&self.status_line).size(9.5).color(theme::TEXT_MUTED));
 
-        let inspector = container(inspector_col)
-            .padding(10)
-            .width(Length::Fixed(215.0))
-            .height(Length::Fill)
-            .style(theme::panel_style);
+        let mut inspector_inner = Some(
+            container(inspector_col)
+                .padding(9)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::panel_style),
+        );
 
-        // Center Timeline Canvas
+        // --- Center Tracks Timeline Area (with Adobe Audition-style Overview Minimap!) ---
+        let total_beats = self
+            .project
+            .end_tick(&self.tempo_map, DEFAULT_SR)
+            .as_beats_f64()
+            .max(16.0) as f32;
+        let vis_beats = self.timeline_visible_beats();
+
+        let overview_canvas = Canvas::new(TimelineOverviewCanvas {
+            project: &self.project,
+            tempo_map: &self.tempo_map,
+            sample_rate: DEFAULT_SR,
+            playhead_tick,
+            scroll_x_beats: self.scroll_x_beats,
+            visible_beats: vis_beats,
+            total_beats,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(32.0));
+
         let timeline_canvas = Canvas::new(TimelineCanvas {
             project: &self.project,
             tempo_map: &self.tempo_map,
             sample_rate: DEFAULT_SR,
             playhead_tick,
+            recording: self.recording,
             selected_track: self.selected_track,
             selected_clip: self.selected_clip,
             scroll_x_beats: self.scroll_x_beats,
+            scroll_y_px: self.scroll_y_px,
             px_per_beat: self.px_per_beat,
             grid_cache: &self.grid_cache,
             clips_cache: &self.clips_cache,
@@ -2122,84 +2986,156 @@ impl TaktApp {
         .width(Length::Fill)
         .height(Length::Fill);
 
+        let tl_portion = ((self.drawer_ratio * 1000.0).round() as u16).clamp(250, 820);
+        let ed_portion = 1000u16.saturating_sub(tl_portion).max(180);
+        let editor_docked = self.drawer_open && matches!(self.editor_mode, PanelMode::Docked);
+
         let timeline_box = container(
             column![
                 row![
-                    text("TIMELINE").size(11).color(theme::TEXT_MUTED),
-                    text("click lane = new clip | drag clip = move | click ruler = seek")
-                        .size(10)
+                    text(&self.project.name).size(11.5).color(theme::TEXT_PRIMARY),
+                    text("·").size(11).color(theme::TEXT_MUTED),
+                    text("Minimap: drag to jump, right-click to seek  |  Timeline: click lane = new clip, drag = move")
+                        .size(9.5)
                         .color(theme::TEXT_MUTED),
                     space::horizontal(),
-                    button(text("Z-").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::ZoomOut),
-                    button(text("Z+").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::ZoomIn),
-                    button(text(if self.drawer_open { "Hide Drawer" } else { "Show Drawer" }).size(11))
-                        .style(theme::btn_neutral)
-                        .padding([3, 9])
-                        .on_press(Message::ToggleDrawer),
+                    button(text("Fit").size(10.5)).style(theme::btn_control).padding([3, 8]).on_press(Message::FitTimeline),
+                    icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
+                    icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),
+                    icon_label_btn(
+                        IconKind::Drawer,
+                        if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { "Hide Editor" } else { "Editor" },
+                        if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                        Message::ToggleDrawer,
+                        theme::btn_tab(self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized)),
+                    ),
                 ]
-                .spacing(6)
+                .spacing(5)
                 .align_y(iced::Alignment::Center),
+                Element::from(overview_canvas).map(Message::Timeline),
                 Element::from(timeline_canvas).map(Message::Timeline),
             ]
-            .spacing(4),
+            .spacing(5),
         )
-        .padding(8)
+        .padding(7)
         .width(Length::Fill)
-        .height(Length::FillPortion(3))
+        .height(if editor_docked { Length::FillPortion(tl_portion) } else { Length::Fill })
         .style(theme::panel_style);
 
-        // Collapsible Bottom Drawer
-        let mut center_col = column![timeline_box].spacing(8).height(Length::Fill);
-        if self.drawer_open {
+        // --- Bottom Editor Dock / Floating Panel Builder ---
+        let mut center_col = column![timeline_box].spacing(0).height(Length::Fill);
+
+        let build_editor_panel = |is_float: bool| -> Element<'_, Message> {
             let mut tab_bar = row![
-                button(text("Piano Roll").size(12))
-                    .style(if self.drawer_tab == DrawerTab::PianoRoll { theme::btn_blue } else { theme::btn_neutral })
-                    .padding([4, 10])
-                    .on_press(Message::SelectDrawerTab(DrawerTab::PianoRoll)),
-                button(text("Automation").size(12))
-                    .style(if self.drawer_tab == DrawerTab::Automation { theme::btn_blue } else { theme::btn_neutral })
-                    .padding([4, 10])
-                    .on_press(Message::SelectDrawerTab(DrawerTab::Automation)),
-                button(text("Instrument & FX").size(12))
-                    .style(if self.drawer_tab == DrawerTab::Instrument { theme::btn_blue } else { theme::btn_neutral })
-                    .padding([4, 10])
-                    .on_press(Message::SelectDrawerTab(DrawerTab::Instrument)),
+                icon_label_btn(
+                    IconKind::PianoRoll,
+                    "Piano Roll",
+                    if self.drawer_tab == DrawerTab::PianoRoll { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    Message::SelectDrawerTab(DrawerTab::PianoRoll),
+                    theme::btn_tab(self.drawer_tab == DrawerTab::PianoRoll),
+                ),
+                icon_label_btn(
+                    IconKind::Automation,
+                    "Automation",
+                    if self.drawer_tab == DrawerTab::Automation { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    Message::SelectDrawerTab(DrawerTab::Automation),
+                    theme::btn_tab(self.drawer_tab == DrawerTab::Automation),
+                ),
+                icon_label_btn(
+                    IconKind::SmartControls,
+                    "Instrument & FX",
+                    if self.drawer_tab == DrawerTab::Instrument { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    Message::SelectDrawerTab(DrawerTab::Instrument),
+                    theme::btn_tab(self.drawer_tab == DrawerTab::Instrument),
+                ),
                 space::horizontal(),
             ]
-            .spacing(6)
+            .spacing(5)
             .align_y(iced::Alignment::Center);
-            if self.drawer_tab == DrawerTab::PianoRoll {
-                tab_bar = tab_bar
-                    .push(button(text("Mute Note").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::ToggleSelectedNoteMute))
-                    .push(button(text("Del Note").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::DeleteSelectedNote));
+
+            if is_float {
+                tab_bar = tab_bar.push(
+                    mouse_area(text("⠿ Drag").size(10).color(theme::LCD_TEAL))
+                        .on_press(Message::BeginDrag(DragHandle::FloatMove(PanelId::Editor)))
+                        .interaction(mouse::Interaction::Grab),
+                );
             }
-            tab_bar = tab_bar.push(text(&self.notice).size(11).color(theme::ACCENT_AMBER));
+
+            if self.drawer_tab == DrawerTab::PianoRoll {
+                let is_drums = sel_track.is_some_and(|t| {
+                    matches!(
+                        t.instrument.as_ref().map(|d| &d.kind),
+                        Some(DeviceKind::DrumSampler { .. })
+                    )
+                });
+                if !is_drums {
+                    tab_bar = tab_bar
+                        .push(icon_btn(IconKind::ChevronDown, theme::TEXT_SECONDARY, Message::PianoOctDown, theme::btn_control, [4, 6]))
+                        .push(icon_btn(IconKind::ChevronUp, theme::TEXT_SECONDARY, Message::PianoOctUp, theme::btn_control, [4, 6]));
+                }
+                tab_bar = tab_bar
+                    .push(button(text("Mute Note").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::ToggleSelectedNoteMute))
+                    .push(button(text("Del Note").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::DeleteSelectedNote));
+            }
+            if is_float {
+                tab_bar = tab_bar
+                    .push(icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]))
+                    .push(icon_btn(IconKind::Redock, theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_ghost, [3, 5]));
+            } else {
+                tab_bar = tab_bar
+                    .push(icon_btn(IconKind::Undock, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Undocked { x: 260.0, y: 310.0, w: 960.0, h: 420.0 }), theme::btn_ghost, [3, 5]))
+                    .push(icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]));
+            }
+
+            let helper_bar: Element<'_, Message> = row![
+                text(match self.drawer_tab {
+                    DrawerTab::PianoRoll => "Piano Roll: Click empty = add note · Drag = move · Drag right edge = resize · Right-click = delete · Middle-click = mute",
+                    DrawerTab::Automation => "Automation: Click = add node · Drag = reshape curve · Right-click = delete node",
+                    DrawerTab::Instrument => "Smart Controls: Edit active instrument parameters, choose SoundFont presets, or insert/toggle FX on the right",
+                })
+                .size(9.5)
+                .color(theme::TEXT_MUTED),
+                space::horizontal(),
+                text(&self.notice).size(10).color(theme::ACCENT_YELLOW),
+            ]
+            .align_y(iced::Alignment::Center)
+            .into();
 
             let drawer_body: Element<'_, Message> = match self.drawer_tab {
                 DrawerTab::PianoRoll => {
                     if let Some(tid) = self.selected_track
+                        && let Some(track) = self.project.tracks.iter().find(|t| t.id == tid)
                         && let Some(cid) = self.selected_clip
-                        && let Some(clip) = self
-                            .project
-                            .tracks
-                            .iter()
-                            .find(|t| t.id == tid)
-                            .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                        && let Some(clip) = track.clips.iter().find(|c| c.id() == cid)
                         && matches!(clip, Clip::Midi { .. })
                     {
+                        let drum_pads = match track.instrument.as_ref().map(|d| &d.kind) {
+                            Some(DeviceKind::DrumSampler { pads }) => Some(pads.as_slice()),
+                            _ => None,
+                        };
+                        let (lo, hi) = if drum_pads.is_some() {
+                            (36, 51)
+                        } else {
+                            (self.piano_low_pitch, (self.piano_low_pitch + 27).min(108))
+                        };
                         Element::from(
                             Canvas::new(PianoRollCanvas {
                                 track_id: tid,
                                 clip,
                                 selected_note: self.selected_note,
-                                px_per_beat: 78.0,
+                                px_per_beat: 74.0,
+                                time_sig: self.project.time_sig,
+                                accent: theme::track_color(track.color_index),
+                                low_pitch: lo,
+                                high_pitch: hi,
+                                drum_pads,
                             })
                             .width(Length::Fill)
                             .height(Length::Fill),
                         )
                         .map(Message::PianoRoll)
                     } else {
-                        container(text("Select or create a MIDI clip on the timeline.").color(theme::TEXT_MUTED))
+                        container(text("Select or create a MIDI region on the timeline.").color(theme::TEXT_MUTED))
                             .padding(16)
                             .into()
                     }
@@ -2215,6 +3151,11 @@ impl TaktApp {
                             .iter()
                             .find(|t| t.id == tid)
                             .and_then(|t| t.automation.iter().find(|l| l.target == sel.target));
+                        let total_beats = self
+                            .project
+                            .end_tick(&self.tempo_map, DEFAULT_SR)
+                            .as_beats_f64()
+                            .max(16.0) as f32;
                         let curve_opts = vec![
                             "Linear".to_string(),
                             "Step".to_string(),
@@ -2223,10 +3164,16 @@ impl TaktApp {
                         ];
                         let cur_curve = format!("{:?}", self.auto_curve);
                         let controls = row![
-                            text("Target").size(12).color(theme::TEXT_MUTED),
-                            pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget),
-                            text("Curve").size(12).color(theme::TEXT_MUTED),
-                            pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve),
+                            text("Target").size(11).color(theme::TEXT_MUTED),
+                            pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
+                                .style(theme::pick_list_style)
+                                .menu_style(theme::menu_style)
+                                .text_size(11),
+                            text("Curve").size(11).color(theme::TEXT_MUTED),
+                            pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve)
+                                .style(theme::pick_list_style)
+                                .menu_style(theme::menu_style)
+                                .text_size(11),
                         ]
                         .spacing(8)
                         .align_y(iced::Alignment::Center);
@@ -2237,8 +3184,9 @@ impl TaktApp {
                                 lane,
                                 min_val: f32::from_bits(sel.min_bits),
                                 max_val: f32::from_bits(sel.max_bits),
-                                total_beats: 16.0,
-                                px_per_beat: 64.0,
+                                total_beats,
+                                px_per_beat: 48.0,
+                                time_sig: self.project.time_sig,
                                 default_curve: self.auto_curve,
                             })
                             .width(Length::Fill)
@@ -2257,94 +3205,117 @@ impl TaktApp {
                     if let Some(t) = sel_track
                         && let Some(inst) = &t.instrument
                     {
+                        let accent = theme::track_color(t.color_index);
                         match &inst.kind {
                             DeviceKind::BuiltinSynth(p) => {
                                 let wf_label = SYNTH_WAVEFORMS[p.waveform as usize % SYNTH_WAVEFORMS.len()].to_string();
                                 let opts: Vec<String> = SYNTH_WAVEFORMS.iter().map(|s| s.to_string()).collect();
-                                left_col = left_col.push(text("SUBTRACTIVE SYNTH").size(12).color(theme::ACCENT_BLUE));
-                                left_col = left_col.push(
+                                let mut card = column![
                                     row![
-                                        text("Waveform").width(Length::Fixed(90.0)).size(12),
-                                        pick_list(opts, Some(wf_label), Message::WaveformSelected),
+                                        icon(IconKind::SynthWave, 14.0, accent),
+                                        text("SUBTRACTIVE SYNTH").size(11.5).color(theme::TEXT_PRIMARY),
                                     ]
-                                    .spacing(8),
-                                );
+                                    .spacing(6)
+                                    .align_y(iced::Alignment::Center),
+                                    row![
+                                        text("Waveform").width(Length::Fixed(92.0)).size(11).color(theme::TEXT_SECONDARY),
+                                        pick_list(opts, Some(wf_label), Message::WaveformSelected)
+                                            .style(theme::pick_list_style)
+                                            .menu_style(theme::menu_style)
+                                            .text_size(11),
+                                    ]
+                                    .spacing(8)
+                                    .align_y(iced::Alignment::Center),
+                                ]
+                                .spacing(5);
                                 for desc in SYNTH_PARAMS.iter().skip(1) {
                                     let val = p.get(desc.id).unwrap_or(desc.default);
                                     let id = desc.id;
-                                    left_col = left_col.push(
+                                    card = card.push(
                                         row![
-                                            text(desc.name).width(Length::Fixed(90.0)).size(12),
+                                            text(desc.name).width(Length::Fixed(92.0)).size(11).color(theme::TEXT_SECONDARY),
                                             slider(desc.min..=desc.max, val, move |v| Message::SynthParamChanged(id, v))
+                                                .style(theme::slider_style(accent))
                                                 .width(Length::Fill),
-                                            text(format!("{val:.1} {}", desc.unit))
-                                                .width(Length::Fixed(72.0))
-                                                .size(11)
-                                                .color(theme::TEXT_MUTED),
+                                            container(
+                                                text(format!("{val:.1} {}", desc.unit))
+                                                    .size(10)
+                                                    .color(theme::LCD_TEAL),
+                                            )
+                                            .padding([2, 6])
+                                            .width(Length::Fixed(74.0))
+                                            .style(theme::well_style),
                                         ]
                                         .spacing(8)
                                         .align_y(iced::Alignment::Center),
                                     );
                                 }
+                                left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
                             DeviceKind::DrumSampler { pads } => {
-                                left_col = left_col.push(
+                                let mut card = column![
                                     row![
-                                        text("16-PAD DRUM SAMPLER").size(12).color(theme::ACCENT_AMBER),
+                                        icon(IconKind::DrumPads, 14.0, accent),
+                                        text("16-PAD DRUM SAMPLER").size(11.5).color(theme::TEXT_PRIMARY),
                                         space::horizontal(),
-                                        button(text("Acoustic Kit").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(false)),
-                                        button(text("Electronic Kit").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(true)),
+                                        button(text("Acoustic Kit").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(false)),
+                                        button(text("Electronic Kit").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(true)),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
-                                );
+                                ]
+                                .spacing(5);
                                 for r in 0..4u8 {
-                                    let mut prow = row![].spacing(4);
+                                    let mut prow = row![].spacing(5);
                                     for c in 0..4u8 {
                                         let pi = r * 4 + c;
-                                        let label = pads
+                                        let (label, muted) = pads
                                             .iter()
                                             .find(|p| p.index == pi)
-                                            .map(|p| format!("{}: {}", pi + 1, p.name))
-                                            .unwrap_or_else(|| format!("Pad {}", pi + 1));
+                                            .map(|p| (format!("{}: {}", pi + 1, p.name), p.muted))
+                                            .unwrap_or_else(|| (format!("Pad {}", pi + 1), false));
                                         let sel = self.selected_drum_pad == pi;
                                         prow = prow.push(
-                                            button(text(label).size(11))
-                                                .style(if sel { theme::btn_amber } else { theme::btn_neutral })
-                                                .padding([5, 6])
+                                            button(text(label).size(10.5))
+                                                .style(theme::btn_pad(sel, muted))
+                                                .padding([6, 6])
                                                 .on_press(Message::TriggerDrumPad(pi))
                                                 .width(Length::Fill),
                                         );
                                     }
-                                    left_col = left_col.push(prow);
+                                    card = card.push(prow);
                                 }
                                 if let Some(pad) = pads.iter().find(|p| p.index == self.selected_drum_pad) {
                                     let pi = pad.index;
-                                    left_col = left_col.push(
+                                    card = card.push(
                                         row![
-                                            text(format!("Pad {} ({}) choke={:?}", pi + 1, pad.name, pad.choke_group)).size(11).color(theme::TEXT_MUTED),
+                                            text(format!("Pad {} ({}) choke={:?}", pi + 1, pad.name, pad.choke_group)).size(10.5).color(theme::TEXT_MUTED),
                                             space::horizontal(),
-                                            button(text(if pad.muted { "Unmute" } else { "Mute" }).size(11))
-                                                .style(if pad.muted { theme::btn_amber } else { theme::btn_neutral })
+                                            button(text(if pad.muted { "Unmute" } else { "Mute" }).size(10.5))
+                                                .style(theme::btn_mute(pad.muted))
                                                 .padding([3, 8])
                                                 .on_press(Message::DrumPadToggleMute(pi)),
                                         ]
                                         .spacing(6)
                                         .align_y(iced::Alignment::Center),
                                     );
-                                    left_col = left_col.push(
+                                    card = card.push(
                                         row![
-                                            text(format!("Gain {:.1}dB", pad.gain_db)).width(Length::Fixed(72.0)).size(10).color(theme::TEXT_MUTED),
-                                            slider(-48.0..=12.0, pad.gain_db, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::GainDb as u32, v)),
-                                            text(format!("Pan {:+.2}", pad.pan)).width(Length::Fixed(60.0)).size(10).color(theme::TEXT_MUTED),
-                                            slider(-1.0..=1.0, pad.pan, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::Pan as u32, v)),
-                                            text(format!("Tune {:+.0}st", pad.tune_semitones)).width(Length::Fixed(64.0)).size(10).color(theme::TEXT_MUTED),
-                                            slider(-24.0..=24.0, pad.tune_semitones, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::TuneSemitones as u32, v)),
+                                            text(format!("Gain {:.1}dB", pad.gain_db)).width(Length::Fixed(72.0)).size(10).color(theme::LCD_TEAL),
+                                            slider(-48.0..=12.0, pad.gain_db, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::GainDb as u32, v))
+                                                .style(theme::slider_style(accent)),
+                                            text(format!("Pan {:+.2}", pad.pan)).width(Length::Fixed(60.0)).size(10).color(theme::TEXT_SECONDARY),
+                                            slider(-1.0..=1.0, pad.pan, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::Pan as u32, v))
+                                                .style(theme::slider_style(accent)),
+                                            text(format!("Tune {:+.0}st", pad.tune_semitones)).width(Length::Fixed(64.0)).size(10).color(theme::TEXT_SECONDARY),
+                                            slider(-24.0..=24.0, pad.tune_semitones, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::TuneSemitones as u32, v))
+                                                .style(theme::slider_style(accent)),
                                         ]
                                         .spacing(6)
                                         .align_y(iced::Alignment::Center),
                                     );
                                 }
+                                left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
                             DeviceKind::SoundFont {
                                 bank,
@@ -2357,26 +3328,39 @@ impl TaktApp {
                                 gain_db,
                                 ..
                             } => {
-                                left_col = left_col.push(
+                                let preset_choices: Vec<SfPresetChoice> = kits::SOUNDFONT_PRESETS
+                                    .iter()
+                                    .map(|&(name, b, p)| SfPresetChoice { name: name.to_string(), bank: b, program: p })
+                                    .collect();
+                                let cur_preset = SfPresetChoice {
+                                    name: kits::soundfont_preset_name(*bank, *program),
+                                    bank: *bank,
+                                    program: *program,
+                                };
+                                let mut card = column![
                                     row![
-                                        text("SOUNDFONT PLAYER (SF2)").size(12).color(theme::ACCENT_GREEN),
+                                        icon(IconKind::SoundFontKeys, 14.0, accent),
+                                        text("SOUNDFONT PLAYER (SF2)").size(11.5).color(theme::TEXT_PRIMARY),
                                         space::horizontal(),
-                                        button(text("Load .sf2").size(11)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::LoadCustomSoundFont),
-                                    ]
-                                    .align_y(iced::Alignment::Center),
-                                );
-                                left_col = left_col.push(
-                                    row![
-                                        text(format!("Bank {bank}")).size(12),
-                                        button(text("-").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontBankChanged(bank.saturating_sub(1))),
-                                        button(text("+").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontBankChanged(bank.saturating_add(1))),
-                                        text(format!("Program {program}")).size(12),
-                                        button(text("-").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontProgramChanged(program.saturating_sub(1))),
-                                        button(text("+").size(11)).style(theme::btn_neutral).padding([3, 7]).on_press(Message::SoundFontProgramChanged(program.saturating_add(1).min(127))),
+                                        button(text("Load .sf2").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::LoadCustomSoundFont),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
-                                );
+                                    row![
+                                        text("Preset").size(11).color(theme::TEXT_SECONDARY),
+                                        pick_list(preset_choices, Some(cur_preset), Message::SelectSoundFontPreset)
+                                            .style(theme::pick_list_style)
+                                            .menu_style(theme::menu_style)
+                                            .text_size(11)
+                                            .width(Length::Fixed(180.0)),
+                                        container(text(format!("B{bank}:P{program}")).size(10.5).color(theme::LCD_TEAL)).padding([3, 7]).style(theme::well_style),
+                                        button(text("-").size(10.5)).style(theme::btn_control).padding([3, 6]).on_press(Message::SoundFontProgramChanged(program.saturating_sub(1))),
+                                        button(text("+").size(10.5)).style(theme::btn_control).padding([3, 6]).on_press(Message::SoundFontProgramChanged(program.saturating_add(1).min(127))),
+                                    ]
+                                    .spacing(5)
+                                    .align_y(iced::Alignment::Center),
+                                ]
+                                .spacing(6);
                                 let vals = [
                                     (SoundFontParamId::Volume as u32, *volume as f32),
                                     (SoundFontParamId::Pan as u32, *pan as f32),
@@ -2387,78 +3371,105 @@ impl TaktApp {
                                 ];
                                 for (desc, (_, val)) in SOUNDFONT_PARAMS.iter().zip(vals.iter()) {
                                     let id = desc.id;
-                                    left_col = left_col.push(
+                                    card = card.push(
                                         row![
-                                            text(desc.name).width(Length::Fixed(105.0)).size(11),
-                                            slider(desc.min..=desc.max, *val, move |v| Message::SoundFontParamChanged(id, v)),
-                                            text(format!("{val:.1}")).width(Length::Fixed(46.0)).size(11).color(theme::TEXT_MUTED),
+                                            text(desc.name).width(Length::Fixed(104.0)).size(11).color(theme::TEXT_SECONDARY),
+                                            slider(desc.min..=desc.max, *val, move |v| Message::SoundFontParamChanged(id, v))
+                                                .style(theme::slider_style(accent)),
+                                            container(text(format!("{val:.1}")).size(10).color(theme::LCD_TEAL))
+                                                .padding([2, 6])
+                                                .width(Length::Fixed(48.0))
+                                                .style(theme::well_style),
                                         ]
                                         .spacing(6)
                                         .align_y(iced::Alignment::Center),
                                     );
                                 }
+                                left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
                             DeviceKind::Clap { plugin_name, .. } => {
                                 let dev_id = inst.id;
                                 let ed_open = self.clap_instances.get(&dev_id).is_some_and(|c| c.is_editor_open());
                                 let loaded = self.clap_instances.contains_key(&dev_id);
-                                left_col = left_col.push(
+                                let mut card = column![
                                     row![
-                                        text(format!("CLAP: {plugin_name}")).size(12).color(if loaded {
-                                            theme::ACCENT_BLUE
+                                        icon(IconKind::ClapPlug, 14.0, if loaded { theme::LCD_TEAL } else { theme::ACCENT_RED }),
+                                        text(format!("CLAP: {plugin_name}")).size(11.5).color(if loaded {
+                                            theme::TEXT_PRIMARY
                                         } else {
                                             theme::ACCENT_RED
                                         }),
                                         space::horizontal(),
-                                        button(text(if ed_open { "Close UI" } else { "Open UI" }).size(11))
-                                            .style(if ed_open { theme::btn_blue } else { theme::btn_neutral })
-                                            .padding([4, 9])
-                                            .on_press(Message::ToggleClapEditor(dev_id)),
-                                        button(text("Save").size(11))
+                                        icon_label_btn(
+                                            IconKind::ExternalUi,
+                                            if ed_open { "Close Window" } else { "Pop-out UI" },
+                                            if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY },
+                                            Message::ToggleClapEditor(dev_id),
+                                            if ed_open { theme::btn_blue } else { theme::btn_neutral },
+                                        ),
+                                        button(text("Save State").size(10.5))
                                             .style(theme::btn_neutral)
-                                            .padding([4, 9])
+                                            .padding([5, 8])
                                             .on_press(Message::SaveClapStates),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
-                                );
+                                    text("X11 CLAP plugins float in a separate window while audio runs inside Anti-Logic.")
+                                        .size(9.5)
+                                        .color(theme::TEXT_MUTED),
+                                ]
+                                .spacing(5);
                                 if !loaded {
-                                    left_col = left_col.push(
-                                        text("Plugin missing — saved state preserved safely.").size(11).color(theme::ACCENT_AMBER),
+                                    card = card.push(
+                                        text("Plugin missing — saved state preserved safely.").size(10.5).color(theme::ACCENT_YELLOW),
                                     );
                                 } else if let Some(params) = self.clap_params.get(&dev_id) {
                                     for p in params.iter().take(12) {
                                         let pid = p.id;
-                                        left_col = left_col.push(
+                                        card = card.push(
                                             row![
-                                                text(&p.name).width(Length::Fixed(110.0)).size(11),
-                                                slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(dev_id, pid, v)),
-                                                text(format!("{:.2}", p.current)).width(Length::Fixed(48.0)).size(10).color(theme::TEXT_MUTED),
+                                                text(&p.name).width(Length::Fixed(110.0)).size(10.5).color(theme::TEXT_SECONDARY),
+                                                slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(dev_id, pid, v))
+                                                    .style(theme::slider_style(accent)),
+                                                container(text(format!("{:.2}", p.current)).size(9.5).color(theme::LCD_TEAL))
+                                                    .padding([2, 5])
+                                                    .width(Length::Fixed(50.0))
+                                                    .style(theme::well_style),
                                             ]
                                             .spacing(6)
                                             .align_y(iced::Alignment::Center),
                                         );
                                     }
                                 }
+                                left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
                             _ => {
                                 left_col = left_col.push(text(inst.display_name()).size(12));
                             }
                         }
                     } else {
-                        left_col = left_col.push(text("Audio Track (no instrument)").size(12).color(theme::TEXT_MUTED));
+                        left_col = left_col.push(
+                            container(text("Audio Track — insert effects on the right.").size(11.5).color(theme::TEXT_MUTED))
+                                .padding(12)
+                                .style(theme::card_style),
+                        );
                     }
 
-                    // Right column: Insert FX Rack (Filter, EQ, Compressor, Delay, Reverb, Drive)
+                    // Right column: Logic Pro-style Insert Effects Chain
                     let mut fx_col = column![
-                        text("INSERT EFFECTS").size(12).color(theme::ACCENT_BLUE),
                         row![
-                            button(text("+Filt").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
-                            button(text("+EQ").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
-                            button(text("+Cmp").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
-                            button(text("+Dly").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
-                            button(text("+Rev").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
-                            button(text("+Drv").size(11)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
+                            icon(IconKind::SmartControls, 13.0, theme::LCD_TEAL),
+                            text("INSERT EFFECTS").size(11.5).color(theme::TEXT_PRIMARY),
+                        ]
+                        .spacing(5)
+                        .align_y(iced::Alignment::Center),
+                        row![
+                            button(text("+Filt").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
+                            button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
+                            button(text("+Cmp").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
+                            button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
+                            button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
+                            button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
                         ]
                         .spacing(3),
                     ]
@@ -2472,83 +3483,96 @@ impl TaktApp {
                                 DeviceKind::BuiltinEffect(params) => {
                                     let mut card = column![
                                         row![
-                                            text(params.kind_name()).size(12).color(if fx.bypassed {
+                                            icon_btn(
+                                                IconKind::Power,
+                                                if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                Message::ToggleEffectBypass(fx_id),
+                                                if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
+                                                [3, 5],
+                                            ),
+                                            text(params.kind_name()).size(11.5).color(if fx.bypassed {
                                                 theme::TEXT_MUTED
                                             } else {
                                                 theme::TEXT_PRIMARY
                                             }),
                                             space::horizontal(),
-                                            button(text(if fx.bypassed { "Off" } else { "On" }).size(10))
-                                                .style(if fx.bypassed { theme::btn_neutral } else { theme::btn_green })
-                                                .padding([2, 7])
-                                                .on_press(Message::ToggleEffectBypass(fx_id)),
-                                            button(text("X").size(10))
-                                                .style(theme::btn_neutral)
-                                                .padding([2, 6])
-                                                .on_press(Message::RemoveEffect(fx_id)),
+                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
                                         ]
-                                        .spacing(4)
+                                        .spacing(6)
                                         .align_y(iced::Alignment::Center),
                                     ]
-                                    .spacing(3);
+                                    .spacing(4);
                                     for d in params.descriptors() {
                                         let val = params.get(d.id).unwrap_or(d.default);
                                         let pid = d.id;
                                         card = card.push(
                                             row![
-                                                text(d.name).width(Length::Fixed(78.0)).size(10),
-                                                slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v)),
-                                                text(format!("{val:.1}")).width(Length::Fixed(42.0)).size(10).color(theme::TEXT_MUTED),
+                                                text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
+                                                slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v))
+                                                    .style(theme::slider_style(theme::ACCENT_BLUE)),
+                                                container(text(format!("{val:.1}")).size(9.5).color(theme::LCD_TEAL))
+                                                    .padding([1, 4])
+                                                    .width(Length::Fixed(46.0))
+                                                    .style(theme::well_style),
                                             ]
-                                            .spacing(4)
+                                            .spacing(5)
                                             .align_y(iced::Alignment::Center),
                                         );
                                     }
-                                    fx_col = fx_col.push(container(card).padding(6).style(theme::well_style));
+                                    fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
                                 }
                                 DeviceKind::Clap { plugin_name, .. } => {
                                     let ed_open = self.clap_instances.get(&fx_id).is_some_and(|c| c.is_editor_open());
                                     let loaded = self.clap_instances.contains_key(&fx_id);
                                     let mut card = column![
                                         row![
+                                            icon_btn(
+                                                IconKind::Power,
+                                                if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                Message::ToggleEffectBypass(fx_id),
+                                                if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
+                                                [3, 5],
+                                            ),
                                             text(format!("CLAP: {plugin_name}")).size(11).color(if loaded {
-                                                theme::ACCENT_BLUE
+                                                theme::TEXT_PRIMARY
                                             } else {
                                                 theme::ACCENT_RED
                                             }),
                                             space::horizontal(),
-                                            button(if ed_open { "Hide" } else { "UI" })
-                                                .on_press(Message::ToggleClapEditor(fx_id)),
-                                            button(text(if fx.bypassed { "Off" } else { "On" }).size(10))
-                                                .style(if fx.bypassed { theme::btn_neutral } else { theme::btn_green })
-                                                .padding([2, 7])
-                                                .on_press(Message::ToggleEffectBypass(fx_id)),
-                                            button(text("X").size(10))
-                                                .style(theme::btn_neutral)
-                                                .padding([2, 6])
-                                                .on_press(Message::RemoveEffect(fx_id)),
+                                            icon_btn(
+                                                IconKind::ExternalUi,
+                                                if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY },
+                                                Message::ToggleClapEditor(fx_id),
+                                                if ed_open { theme::btn_blue } else { theme::btn_neutral },
+                                                [3, 5],
+                                            ),
+                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
                                         ]
-                                        .spacing(3)
+                                        .spacing(4)
                                         .align_y(iced::Alignment::Center),
                                     ]
-                                    .spacing(3);
+                                    .spacing(4);
                                     if !loaded {
-                                        card = card.push(text("Missing — state preserved").size(10).color(theme::ACCENT_AMBER));
+                                        card = card.push(text("Missing — state preserved").size(10).color(theme::ACCENT_YELLOW));
                                     } else if let Some(params) = self.clap_params.get(&fx_id) {
                                         for p in params.iter().take(6) {
                                             let pid = p.id;
                                             card = card.push(
                                                 row![
-                                                    text(&p.name).width(Length::Fixed(86.0)).size(10),
-                                                    slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(fx_id, pid, v)),
-                                                    text(format!("{:.2}", p.current)).width(Length::Fixed(40.0)).size(10).color(theme::TEXT_MUTED),
+                                                    text(&p.name).width(Length::Fixed(86.0)).size(10).color(theme::TEXT_SECONDARY),
+                                                    slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(fx_id, pid, v))
+                                                        .style(theme::slider_style(theme::LCD_TEAL)),
+                                                    container(text(format!("{:.2}", p.current)).size(9.5).color(theme::LCD_TEAL))
+                                                        .padding([1, 4])
+                                                        .width(Length::Fixed(44.0))
+                                                        .style(theme::well_style),
                                                 ]
                                                 .spacing(4)
                                                 .align_y(iced::Alignment::Center),
                                             );
                                         }
                                     }
-                                    fx_col = fx_col.push(container(card).padding(6).style(theme::well_style));
+                                    fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
                                 }
                                 _ => {}
                             }
@@ -2570,51 +3594,208 @@ impl TaktApp {
                         if !clap_insts.is_empty() {
                             fx_col = fx_col.push(
                                 pick_list(clap_insts, None::<ClapChoice>, Message::AddClapInstrument)
+                                    .style(theme::pick_list_style)
+                                    .menu_style(theme::menu_style)
+                                    .text_size(11)
                                     .placeholder("+ CLAP Inst"),
                             );
                         }
                         if !clap_fxs.is_empty() {
                             fx_col = fx_col.push(
                                 pick_list(clap_fxs, None::<ClapChoice>, Message::AddClapEffect)
+                                    .style(theme::pick_list_style)
+                                    .menu_style(theme::menu_style)
+                                    .text_size(11)
                                     .placeholder("+ CLAP FX"),
                             );
                         }
                     }
 
                     row![
-                        scrollable(container(left_col).padding([0, 12])).height(Length::Fill).width(Length::FillPortion(3)),
-                        scrollable(container(fx_col).padding([0, 10])).height(Length::Fill).width(Length::FillPortion(2)),
+                        scrollable(container(left_col).padding([0, 10]))
+                            .style(theme::scrollable_style)
+                            .height(Length::Fill)
+                            .width(Length::FillPortion(3)),
+                        scrollable(container(fx_col).padding([0, 10]))
+                            .style(theme::scrollable_style)
+                            .height(Length::Fill)
+                            .width(Length::FillPortion(2)),
                     ]
-                    .spacing(12)
+                    .spacing(10)
                     .height(Length::Fill)
                     .into()
                 }
             };
 
-            center_col = center_col.push(
-                container(column![tab_bar, drawer_body].spacing(6))
-                    .padding(8)
+            container(column![tab_bar, helper_bar, drawer_body].spacing(5))
+                .padding(7)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::panel_style)
+                .into()
+        };
+
+        // Compose docked center column with draggable horizontal splitter
+        if editor_docked {
+            let h_splitter = mouse_area(
+                container(
+                    row![
+                        space::horizontal(),
+                        container(space::horizontal().width(44))
+                            .width(Length::Fixed(44.0))
+                            .height(Length::Fixed(3.0))
+                            .style(theme::divider_v_style),
+                        space::horizontal(),
+                    ]
+                    .align_y(iced::Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(7.0))
+                .align_y(iced::Alignment::Center),
+            )
+            .on_press(Message::BeginDrag(DragHandle::EditorSplit))
+            .interaction(mouse::Interaction::ResizingVertically);
+
+            center_col = center_col.push(h_splitter).push(
+                container(build_editor_panel(false))
                     .width(Length::Fill)
-                    .height(Length::FillPortion(2))
-                    .style(theme::panel_style),
+                    .height(Length::FillPortion(ed_portion)),
             );
         }
 
-        container(
-            column![
-                topbar,
-                row![inspector, center_col].spacing(8).padding(8).height(Length::Fill),
+        // Compose docked workspace with draggable vertical splitter
+        let insp_docked = self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked);
+        let workspace: Element<'_, Message> = if insp_docked {
+            let v_splitter = mouse_area(
+                container(
+                    column![
+                        space::vertical(),
+                        container(space::vertical().height(44))
+                            .width(Length::Fixed(3.0))
+                            .height(Length::Fixed(44.0))
+                            .style(theme::divider_v_style),
+                        space::vertical(),
+                    ]
+                    .align_x(iced::Alignment::Center),
+                )
+                .width(Length::Fixed(7.0))
+                .height(Length::Fill)
+                .align_x(iced::Alignment::Center),
+            )
+            .on_press(Message::BeginDrag(DragHandle::InspectorSplit))
+            .interaction(mouse::Interaction::ResizingHorizontally);
+
+            row![
+                container(inspector_inner.take().unwrap()).width(Length::Fixed(self.inspector_w)).height(Length::Fill),
+                v_splitter,
+                center_col,
             ]
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(iced::Background::Color(theme::BG_ROOT)),
-            text_color: Some(theme::TEXT_PRIMARY),
-            ..Default::default()
-        })
-        .into()
+            .padding(7)
+            .height(Length::Fill)
+            .into()
+        } else {
+            row![center_col].padding(7).height(Length::Fill).into()
+        };
+
+        // Collapsed bottom dock rail when any panel is minimized
+        let insp_min = self.inspector_open && matches!(self.inspector_mode, PanelMode::Minimized);
+        let ed_min = self.drawer_open && matches!(self.editor_mode, PanelMode::Minimized);
+        let mut base_col = column![topbar, workspace].height(Length::Fill);
+        if insp_min || ed_min {
+            let mut rail = row![text("DOCK:").size(9.5).color(theme::TEXT_MUTED)].spacing(6).align_y(iced::Alignment::Center);
+            if insp_min {
+                rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Inspector", theme::LCD_TEAL, Message::RedockPanel(PanelId::Inspector), theme::btn_control));
+            }
+            if ed_min {
+                rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Editor", theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_control));
+            }
+            rail = rail.push(space::horizontal());
+            if !self.notice.is_empty() {
+                rail = rail.push(text(&self.notice).size(9.5).color(theme::ACCENT_YELLOW));
+            }
+            base_col = base_col.push(
+                container(rail)
+                    .padding([4, 12])
+                    .width(Length::Fill)
+                    .style(theme::topbar_style),
+            );
+        }
+
+        // Layer floating undocked panels + interactive Manual overlay using Stack
+        let mut layers = Stack::new().push(
+            container(base_col)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::root_style),
+        );
+
+        if self.inspector_open
+            && let PanelMode::Undocked { x, y, w, h } = self.inspector_mode
+        {
+            let resize_corner = mouse_area(
+                container(text("◢").size(9).color(theme::TEXT_MUTED)).padding([0, 3]),
+            )
+            .on_press(Message::BeginDrag(DragHandle::FloatResize(PanelId::Inspector)))
+            .interaction(mouse::Interaction::ResizingDiagonallyDown);
+            let floating = container(column![
+                container(inspector_inner.take().unwrap()).width(Length::Fixed(w)).height(Length::Fixed(h)),
+                row![space::horizontal(), resize_corner],
+            ])
+            .style(theme::root_style);
+            layers = layers.push(
+                column![
+                    space::vertical().height(Length::Fixed(y)),
+                    row![space::horizontal().width(Length::Fixed(x)), floating, space::horizontal()],
+                    space::vertical(),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            );
+        }
+
+        if self.drawer_open
+            && let PanelMode::Undocked { x, y, w, h } = self.editor_mode
+        {
+            let resize_corner = mouse_area(
+                container(text("◢").size(9).color(theme::TEXT_MUTED)).padding([0, 3]),
+            )
+            .on_press(Message::BeginDrag(DragHandle::FloatResize(PanelId::Editor)))
+            .interaction(mouse::Interaction::ResizingDiagonallyDown);
+            let floating = container(column![
+                container(build_editor_panel(true)).width(Length::Fixed(w)).height(Length::Fixed(h)),
+                row![space::horizontal(), resize_corner],
+            ])
+            .style(theme::root_style);
+            layers = layers.push(
+                column![
+                    space::vertical().height(Length::Fixed(y)),
+                    row![space::horizontal().width(Length::Fixed(x)), floating, space::horizontal()],
+                    space::vertical(),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            );
+        }
+
+        if self.manual_open {
+            layers = layers.push(
+                container(manual::render_manual(
+                    self.manual_section,
+                    Message::SelectManualSection,
+                    Message::ToggleManual,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
+                    ..Default::default()
+                }),
+            );
+        }
+
+        layers.into()
     }
 }
 
@@ -2673,8 +3854,65 @@ fn run_headless_soak(seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
+fn run_headless_bounce(folder: &std::path::Path, out_wav: &std::path::Path) -> Result<(), String> {
+    let loaded = project_io::load_project_folder(folder)?;
+    if !loaded.missing_assets.is_empty() {
+        eprintln!("Warning: missing assets: {}", loaded.missing_assets.join(", "));
+    }
+    let mut audio_assets = HashMap::new();
+    let mut soundfonts = HashMap::new();
+    for asset in &loaded.project.assets {
+        if let Some(path) = project_io::resolve_asset_path(&loaded.folder, &asset.location) {
+            match asset.kind {
+                AssetKind::Audio { .. } => {
+                    let dec = audio_files::decode_audio_file(&path, DEFAULT_SR)?;
+                    audio_assets.insert(asset.id, dec.buffer);
+                }
+                AssetKind::SoundFont => {
+                    let sf = audio_files::load_soundfont(&path)?;
+                    soundfonts.insert(asset.id, sf);
+                }
+            }
+        }
+    }
+    let rep = audio_files::bounce_project_to_wav(
+        &loaded.project,
+        &audio_assets,
+        &soundfonts,
+        &HashMap::new(),
+        out_wav,
+        DEFAULT_SR,
+        2.0,
+    )?;
+    let peak_db = if rep.peak > 1e-5 { 20.0 * rep.peak.log10() } else { -100.0 };
+    let rms_db = if rep.rms > 1e-5 { 20.0 * rep.rms.log10() } else { -100.0 };
+    println!(
+        "bounced {:.2}s ({} frames @ {}Hz) -> {} | peak={peak_db:.2} dBFS rms={rms_db:.2} dBFS",
+        rep.frames as f64 / rep.sample_rate as f64,
+        rep.frames,
+        rep.sample_rate,
+        out_wav.display()
+    );
+    Ok(())
+}
+
 fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--bounce") {
+        let Some(folder) = args.get(pos + 1) else {
+            eprintln!("Usage: anti-logic --bounce <project_folder> <output.wav>");
+            std::process::exit(1);
+        };
+        let Some(out_wav) = args.get(pos + 2) else {
+            eprintln!("Usage: anti-logic --bounce <project_folder> <output.wav>");
+            std::process::exit(1);
+        };
+        if let Err(e) = run_headless_bounce(std::path::Path::new(folder), std::path::Path::new(out_wav)) {
+            eprintln!("Bounce failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Some(pos) = args.iter().position(|a| a == "--headless-soak") {
         let secs = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(4);
         if let Err(e) = run_headless_soak(secs) {
@@ -2689,14 +3927,26 @@ fn main() -> iced::Result {
         .and_then(|pos| args.get(pos + 1))
         .map(PathBuf::from);
     let _ = TaktApp::new;
+    let mut win = iced::window::Settings {
+        size: Size::new(1440.0, 860.0),
+        icon: iced::window::icon::from_rgba(
+            include_bytes!("../../../assets/branding/icon-64.rgba").to_vec(),
+            64,
+            64,
+        )
+        .ok(),
+        ..Default::default()
+    };
+    win.platform_specific.application_id = "anti-logic".to_string();
+
     iced::application(
         move || TaktApp::new_with_open(open_folder.clone()),
         TaktApp::update,
         TaktApp::view,
     )
-        .title("Takt DAW")
-        .subscription(TaktApp::subscription)
-        .window_size(Size::new(1360.0, 820.0))
-        .theme(Theme::Dark)
-        .run()
+    .title("Anti-Logic")
+    .subscription(TaktApp::subscription)
+    .window(win)
+    .theme(|_: &TaktApp| theme::takt_theme())
+    .run()
 }

@@ -1,113 +1,326 @@
-//! Sleek Logic-Pro-inspired dark studio theme palette for Takt DAW.
+//! Cohesive Logic Pro-inspired dark studio charcoal theme for Anti-Logic.
+//! Uses neutral pro-audio graphite surfaces, recessed glass LCD readouts,
+//! classic Logic semantic indicators (blue Mute, yellow Solo/Cycle, red Record,
+//! emerald Play), and unified styles across every shipped Iced widget.
 
-use iced::widget::{button, container};
-use iced::{Background, Border, Color, Theme};
+use iced::widget::{button, container, pick_list, scrollable, slider, text_input};
+use iced::widget::overlay::menu;
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
-pub const BG_ROOT: Color = Color::from_rgb(0.082, 0.090, 0.114);
-pub const BG_PANEL: Color = Color::from_rgb(0.118, 0.129, 0.161);
-pub const BG_PANEL_ALT: Color = Color::from_rgb(0.145, 0.160, 0.200);
-pub const BG_WELL: Color = Color::from_rgb(0.068, 0.075, 0.098);
-pub const BG_BTN: Color = Color::from_rgb(0.184, 0.204, 0.255);
-pub const BG_BTN_HOVER: Color = Color::from_rgb(0.240, 0.266, 0.330);
-pub const BORDER_SUBTLE: Color = Color::from_rgb(0.23, 0.26, 0.33);
+// --- Core neutral charcoal surfaces ---
+pub const BG_WINDOW: Color = Color::from_rgb(0.102, 0.102, 0.110);      // #1A1A1C
+pub const BG_ROOT: Color = Color::from_rgb(0.114, 0.114, 0.122);        // #1D1D1F
+pub const BG_WELL: Color = Color::from_rgb(0.086, 0.086, 0.094);        // #161618
+pub const BG_LCD: Color = Color::from_rgb(0.075, 0.090, 0.102);         // #13171A
+pub const BG_PANEL: Color = Color::from_rgb(0.145, 0.145, 0.157);       // #252528
+pub const BG_PANEL_ALT: Color = Color::from_rgb(0.173, 0.173, 0.188);   // #2C2C30
+pub const BG_BTN: Color = Color::from_rgb(0.204, 0.204, 0.220);         // #343438
+pub const BG_BTN_HOVER: Color = Color::from_rgb(0.260, 0.260, 0.282);   // #424248
+pub const BG_BTN_PRESS: Color = Color::from_rgb(0.160, 0.160, 0.176);   // #29292D
 
-pub const TEXT_PRIMARY: Color = Color::from_rgb(0.92, 0.94, 0.97);
-pub const TEXT_MUTED: Color = Color::from_rgb(0.60, 0.65, 0.74);
+// --- Borders & bevels ---
+pub const BORDER_DARK: Color = Color::from_rgb(0.067, 0.067, 0.075);    // #111113
+pub const BORDER_SUBTLE: Color = Color::from_rgb(0.235, 0.235, 0.258);  // #3C3C42
+pub const BORDER_LIGHT: Color = Color::from_rgb(0.305, 0.305, 0.333);   // #4E4E55
 
-pub const ACCENT_BLUE: Color = Color::from_rgb(0.25, 0.61, 1.0);
-pub const ACCENT_GREEN: Color = Color::from_rgb(0.18, 0.78, 0.45);
-pub const ACCENT_AMBER: Color = Color::from_rgb(0.94, 0.64, 0.14);
-pub const ACCENT_RED: Color = Color::from_rgb(0.92, 0.28, 0.33);
+// --- Typography ---
+pub const TEXT_PRIMARY: Color = Color::from_rgb(0.910, 0.910, 0.925);   // #E8E8EC
+pub const TEXT_SECONDARY: Color = Color::from_rgb(0.710, 0.710, 0.745); // #B5B5BE
+pub const TEXT_MUTED: Color = Color::from_rgb(0.515, 0.515, 0.555);     // #83838E
+pub const LCD_TEXT: Color = Color::from_rgb(0.865, 0.925, 0.955);       // #DCECF3
+pub const LCD_TEAL: Color = Color::from_rgb(0.345, 0.855, 0.775);       // #58DAC6
+pub const LCD_MUTED: Color = Color::from_rgb(0.455, 0.545, 0.590);      // #748B96
 
-pub const TRACK_COLORS: [Color; 6] = [
-    Color::from_rgb(0.28, 0.62, 1.00), // Blue
-    Color::from_rgb(0.24, 0.82, 0.56), // Emerald
-    Color::from_rgb(0.96, 0.64, 0.22), // Amber
-    Color::from_rgb(0.72, 0.48, 0.98), // Violet
-    Color::from_rgb(0.98, 0.40, 0.56), // Rose
-    Color::from_rgb(0.26, 0.80, 0.86), // Cyan
+// --- Logic Pro semantic accents ---
+pub const ACCENT_BLUE: Color = Color::from_rgb(0.184, 0.518, 0.961);    // #2F84F5
+pub const ACCENT_GREEN: Color = Color::from_rgb(0.196, 0.769, 0.384);   // #32C462
+pub const ACCENT_YELLOW: Color = Color::from_rgb(0.902, 0.722, 0.157);  // #E6B828
+pub const ACCENT_AMBER: Color = Color::from_rgb(0.922, 0.600, 0.188);   // #EB9930
+pub const ACCENT_RED: Color = Color::from_rgb(0.878, 0.243, 0.271);     // #E03E45
+
+// --- Classic 8-hue Logic Pro track & region palette ---
+pub const TRACK_COLORS: [Color; 8] = [
+    Color::from_rgb(0.18, 0.55, 0.90), // Blue (Steel Guitar / Lead)
+    Color::from_rgb(0.19, 0.72, 0.45), // Emerald (Drums / Acoustic)
+    Color::from_rgb(0.91, 0.60, 0.18), // Amber (Keys / Brass)
+    Color::from_rgb(0.61, 0.42, 0.91), // Purple (Strings / Pad)
+    Color::from_rgb(0.15, 0.69, 0.72), // Teal (Bass / Sub)
+    Color::from_rgb(0.87, 0.35, 0.47), // Rose (Vox / FX)
+    Color::from_rgb(0.46, 0.75, 0.26), // Lime (Percussion / Pluck)
+    Color::from_rgb(0.90, 0.43, 0.27), // Coral (Guitar 2 / Shimmer)
 ];
 
 pub fn track_color(index: u8) -> Color {
     TRACK_COLORS[index as usize % TRACK_COLORS.len()]
 }
 
-fn make_btn(bg: Color, hover: Color, border: Color, text: Color, status: button::Status) -> button::Style {
-    let background = match status {
-        button::Status::Hovered => hover,
-        button::Status::Pressed => Color { r: (bg.r * 0.85).max(0.0), g: (bg.g * 0.85).max(0.0), b: (bg.b * 0.85).max(0.0), a: 1.0 },
-        button::Status::Disabled => Color { a: 0.45, ..bg },
-        button::Status::Active => bg,
+/// Custom global Iced theme so overlays, focus states, and menus share our dark charcoal palette.
+pub fn takt_theme() -> Theme {
+    Theme::custom(
+        "Anti-Logic Studio".to_string(),
+        iced::theme::Palette {
+            background: BG_ROOT,
+            text: TEXT_PRIMARY,
+            primary: ACCENT_BLUE,
+            success: ACCENT_GREEN,
+            warning: ACCENT_YELLOW,
+            danger: ACCENT_RED,
+        },
+    )
+}
+
+fn make_btn(
+    bg: Color,
+    hover: Color,
+    border: Color,
+    text: Color,
+    radius: f32,
+    status: button::Status,
+) -> button::Style {
+    let (background, bcol) = match status {
+        button::Status::Hovered => (hover, BORDER_LIGHT),
+        button::Status::Pressed => (BG_BTN_PRESS, border),
+        button::Status::Disabled => (Color { a: 0.40, ..bg }, Color { a: 0.40, ..border }),
+        button::Status::Active => (bg, border),
     };
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: text,
+        text_color: if matches!(status, button::Status::Disabled) {
+            Color { a: 0.45, ..text }
+        } else {
+            text
+        },
+        border: Border {
+            color: bcol,
+            width: 1.0,
+            radius: radius.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+pub fn btn_neutral(_theme: &Theme, status: button::Status) -> button::Style {
+    make_btn(BG_BTN, BG_BTN_HOVER, BORDER_SUBTLE, TEXT_PRIMARY, 4.0, status)
+}
+
+pub fn btn_ghost(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => BG_BTN,
+        button::Status::Pressed => BG_BTN_PRESS,
+        _ => Color::TRANSPARENT,
+    };
+    let border = match status {
+        button::Status::Hovered | button::Status::Pressed => BORDER_SUBTLE,
+        _ => Color::TRANSPARENT,
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: TEXT_SECONDARY,
         border: Border {
             color: border,
             width: 1.0,
             radius: 4.0.into(),
         },
-        ..Default::default()
+        shadow: Shadow::default(),
+        snap: true,
     }
 }
 
-pub fn btn_neutral(_theme: &Theme, status: button::Status) -> button::Style {
-    make_btn(BG_BTN, BG_BTN_HOVER, BORDER_SUBTLE, TEXT_PRIMARY, status)
+pub fn btn_control(_theme: &Theme, status: button::Status) -> button::Style {
+    make_btn(
+        Color::from_rgb(0.220, 0.220, 0.240),
+        Color::from_rgb(0.285, 0.285, 0.310),
+        BORDER_SUBTLE,
+        TEXT_PRIMARY,
+        5.0,
+        status,
+    )
 }
 
 pub fn btn_blue(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
-        Color::from_rgb(0.18, 0.42, 0.78),
-        Color::from_rgb(0.24, 0.52, 0.92),
+        Color::from_rgb(0.13, 0.38, 0.74),
+        Color::from_rgb(0.18, 0.47, 0.88),
         ACCENT_BLUE,
         Color::WHITE,
+        4.0,
         status,
     )
 }
 
 pub fn btn_green(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
-        Color::from_rgb(0.12, 0.48, 0.28),
-        Color::from_rgb(0.16, 0.58, 0.34),
+        Color::from_rgb(0.13, 0.47, 0.24),
+        Color::from_rgb(0.17, 0.58, 0.30),
         ACCENT_GREEN,
         Color::WHITE,
+        4.0,
         status,
     )
 }
 
-pub fn btn_amber(_theme: &Theme, status: button::Status) -> button::Style {
+pub fn btn_yellow(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
-        Color::from_rgb(0.56, 0.36, 0.08),
-        Color::from_rgb(0.68, 0.45, 0.10),
-        ACCENT_AMBER,
-        Color::WHITE,
+        Color::from_rgb(0.68, 0.53, 0.08),
+        Color::from_rgb(0.80, 0.63, 0.12),
+        ACCENT_YELLOW,
+        Color::from_rgb(0.08, 0.07, 0.03),
+        4.0,
         status,
     )
 }
 
 pub fn btn_red(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
-        Color::from_rgb(0.62, 0.16, 0.20),
-        Color::from_rgb(0.75, 0.20, 0.25),
+        Color::from_rgb(0.66, 0.16, 0.19),
+        Color::from_rgb(0.79, 0.21, 0.24),
         ACCENT_RED,
         Color::WHITE,
+        4.0,
         status,
     )
+}
+
+pub fn btn_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        if active {
+            make_btn(
+                Color::from_rgb(0.16, 0.34, 0.60),
+                Color::from_rgb(0.20, 0.42, 0.72),
+                ACCENT_BLUE,
+                Color::WHITE,
+                4.0,
+                status,
+            )
+        } else {
+            make_btn(
+                Color::from_rgb(0.175, 0.175, 0.192),
+                BG_BTN_HOVER,
+                BORDER_SUBTLE,
+                TEXT_SECONDARY,
+                4.0,
+                status,
+            )
+        }
+    }
+}
+
+/// Logic Pro Mute is blue when engaged.
+pub fn btn_mute(muted: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, s| if muted { btn_blue(t, s) } else { btn_neutral(t, s) }
+}
+
+/// Logic Pro Solo is yellow/amber when engaged.
+pub fn btn_solo(solo: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, s| if solo { btn_yellow(t, s) } else { btn_neutral(t, s) }
+}
+
+/// Logic Pro Cycle/Loop is yellow when engaged.
+pub fn btn_cycle(enabled: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, s| if enabled { btn_yellow(t, s) } else { btn_control(t, s) }
 }
 
 pub fn btn_track(active: bool, accent: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         if active {
             make_btn(
-                Color::from_rgb(accent.r * 0.28 + 0.10, accent.g * 0.28 + 0.11, accent.b * 0.28 + 0.14),
-                Color::from_rgb(accent.r * 0.36 + 0.12, accent.g * 0.36 + 0.13, accent.b * 0.36 + 0.16),
+                Color::from_rgb(
+                    accent.r * 0.22 + 0.145,
+                    accent.g * 0.22 + 0.145,
+                    accent.b * 0.22 + 0.157,
+                ),
+                Color::from_rgb(
+                    accent.r * 0.30 + 0.165,
+                    accent.g * 0.30 + 0.165,
+                    accent.b * 0.30 + 0.180,
+                ),
                 accent,
-                Color::WHITE,
+                TEXT_PRIMARY,
+                4.0,
                 status,
             )
         } else {
-            make_btn(BG_WELL, BG_BTN, BORDER_SUBTLE, TEXT_PRIMARY, status)
+            make_btn(BG_WELL, BG_BTN, BORDER_SUBTLE, TEXT_SECONDARY, 4.0, status)
         }
+    }
+}
+
+pub fn btn_pad(selected: bool, muted: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        if selected {
+            make_btn(
+                Color::from_rgb(0.45, 0.31, 0.11),
+                Color::from_rgb(0.56, 0.39, 0.14),
+                ACCENT_AMBER,
+                Color::WHITE,
+                5.0,
+                status,
+            )
+        } else if muted {
+            make_btn(
+                Color::from_rgb(0.14, 0.14, 0.15),
+                Color::from_rgb(0.19, 0.19, 0.21),
+                BORDER_SUBTLE,
+                TEXT_MUTED,
+                5.0,
+                status,
+            )
+        } else {
+            make_btn(
+                Color::from_rgb(0.215, 0.215, 0.236),
+                Color::from_rgb(0.275, 0.275, 0.300),
+                BORDER_LIGHT,
+                TEXT_PRIMARY,
+                5.0,
+                status,
+            )
+        }
+    }
+}
+
+// --- Containers ---
+pub fn root_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BG_WINDOW)),
+        text_color: Some(TEXT_PRIMARY),
+        ..Default::default()
+    }
+}
+
+pub fn topbar_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BG_PANEL_ALT)),
+        border: Border {
+            color: BORDER_DARK,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TEXT_PRIMARY),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 4.0,
+        },
+        snap: true,
+    }
+}
+
+pub fn lcd_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BG_LCD)),
+        border: Border {
+            color: Color::from_rgb(0.04, 0.04, 0.05),
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        text_color: Some(LCD_TEXT),
+        shadow: Shadow {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 0.0,
+        },
+        snap: true,
     }
 }
 
@@ -117,7 +330,20 @@ pub fn panel_style(_theme: &Theme) -> container::Style {
         border: Border {
             color: BORDER_SUBTLE,
             width: 1.0,
-            radius: 4.0.into(),
+            radius: 5.0.into(),
+        },
+        text_color: Some(TEXT_PRIMARY),
+        ..Default::default()
+    }
+}
+
+pub fn card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.168, 0.168, 0.184))),
+        border: Border {
+            color: BORDER_SUBTLE,
+            width: 1.0,
+            radius: 5.0.into(),
         },
         text_color: Some(TEXT_PRIMARY),
         ..Default::default()
@@ -128,24 +354,204 @@ pub fn well_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_WELL)),
         border: Border {
-            color: BORDER_SUBTLE,
+            color: BORDER_DARK,
             width: 1.0,
-            radius: 3.0.into(),
+            radius: 4.0.into(),
         },
         text_color: Some(TEXT_PRIMARY),
         ..Default::default()
     }
 }
 
-pub fn topbar_style(_theme: &Theme) -> container::Style {
+pub fn divider_v_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_PANEL_ALT)),
-        border: Border {
-            color: BORDER_SUBTLE,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        text_color: Some(TEXT_PRIMARY),
+        background: Some(Background::Color(BORDER_SUBTLE)),
         ..Default::default()
+    }
+}
+
+// --- Sliders (brushed silver Logic-style caps & crisp tracks) ---
+pub fn slider_style(accent: Color) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |_theme, status| {
+        let active_col = match status {
+            slider::Status::Hovered | slider::Status::Dragged => {
+                Color::from_rgb((accent.r + 0.10).min(1.0), (accent.g + 0.10).min(1.0), (accent.b + 0.10).min(1.0))
+            }
+            slider::Status::Active => accent,
+        };
+        let handle_bg = match status {
+            slider::Status::Dragged => Color::WHITE,
+            slider::Status::Hovered => Color::from_rgb(0.90, 0.90, 0.93),
+            slider::Status::Active => Color::from_rgb(0.76, 0.76, 0.80),
+        };
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(active_col),
+                    Background::Color(BG_WELL),
+                ),
+                width: 4.0,
+                border: Border {
+                    color: BORDER_DARK,
+                    width: 1.0,
+                    radius: 2.0.into(),
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: 6.0 },
+                background: Background::Color(handle_bg),
+                border_width: 1.0,
+                border_color: BORDER_DARK,
+            },
+        }
+    }
+}
+
+pub fn fader_style(_theme: &Theme, status: slider::Status) -> slider::Style {
+    let cap = match status {
+        slider::Status::Dragged => Color::from_rgb(0.95, 0.95, 0.98),
+        slider::Status::Hovered => Color::from_rgb(0.86, 0.86, 0.90),
+        slider::Status::Active => Color::from_rgb(0.72, 0.72, 0.76),
+    };
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (
+                Background::Color(ACCENT_GREEN),
+                Background::Color(BG_WELL),
+            ),
+            width: 5.0,
+            border: Border {
+                color: BORDER_DARK,
+                width: 1.0,
+                radius: 2.5.into(),
+            },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Rectangle {
+                width: 11,
+                border_radius: 2.5.into(),
+            },
+            background: Background::Color(cap),
+            border_width: 1.0,
+            border_color: BORDER_DARK,
+        },
+    }
+}
+
+// --- Text inputs ---
+pub fn text_input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let (bg, border) = match status {
+        text_input::Status::Focused { .. } => (BG_LCD, ACCENT_BLUE),
+        text_input::Status::Hovered => (Color::from_rgb(0.115, 0.115, 0.128), BORDER_LIGHT),
+        text_input::Status::Disabled => (BG_WELL, BORDER_DARK),
+        text_input::Status::Active => (BG_WELL, BORDER_SUBTLE),
+    };
+    text_input::Style {
+        background: Background::Color(bg),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        icon: TEXT_MUTED,
+        placeholder: TEXT_MUTED,
+        value: TEXT_PRIMARY,
+        selection: Color { a: 0.45, ..ACCENT_BLUE },
+    }
+}
+
+pub fn lcd_input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let border = match status {
+        text_input::Status::Focused { .. } => LCD_TEAL,
+        text_input::Status::Hovered => BORDER_LIGHT,
+        _ => Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+    };
+    text_input::Style {
+        background: Background::Color(Color::from_rgb(0.06, 0.075, 0.088)),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        icon: LCD_MUTED,
+        placeholder: LCD_MUTED,
+        value: LCD_TEAL,
+        selection: Color { a: 0.40, ..LCD_TEAL },
+    }
+}
+
+// --- Pick Lists & Dropdown Menus ---
+pub fn pick_list_style(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let (bg, border) = match status {
+        pick_list::Status::Opened { .. } => (BG_BTN_HOVER, ACCENT_BLUE),
+        pick_list::Status::Hovered => (BG_BTN_HOVER, BORDER_LIGHT),
+        pick_list::Status::Active => (BG_BTN, BORDER_SUBTLE),
+    };
+    pick_list::Style {
+        text_color: TEXT_PRIMARY,
+        placeholder_color: TEXT_MUTED,
+        handle_color: TEXT_SECONDARY,
+        background: Background::Color(bg),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+    }
+}
+
+pub fn menu_style(_theme: &Theme) -> menu::Style {
+    menu::Style {
+        background: Background::Color(Color::from_rgb(0.165, 0.165, 0.180)),
+        border: Border {
+            color: BORDER_LIGHT,
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        text_color: TEXT_PRIMARY,
+        selected_text_color: Color::WHITE,
+        selected_background: Background::Color(ACCENT_BLUE),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 10.0,
+        },
+    }
+}
+
+// --- Scrollables ---
+pub fn scrollable_style(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let scroller_color = match status {
+        scrollable::Status::Dragged { .. } => Color::from_rgb(0.55, 0.55, 0.60),
+        scrollable::Status::Hovered { .. } => Color::from_rgb(0.42, 0.42, 0.47),
+        scrollable::Status::Active { .. } => Color::from_rgb(0.30, 0.30, 0.34),
+    };
+    let rail = scrollable::Rail {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.16))),
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            background: Background::Color(scroller_color),
+            border: Border {
+                color: BORDER_DARK,
+                width: 0.5,
+                radius: 4.0.into(),
+            },
+        },
+    };
+    scrollable::Style {
+        container: container::Style::default(),
+        vertical_rail: rail,
+        horizontal_rail: rail,
+        gap: Some(Background::Color(Color::TRANSPARENT)),
+        auto_scroll: scrollable::AutoScroll {
+            background: Background::Color(BG_PANEL_ALT),
+            border: Border {
+                color: BORDER_LIGHT,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            shadow: Shadow::default(),
+            icon: TEXT_PRIMARY,
+        },
     }
 }

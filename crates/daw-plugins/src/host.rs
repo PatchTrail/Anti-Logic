@@ -396,9 +396,9 @@ impl ClapHostedInstance {
             .map_err(|e| format!("Failed to load CLAP bundle {}: {e}", path.display()))?;
         let pid_c = CString::new(plugin_id).map_err(|_| "Invalid plugin ID string".to_string())?;
         let host_info = HostInfo::new(
-            "Takt DAW",
+            "Anti-Logic",
             "PatchTrail",
-            "https://github.com/PatchTrail/takt-daw",
+            "https://github.com/PatchTrail/Anti-Logic",
             "1.0.0",
         )
         .map_err(|e| format!("HostInfo error: {e}"))?;
@@ -589,7 +589,7 @@ impl ClapHostedInstance {
                 .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY),
         )
         .map_err(|e| format!("X11 create_window failed: {e}"))?;
-        let title = format!("Takt - {}", self.plugin_name);
+        let title = format!("Anti-Logic - {}", self.plugin_name);
         let _ = conn.change_property8(
             PropMode::REPLACE,
             win_id,

@@ -1,15 +1,15 @@
-//! Interactive automation lane editor canvas inside the bottom drawer.
+//! Logic Pro-inspired automation lane editor canvas inside the bottom drawer.
 //! Supports adding points, dragging points (coalesced undo), deleting points (right-click),
-//! and choosing curve interpolation shapes (`Step`, `Linear`, `EaseIn`, `EaseOut`).
+//! translucent curve fill, and choosing curve interpolation shapes (`Step`, `Linear`, `EaseIn`, `EaseOut`).
 
 use crate::theme;
 use daw_core::{AutomationCurve, AutomationLane, AutomationPoint, ParamId, Tick, TrackId};
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path, Stroke, Text};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Point, Rectangle, Renderer, Theme};
 
-const PAD_LEFT: f32 = 46.0;
-const PAD_V: f32 = 14.0;
+const PAD_LEFT: f32 = 54.0;
+const PAD_V: f32 = 16.0;
 
 #[derive(Debug, Clone)]
 pub enum AutomationMsg {
@@ -41,6 +41,7 @@ pub struct AutomationCanvas<'a> {
     pub max_val: f32,
     pub total_beats: f32,
     pub px_per_beat: f32,
+    pub time_sig: (u8, u8),
     pub default_curve: AutomationCurve,
 }
 
@@ -78,6 +79,12 @@ impl<'a> AutomationCanvas<'a> {
             }
         }
         None
+    }
+
+    fn qbeats_per_bar(&self) -> i32 {
+        let num = self.time_sig.0.max(1) as f32;
+        let den = self.time_sig.1.max(1) as f32;
+        (num * 4.0 / den).round().max(1.0) as i32
     }
 }
 
@@ -162,8 +169,9 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
+        let bottom_y = bounds.height - PAD_V;
 
-        // Min / mid / max guides
+        // Horizontal value axis guides
         for (frac, val) in [
             (0.0_f32, self.max_val),
             (0.5_f32, (self.min_val + self.max_val) * 0.5),
@@ -173,48 +181,63 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             frame.stroke(
                 &Path::line(Point::new(PAD_LEFT, y), Point::new(bounds.width, y)),
                 Stroke::default()
-                    .with_color(Color::from_rgb(0.18, 0.20, 0.26))
+                    .with_color(Color::from_rgb(0.185, 0.185, 0.205))
                     .with_width(1.0),
             );
             frame.fill_text(Text {
                 content: format!("{val:.1}"),
-                position: Point::new(4.0, y - 7.0),
+                position: Point::new(6.0, y - 6.0),
                 color: theme::TEXT_MUTED,
                 size: 10.0.into(),
                 ..Text::default()
             });
         }
 
-        // Beat lines
+        // Bar & beat lines
+        let bpb = self.qbeats_per_bar();
         let beats = self.total_beats.ceil() as i32;
         for b in 0..=beats {
             let x = PAD_LEFT + b as f32 * self.px_per_beat;
             if x > bounds.width {
                 break;
             }
+            let is_bar = b % bpb == 0;
             frame.stroke(
                 &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
                 Stroke::default()
-                    .with_color(if b % 4 == 0 {
-                        Color::from_rgb(0.28, 0.31, 0.40)
+                    .with_color(if is_bar {
+                        Color::from_rgb(0.275, 0.275, 0.300)
                     } else {
-                        Color::from_rgb(0.14, 0.16, 0.21)
+                        Color::from_rgb(0.155, 0.155, 0.170)
                     })
                     .with_width(1.0),
             );
+            if is_bar {
+                frame.fill_text(Text {
+                    content: format!("{}", b / bpb + 1),
+                    position: Point::new(x + 4.0, 2.0),
+                    color: theme::TEXT_MUTED,
+                    size: 9.5.into(),
+                    ..Text::default()
+                });
+            }
         }
 
-        // Curve & points
+        frame.stroke(
+            &Path::line(Point::new(PAD_LEFT, 0.0), Point::new(PAD_LEFT, bounds.height)),
+            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
+        );
+
+        // Curve with translucent yellow-amber fill underneath (Logic Pro automation style)
         if let Some(lane) = self.lane
             && !lane.points.is_empty()
         {
             let pts: &[AutomationPoint] = &lane.points;
-            let first_y = self.val_to_y(pts[0].value, bounds);
+            let mut curve_pts: Vec<Point> = Vec::with_capacity(pts.len() * 16 + 4);
             let first_x = self.tick_to_x(pts[0].tick);
-            frame.stroke(
-                &Path::line(Point::new(PAD_LEFT, first_y), Point::new(first_x, first_y)),
-                Stroke::default().with_color(theme::ACCENT_AMBER).with_width(2.0),
-            );
+            let first_y = self.val_to_y(pts[0].value, bounds);
+            curve_pts.push(Point::new(PAD_LEFT, first_y));
+            curve_pts.push(Point::new(first_x, first_y));
 
             for i in 0..pts.len().saturating_sub(1) {
                 let a = pts[i];
@@ -222,7 +245,6 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 let ax = self.tick_to_x(a.tick);
                 let bx = self.tick_to_x(b.tick);
                 let steps = 16usize;
-                let mut prev = Point::new(ax, self.val_to_y(a.value, bounds));
                 for s in 1..=steps {
                     let t = s as f32 / steps as f32;
                     let shaped = match a.curve {
@@ -233,46 +255,51 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                     };
                     let px = ax + (bx - ax) * t;
                     let py = self.val_to_y(a.value + (b.value - a.value) * shaped, bounds);
-                    let cur = Point::new(px, py);
-                    frame.stroke(
-                        &Path::line(prev, cur),
-                        Stroke::default().with_color(theme::ACCENT_AMBER).with_width(2.0),
-                    );
-                    prev = cur;
+                    curve_pts.push(Point::new(px, py));
                 }
             }
-
             let last = pts.last().unwrap();
             let last_y = self.val_to_y(last.value, bounds);
-            let last_x = self.tick_to_x(last.tick);
-            frame.stroke(
-                &Path::line(Point::new(last_x, last_y), Point::new(bounds.width, last_y)),
-                Stroke::default().with_color(theme::ACCENT_AMBER).with_width(2.0),
-            );
+            curve_pts.push(Point::new(bounds.width, last_y));
+
+            let fill = Path::new(|b| {
+                b.move_to(Point::new(PAD_LEFT, bottom_y));
+                for p in &curve_pts {
+                    b.line_to(*p);
+                }
+                b.line_to(Point::new(bounds.width, bottom_y));
+                b.close();
+            });
+            frame.fill(&fill, Color { a: 0.13, ..theme::ACCENT_YELLOW });
+
+            let line = Path::new(|b| {
+                b.move_to(curve_pts[0]);
+                for p in &curve_pts[1..] {
+                    b.line_to(*p);
+                }
+            });
+            frame.stroke(&line, Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(2.0));
 
             for pt in pts {
                 let px = self.tick_to_x(pt.tick);
                 let py = self.val_to_y(pt.value, bounds);
-                frame.fill_rectangle(
-                    Point::new(px - 4.0, py - 4.0),
-                    Size::new(8.0, 8.0),
-                    theme::ACCENT_BLUE,
-                );
+                frame.fill(&Path::circle(Point::new(px, py), 5.0), theme::ACCENT_YELLOW);
                 frame.stroke(
-                    &Path::rectangle(Point::new(px - 4.0, py - 4.0), Size::new(8.0, 8.0)),
-                    Stroke::default().with_color(Color::WHITE).with_width(1.0),
+                    &Path::circle(Point::new(px, py), 5.0),
+                    Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
                 );
+                frame.fill(&Path::circle(Point::new(px, py), 1.8), Color::WHITE);
             }
         } else {
             let hint = format!(
-                "Click to add automation points (curve: {:?}, right-click point to delete)",
+                "Click to add automation nodes (curve: {:?} | right-click node to delete)",
                 self.default_curve
             );
             frame.fill_text(Text {
                 content: hint,
-                position: Point::new(PAD_LEFT + 12.0, bounds.height * 0.5 - 6.0),
+                position: Point::new(PAD_LEFT + 14.0, bounds.height * 0.5 - 6.0),
                 color: theme::TEXT_MUTED,
-                size: 12.0.into(),
+                size: 11.5.into(),
                 ..Text::default()
             });
         }

@@ -152,6 +152,47 @@ pub fn make_soundfont_device(ids: &mut IdGen, asset: AssetId, bank: u16, program
     }
 }
 
+/// Curated GeneralUser GS preset catalog for human-readable dropdown selection.
+pub const SOUNDFONT_PRESETS: &[(&str, u16, u8)] = &[
+    ("Grand Piano", 0, 0),
+    ("Bright Grand Piano", 0, 1),
+    ("Electric Grand Piano", 0, 2),
+    ("Tine Electric Piano", 0, 4),
+    ("FM Electric Piano", 0, 5),
+    ("Nylon Guitar", 0, 24),
+    ("Steel Guitar", 0, 25),
+    ("12-String Guitar", 8, 25),
+    ("Mandolin", 16, 25),
+    ("Jazz Guitar", 0, 26),
+    ("Clean Guitar", 0, 27),
+    ("Muted Guitar", 0, 28),
+    ("Overdrive Guitar", 0, 29),
+    ("Distortion Guitar", 0, 30),
+    ("Acoustic Bass", 0, 32),
+    ("Finger Bass", 0, 33),
+    ("Pick Bass", 0, 34),
+    ("Fretless Bass", 0, 35),
+    ("Slap Bass 1", 0, 36),
+    ("Cello", 0, 42),
+    ("Tremolo Strings", 0, 44),
+    ("Pizzicato Strings", 0, 45),
+    ("Orchestral Harp", 0, 46),
+    ("Fast Strings", 0, 48),
+    ("Slow Strings", 0, 49),
+    ("Synth Strings 1", 0, 50),
+    ("Warm Pad", 0, 89),
+    ("Halo Pad", 0, 94),
+    ("Sweep Pad", 0, 95),
+];
+
+pub fn soundfont_preset_name(bank: u16, program: u8) -> String {
+    SOUNDFONT_PRESETS
+        .iter()
+        .find(|(_, b, p)| *b == bank && *p == program)
+        .map(|(n, _, _)| (*n).to_string())
+        .unwrap_or_else(|| format!("Bank {bank} · Prog {program}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
