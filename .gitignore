@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.swp
+*.swo
+.DS_Store
+# Large binary SoundFont downloaded locally via scripts/fetch-assets.sh
+assets/bundled/GeneralUser-GS.sf2
+*.sf2
+# Temporary bounce/test outputs
+/tmp_out/
+*.recovery.json
+*.tmp

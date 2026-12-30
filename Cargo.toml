@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/daw-core",
+    "crates/daw-engine",
+    "crates/daw-audio",
+    "crates/daw-plugins",
+    "crates/daw-scan",
+    "crates/daw-ui",
+    "spikes/phase0",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["PatchTrail"]
+repository = "https://github.com/PatchTrail/takt-daw"
+
+[workspace.dependencies]
+iced = { version = "0.14.0", features = ["wgpu", "canvas", "crisp"] }
+cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
+rtrb = "0.3.6"
+symphonia = { version = "0.6.1", features = ["wav", "flac", "pcm"] }
+hound = "3.5.1"
+rubato = "5.2.0"
+rustysynth = { git = "https://github.com/rrgmc/rustysynth", rev = "234bd0e63ee6243009e5f25810057f23823cb22c" }
+clack-host = "=0.2.0"
+clack-extensions = { version = "=0.2.0", features = [
+    "clack-host",
+    "audio-ports",
+    "gui",
+    "latency",
+    "log",
+    "note-ports",
+    "params",
+    "posix-fd",
+    "render",
+    "state",
+    "tail",
+    "thread-check",
+    "timer",
+    "track-info",
+    "voice-info",
+] }
+assert_no_alloc = "1.1.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+rfd = "0.18.0"
+libc = "0.2.192"
+raw-window-handle = "0.6.2"
+x11rb = { version = "0.14.0", features = ["allow-unsafe-code"] }
+tempfile = "3.27.0"
+midly = "0.5.3"
+
+daw-core = { path = "crates/daw-core" }
+daw-engine = { path = "crates/daw-engine" }
+daw-audio = { path = "crates/daw-audio" }
+daw-plugins = { path = "crates/daw-plugins" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

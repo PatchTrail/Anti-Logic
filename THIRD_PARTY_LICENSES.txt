@@ -1,0 +1,53 @@
+# Third-Party Licenses & Notices
+
+This file documents third-party software and optional/bundled audio assets used by Takt DAW.
+
+## 1. GeneralUser GS v2.0.3 (SoundFont — Optional Local Bundle)
+
+GeneralUser GS is **not** committed directly to this repository. Users may fetch it locally with
+`scripts/fetch-assets.sh` (into `~/.local/share/takt/bundled/GeneralUser-GS.sf2`) or obtain it
+from S. Christian Collins' website: https://www.schristiancollins.com/generaluser
+
+Note regarding sample origins: As stated in the GeneralUser GS v2.0 license reproduced below,
+the SoundFont allows unrestricted use in music creation and software projects, while its author
+notes that he cannot be 100% certain of the origin of every individual sample sourced from freely
+available internet banks. No independent origin claim is made here.
+
+License summary (GeneralUser GS License v2.0):
+- Copyright / Author: S. Christian Collins (http://www.schristiancollins.com)
+- Full license text fetched alongside the SoundFont as `GeneralUser-GS-LICENSE.txt`.
+
+## 2. Built-in Drum Kits (Acoustic & Electronic)
+
+The default 16-pad Acoustic and Electronic drum kits shipped in `assets/drums/` are synthesized
+clean-room by `scripts/generate-drum-kits.py` (original DSP synthesis, no external recordings)
+and dedicated to the public domain under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+## 3. Rust Dependencies
+
+| Crate | License | Purpose |
+| --- | --- | --- |
+| `iced` (0.14.0) | MIT | GUI framework (`wgpu`, `canvas`) |
+| `cpal` (0.18.2) | Apache-2.0 | Cross-platform audio I/O (`pipewire`, `realtime-dbus`) |
+| `rtrb` | MIT / Apache-2.0 | Lock-free single-producer single-consumer queues |
+| `symphonia` (0.6.1) | MPL-2.0 | Audio decoding (WAV, FLAC) |
+| `hound` (3.5.1) | Apache-2.0 | WAV encoding (bounce) |
+| `rubato` (5.2.0) | MIT | Sample-rate conversion (off-thread) |
+| `rustysynth` (fork `rrgmc/rustysynth` @ `234bd0e63ee6243009e5f25810057f23823cb22c`) | MIT | Pure-Rust SoundFont (`.sf2`) synthesizer with SF2 modulator support |
+| `clack-host` / `clack-extensions` (0.2.0) | MIT | CLAP plugin hosting |
+| `assert_no_alloc` (1.1.2) | MIT / Apache-2.0 | Debug-only real-time allocation detector |
+| `serde` / `serde_json` | MIT / Apache-2.0 | Versioned project file serialization |
+| `rfd` (0.18.0) | MIT | Native file dialogs |
+| `x11rb` (0.14.0) | MIT / Apache-2.0 | X11/XWayland floating windows for CLAP plugin editors |
+| `raw-window-handle` (0.6.2) | MIT / Apache-2.0 / Zlib | Window handle interop for CLAP GUI extension |
+| `midly` (0.5.3) | Unlicense | MIDI file parsing (Phase 0 comparison & MIDI utilities) |
+| `libc` | MIT / Apache-2.0 | POSIX / Linux syscalls (event loop, RT priority check, fds) |
+| `tempfile` | MIT / Apache-2.0 | Safe atomic writes and test fixtures |
+
+## 4. Companion CLAP Plugins (Not Bundled)
+
+Users may install third-party CLAP plugins separately (for example from CachyOS/Arch Linux's
+`clap-plugins` group: `surge-xt-clap`, `odin2-synthesizer-clap`, `ob-xf-clap`, `dexed-clap`,
+`dragonfly-reverb-clap`). Plugins retain their own licenses and any authorization checks they
+implement; Takt DAW adds no DRM or allowlist.

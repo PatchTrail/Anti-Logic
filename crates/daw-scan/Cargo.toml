@@ -1,0 +1,14 @@
+[package]
+name = "daw-scan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "daw-scan"
+path = "src/main.rs"
+
+[dependencies]
+daw-plugins.workspace = true
+serde.workspace = true
+serde_json.workspace = true

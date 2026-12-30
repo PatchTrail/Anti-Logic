@@ -1,0 +1,38 @@
+[package]
+name = "phase0-spikes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pipewire_spike"
+path = "src/pipewire_spike.rs"
+
+[[bin]]
+name = "sf2_spike"
+path = "src/sf2_spike.rs"
+
+[[bin]]
+name = "canvas_spike"
+path = "src/canvas_spike.rs"
+
+[[bin]]
+name = "keys_spike"
+path = "src/keys_spike.rs"
+
+[[bin]]
+name = "clap_spike"
+path = "src/clap_spike.rs"
+
+[dependencies]
+cpal.workspace = true
+iced.workspace = true
+rustysynth.workspace = true
+midly.workspace = true
+hound.workspace = true
+assert_no_alloc.workspace = true
+clack-host.workspace = true
+clack-extensions.workspace = true
+x11rb.workspace = true
+raw-window-handle.workspace = true
+libc.workspace = true

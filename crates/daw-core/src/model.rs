@@ -1,0 +1,835 @@
+use crate::ids::{AssetId, ClipId, DeviceId, IdGen, NoteId, TrackId};
+use crate::params::*;
+use crate::time::{TICKS_PER_QUARTER, TempoEvent, TempoMap, Tick};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+pub const PROJECT_FORMAT_VERSION: u32 = 1;
+pub const DRUM_PAD_COUNT: usize = 16;
+pub const DRUM_BASE_NOTE: u8 = 36;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub format_version: u32,
+    #[serde(default = "default_project_name")]
+    pub name: String,
+    pub tempo_map: Vec<TempoEvent>,
+    pub time_sig: (u8, u8),
+    #[serde(default)]
+    pub loop_enabled: bool,
+    #[serde(default)]
+    pub loop_start: Tick,
+    #[serde(default = "default_loop_end")]
+    pub loop_end: Tick,
+    pub assets: Vec<Asset>,
+    pub tracks: Vec<Track>,
+    pub master: ChannelStrip,
+}
+
+fn default_project_name() -> String {
+    "Untitled".into()
+}
+
+fn default_loop_end() -> Tick {
+    Tick::from_bars(4, 4)
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::new_starter()
+    }
+}
+
+impl Project {
+    /// Create a clean starter project with one ready-to-play built-in synth track.
+    pub fn new_starter() -> Self {
+        let mut ids = IdGen::default();
+        let synth_id = ids.device();
+        let track_id = ids.track();
+        let clip_id = ids.clip();
+
+        let starter_notes = vec![
+            MidiNote { id: ids.note(), pitch: 60, start: Tick(0), length: Tick(900), velocity: 100, muted: false },
+            MidiNote { id: ids.note(), pitch: 64, start: Tick(960), length: Tick(900), velocity: 96, muted: false },
+            MidiNote { id: ids.note(), pitch: 67, start: Tick(1920), length: Tick(900), velocity: 102, muted: false },
+            MidiNote { id: ids.note(), pitch: 72, start: Tick(2880), length: Tick(900), velocity: 108, muted: false },
+            MidiNote { id: ids.note(), pitch: 60, start: Tick(3840), length: Tick(3600), velocity: 82, muted: false },
+            MidiNote { id: ids.note(), pitch: 64, start: Tick(3840), length: Tick(3600), velocity: 80, muted: false },
+            MidiNote { id: ids.note(), pitch: 67, start: Tick(3840), length: Tick(3600), velocity: 84, muted: false },
+        ];
+
+        Self {
+            format_version: PROJECT_FORMAT_VERSION,
+            name: "Untitled".into(),
+            tempo_map: vec![TempoEvent::new(Tick::ZERO, 120.0)],
+            time_sig: (4, 4),
+            loop_enabled: true,
+            loop_start: Tick::ZERO,
+            loop_end: Tick::from_bars(4, 4),
+            assets: Vec::new(),
+            tracks: vec![Track {
+                id: track_id,
+                name: "Synth Lead".into(),
+                strip: ChannelStrip::default(),
+                solo: false,
+                instrument: Some(Device {
+                    id: synth_id,
+                    bypassed: false,
+                    kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+                }),
+                clips: vec![Clip::Midi {
+                    id: clip_id,
+                    name: "Intro Motif".into(),
+                    start: Tick::ZERO,
+                    length: Tick::from_bars(2, 4),
+                    notes: starter_notes,
+                    pitch_bend: Vec::new(),
+                }],
+                automation: Vec::new(),
+                color_index: 0,
+            }],
+            master: ChannelStrip::default(),
+        }
+    }
+
+    pub fn build_tempo_map(&self) -> TempoMap {
+        TempoMap::from_events(&self.tempo_map)
+    }
+
+    /// Re-seed an ID generator strictly above every ID present in the project.
+    pub fn next_id_gen(&self) -> IdGen {
+        let mut g = IdGen::default();
+        for a in &self.assets {
+            g.ensure_above(a.id.0);
+        }
+        for t in &self.tracks {
+            g.ensure_above(t.id.0);
+            if let Some(d) = &t.instrument {
+                g.ensure_above(d.id.0);
+            }
+            for fx in &t.strip.effects {
+                g.ensure_above(fx.id.0);
+            }
+            for c in &t.clips {
+                match c {
+                    Clip::Midi { id, notes, .. } => {
+                        g.ensure_above(id.0);
+                        for n in notes {
+                            g.ensure_above(n.id.0);
+                        }
+                    }
+                    Clip::Audio { id, .. } => g.ensure_above(id.0),
+                }
+            }
+        }
+        for fx in &self.master.effects {
+            g.ensure_above(fx.id.0);
+        }
+        g
+    }
+
+    /// Validate structural invariants (rejects duplicate/out-of-range drum pad indexes, etc.).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.format_version > PROJECT_FORMAT_VERSION {
+            return Err(format!(
+                "Unsupported project format version {} (max supported: {})",
+                self.format_version, PROJECT_FORMAT_VERSION
+            ));
+        }
+        if self.time_sig.0 == 0 || self.time_sig.1 == 0 {
+            return Err("Time signature numerator and denominator must be non-zero".into());
+        }
+        let mut seen_tracks = HashSet::new();
+        let mut seen_devices = HashSet::new();
+        for track in &self.tracks {
+            if !seen_tracks.insert(track.id) {
+                return Err(format!("Duplicate track ID {}", track.id));
+            }
+            if let Some(inst) = &track.instrument {
+                if !seen_devices.insert(inst.id) {
+                    return Err(format!("Duplicate device ID {}", inst.id));
+                }
+                validate_device(inst)?;
+            }
+            for fx in &track.strip.effects {
+                if !seen_devices.insert(fx.id) {
+                    return Err(format!("Duplicate device ID {}", fx.id));
+                }
+                validate_device(fx)?;
+            }
+        }
+        for fx in &self.master.effects {
+            if !seen_devices.insert(fx.id) {
+                return Err(format!("Duplicate device ID {}", fx.id));
+            }
+            validate_device(fx)?;
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let proj: Project = serde_json::from_str(json).map_err(|e| format!("JSON parse error: {e}"))?;
+        proj.validate()?;
+        Ok(proj)
+    }
+
+    /// Total project duration in ticks (at least 4 bars or end of latest clip / loop).
+    pub fn end_tick(&self, tempo_map: &TempoMap, sample_rate: u32) -> Tick {
+        let mut max_tick = Tick::from_bars(4, self.time_sig.0);
+        if self.loop_enabled && self.loop_end > max_tick {
+            max_tick = self.loop_end;
+        }
+        for t in &self.tracks {
+            for c in &t.clips {
+                let end = match c {
+                    Clip::Midi { start, length, .. } => *start + *length,
+                    Clip::Audio {
+                        start,
+                        asset,
+                        source_length,
+                        ..
+                    } => {
+                        let start_s = tempo_map.tick_to_samples(*start, sample_rate);
+                        let asset_sr = self
+                            .assets
+                            .iter()
+                            .find(|a| a.id == *asset)
+                            .and_then(|a| match a.kind {
+                                AssetKind::Audio { sample_rate, .. } => Some(sample_rate),
+                                _ => None,
+                            })
+                            .unwrap_or(sample_rate);
+                        let dur_s = (*source_length as f64 * sample_rate as f64
+                            / asset_sr.max(1) as f64)
+                            .round() as u64;
+                        tempo_map.samples_to_tick(start_s + dur_s, sample_rate)
+                    }
+                };
+                if end > max_tick {
+                    max_tick = end;
+                }
+            }
+        }
+        Tick(max_tick.0.max(TICKS_PER_QUARTER))
+    }
+
+    pub fn any_solo(&self) -> bool {
+        self.tracks.iter().any(|t| t.solo)
+    }
+}
+
+fn validate_device(device: &Device) -> Result<(), String> {
+    if let DeviceKind::DrumSampler { pads } = &device.kind {
+        let mut seen = HashSet::new();
+        for pad in pads {
+            if pad.index as usize >= DRUM_PAD_COUNT {
+                return Err(format!(
+                    "Drum sampler {} has out-of-range pad index {} (must be 0..=15)",
+                    device.id, pad.index
+                ));
+            }
+            if !seen.insert(pad.index) {
+                return Err(format!(
+                    "Drum sampler {} has duplicate pad index {}",
+                    device.id, pad.index
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: AssetId,
+    pub location: AssetLocation,
+    pub kind: AssetKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssetLocation {
+    /// Referenced by a stable key, never copied into the project folder.
+    Bundled { key: String },
+    /// Relative path inside the project folder (e.g. `assets/loop.wav`).
+    Project { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssetKind {
+    Audio { sample_rate: u32, frames: u64 },
+    SoundFont,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Track {
+    pub id: TrackId,
+    pub name: String,
+    pub strip: ChannelStrip,
+    pub solo: bool,
+    pub instrument: Option<Device>,
+    pub clips: Vec<Clip>,
+    pub automation: Vec<AutomationLane>,
+    #[serde(default)]
+    pub color_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelStrip {
+    pub gain_db: f32,
+    pub pan: f32, // -1.0..=1.0
+    pub muted: bool,
+    pub effects: Vec<Device>,
+}
+
+impl Default for ChannelStrip {
+    fn default() -> Self {
+        Self {
+            gain_db: 0.0,
+            pan: 0.0,
+            muted: false,
+            effects: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Device {
+    pub id: DeviceId,
+    pub bypassed: bool,
+    pub kind: DeviceKind,
+}
+
+impl Device {
+    pub fn display_name(&self) -> String {
+        match &self.kind {
+            DeviceKind::BuiltinSynth(_) => "Subtractive Synth".into(),
+            DeviceKind::DrumSampler { .. } => "Drum Sampler".into(),
+            DeviceKind::SoundFont { .. } => "SoundFont Player".into(),
+            DeviceKind::BuiltinEffect(fx) => fx.kind_name().into(),
+            DeviceKind::Clap { plugin_name, .. } => {
+                if plugin_name.is_empty() {
+                    "CLAP Plugin".into()
+                } else {
+                    plugin_name.clone()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DeviceKind {
+    BuiltinSynth(SynthParams),
+    DrumSampler { pads: Vec<DrumPad> },
+    SoundFont {
+        asset: AssetId,
+        bank: u16,
+        program: u8,
+        #[serde(default = "default_cc_100")]
+        volume: u8,
+        #[serde(default = "default_cc_64")]
+        pan: u8,
+        #[serde(default = "default_cc_127")]
+        expression: u8,
+        #[serde(default = "default_cc_40")]
+        reverb_send: u8,
+        #[serde(default = "default_cc_10")]
+        chorus_send: u8,
+        #[serde(default = "default_sf_gain_db")]
+        gain_db: f32,
+    },
+    BuiltinEffect(EffectParams),
+    Clap {
+        plugin_id: String,
+        #[serde(default)]
+        plugin_name: String,
+        #[serde(default)]
+        state: Vec<u8>,
+        #[serde(default)]
+        param_values: Vec<(u32, f64)>,
+    },
+}
+
+fn default_cc_100() -> u8 {
+    100
+}
+fn default_cc_64() -> u8 {
+    64
+}
+fn default_cc_127() -> u8 {
+    127
+}
+fn default_cc_40() -> u8 {
+    40
+}
+fn default_cc_10() -> u8 {
+    10
+}
+fn default_sf_gain_db() -> f32 {
+    -6.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SynthParams {
+    pub waveform: u8, // 0=Saw, 1=Square, 2=Triangle, 3=Sine
+    pub detune_cents: f32,
+    pub filter_cutoff_hz: f32,
+    pub filter_resonance: f32,
+    pub filter_env_amount: f32,
+    pub amp_attack_ms: f32,
+    pub amp_decay_ms: f32,
+    pub amp_sustain: f32,
+    pub amp_release_ms: f32,
+    pub gain_db: f32,
+}
+
+impl Default for SynthParams {
+    fn default() -> Self {
+        Self {
+            waveform: 0,
+            detune_cents: 6.0,
+            filter_cutoff_hz: 2_800.0,
+            filter_resonance: 0.18,
+            filter_env_amount: 1_800.0,
+            amp_attack_ms: 8.0,
+            amp_decay_ms: 180.0,
+            amp_sustain: 0.72,
+            amp_release_ms: 240.0,
+            gain_db: -8.0,
+        }
+    }
+}
+
+impl SynthParams {
+    pub fn get(&self, id: u32) -> Option<f32> {
+        match id {
+            x if x == SynthParamId::Waveform as u32 => Some(self.waveform as f32),
+            x if x == SynthParamId::Detune as u32 => Some(self.detune_cents),
+            x if x == SynthParamId::FilterCutoffHz as u32 => Some(self.filter_cutoff_hz),
+            x if x == SynthParamId::FilterResonance as u32 => Some(self.filter_resonance),
+            x if x == SynthParamId::FilterEnvAmount as u32 => Some(self.filter_env_amount),
+            x if x == SynthParamId::AmpAttackMs as u32 => Some(self.amp_attack_ms),
+            x if x == SynthParamId::AmpDecayMs as u32 => Some(self.amp_decay_ms),
+            x if x == SynthParamId::AmpSustain as u32 => Some(self.amp_sustain),
+            x if x == SynthParamId::AmpReleaseMs as u32 => Some(self.amp_release_ms),
+            x if x == SynthParamId::GainDb as u32 => Some(self.gain_db),
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, id: u32, raw_value: f32) -> bool {
+        let Some(desc) = find_descriptor(SYNTH_PARAMS, id) else {
+            return false;
+        };
+        let v = desc.clamp(raw_value);
+        match id {
+            x if x == SynthParamId::Waveform as u32 => self.waveform = v.round() as u8,
+            x if x == SynthParamId::Detune as u32 => self.detune_cents = v,
+            x if x == SynthParamId::FilterCutoffHz as u32 => self.filter_cutoff_hz = v,
+            x if x == SynthParamId::FilterResonance as u32 => self.filter_resonance = v,
+            x if x == SynthParamId::FilterEnvAmount as u32 => self.filter_env_amount = v,
+            x if x == SynthParamId::AmpAttackMs as u32 => self.amp_attack_ms = v,
+            x if x == SynthParamId::AmpDecayMs as u32 => self.amp_decay_ms = v,
+            x if x == SynthParamId::AmpSustain as u32 => self.amp_sustain = v,
+            x if x == SynthParamId::AmpReleaseMs as u32 => self.amp_release_ms = v,
+            x if x == SynthParamId::GainDb as u32 => self.gain_db = v,
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrumPad {
+    pub index: u8, // 0..=15, MIDI notes 36..=51
+    #[serde(default)]
+    pub name: String,
+    pub asset: Option<AssetId>,
+    pub gain_db: f32,
+    pub pan: f32,
+    pub tune_semitones: f32,
+    pub muted: bool,
+    pub choke_group: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum EffectParams {
+    Filter {
+        mode: u8, // 0=LP, 1=HP, 2=BP
+        cutoff_hz: f32,
+        resonance: f32,
+        mix: f32,
+    },
+    Eq {
+        low_gain_db: f32,
+        mid_gain_db: f32,
+        mid_freq_hz: f32,
+        high_gain_db: f32,
+    },
+    Compressor {
+        threshold_db: f32,
+        ratio: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        makeup_db: f32,
+    },
+    Delay {
+        time_ms: f32,
+        feedback: f32,
+        mix: f32,
+    },
+    Reverb {
+        room_size: f32,
+        damping: f32,
+        mix: f32,
+    },
+    Drive {
+        amount: f32,
+        tone_hz: f32,
+        mix: f32,
+        output_db: f32,
+    },
+}
+
+impl EffectParams {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Filter { .. } => "Filter",
+            Self::Eq { .. } => "3-Band EQ",
+            Self::Compressor { .. } => "Compressor",
+            Self::Delay { .. } => "Delay",
+            Self::Reverb { .. } => "Reverb",
+            Self::Drive { .. } => "Drive",
+        }
+    }
+
+    pub fn default_filter() -> Self {
+        Self::Filter { mode: 0, cutoff_hz: 1_800.0, resonance: 0.707, mix: 1.0 }
+    }
+    pub fn default_eq() -> Self {
+        Self::Eq { low_gain_db: 0.0, mid_gain_db: 0.0, mid_freq_hz: 1_000.0, high_gain_db: 0.0 }
+    }
+    pub fn default_compressor() -> Self {
+        Self::Compressor { threshold_db: -14.0, ratio: 4.0, attack_ms: 10.0, release_ms: 120.0, makeup_db: 2.0 }
+    }
+    pub fn default_delay() -> Self {
+        Self::Delay { time_ms: 375.0, feedback: 0.35, mix: 0.28 }
+    }
+    pub fn default_reverb() -> Self {
+        Self::Reverb { room_size: 0.62, damping: 0.45, mix: 0.25 }
+    }
+    pub fn default_drive() -> Self {
+        Self::Drive { amount: 0.35, tone_hz: 6_500.0, mix: 0.75, output_db: 0.0 }
+    }
+
+    pub fn descriptors(&self) -> &'static [ParamDescriptor] {
+        match self {
+            Self::Filter { .. } => FILTER_PARAMS,
+            Self::Eq { .. } => EQ_PARAMS,
+            Self::Compressor { .. } => COMPRESSOR_PARAMS,
+            Self::Delay { .. } => DELAY_PARAMS,
+            Self::Reverb { .. } => REVERB_PARAMS,
+            Self::Drive { .. } => DRIVE_PARAMS,
+        }
+    }
+
+    pub fn get(&self, id: u32) -> Option<f32> {
+        match *self {
+            Self::Filter { mode, cutoff_hz, resonance, mix } => match id {
+                x if x == FilterParamId::Mode as u32 => Some(mode as f32),
+                x if x == FilterParamId::CutoffHz as u32 => Some(cutoff_hz),
+                x if x == FilterParamId::Resonance as u32 => Some(resonance),
+                x if x == FilterParamId::Mix as u32 => Some(mix),
+                _ => None,
+            },
+            Self::Eq { low_gain_db, mid_gain_db, mid_freq_hz, high_gain_db } => match id {
+                x if x == EqParamId::LowGainDb as u32 => Some(low_gain_db),
+                x if x == EqParamId::MidGainDb as u32 => Some(mid_gain_db),
+                x if x == EqParamId::MidFreqHz as u32 => Some(mid_freq_hz),
+                x if x == EqParamId::HighGainDb as u32 => Some(high_gain_db),
+                _ => None,
+            },
+            Self::Compressor { threshold_db, ratio, attack_ms, release_ms, makeup_db } => match id {
+                x if x == CompressorParamId::ThresholdDb as u32 => Some(threshold_db),
+                x if x == CompressorParamId::Ratio as u32 => Some(ratio),
+                x if x == CompressorParamId::AttackMs as u32 => Some(attack_ms),
+                x if x == CompressorParamId::ReleaseMs as u32 => Some(release_ms),
+                x if x == CompressorParamId::MakeupDb as u32 => Some(makeup_db),
+                _ => None,
+            },
+            Self::Delay { time_ms, feedback, mix } => match id {
+                x if x == DelayParamId::TimeMs as u32 => Some(time_ms),
+                x if x == DelayParamId::Feedback as u32 => Some(feedback),
+                x if x == DelayParamId::Mix as u32 => Some(mix),
+                _ => None,
+            },
+            Self::Reverb { room_size, damping, mix } => match id {
+                x if x == ReverbParamId::RoomSize as u32 => Some(room_size),
+                x if x == ReverbParamId::Damping as u32 => Some(damping),
+                x if x == ReverbParamId::Mix as u32 => Some(mix),
+                _ => None,
+            },
+            Self::Drive { amount, tone_hz, mix, output_db } => match id {
+                x if x == DriveParamId::Amount as u32 => Some(amount),
+                x if x == DriveParamId::ToneHz as u32 => Some(tone_hz),
+                x if x == DriveParamId::Mix as u32 => Some(mix),
+                x if x == DriveParamId::OutputDb as u32 => Some(output_db),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn set(&mut self, id: u32, raw_value: f32) -> bool {
+        let Some(desc) = find_descriptor(self.descriptors(), id) else {
+            return false;
+        };
+        let v = desc.clamp(raw_value);
+        match self {
+            Self::Filter { mode, cutoff_hz, resonance, mix } => match id {
+                x if x == FilterParamId::Mode as u32 => *mode = v.round() as u8,
+                x if x == FilterParamId::CutoffHz as u32 => *cutoff_hz = v,
+                x if x == FilterParamId::Resonance as u32 => *resonance = v,
+                x if x == FilterParamId::Mix as u32 => *mix = v,
+                _ => return false,
+            },
+            Self::Eq { low_gain_db, mid_gain_db, mid_freq_hz, high_gain_db } => match id {
+                x if x == EqParamId::LowGainDb as u32 => *low_gain_db = v,
+                x if x == EqParamId::MidGainDb as u32 => *mid_gain_db = v,
+                x if x == EqParamId::MidFreqHz as u32 => *mid_freq_hz = v,
+                x if x == EqParamId::HighGainDb as u32 => *high_gain_db = v,
+                _ => return false,
+            },
+            Self::Compressor { threshold_db, ratio, attack_ms, release_ms, makeup_db } => match id {
+                x if x == CompressorParamId::ThresholdDb as u32 => *threshold_db = v,
+                x if x == CompressorParamId::Ratio as u32 => *ratio = v,
+                x if x == CompressorParamId::AttackMs as u32 => *attack_ms = v,
+                x if x == CompressorParamId::ReleaseMs as u32 => *release_ms = v,
+                x if x == CompressorParamId::MakeupDb as u32 => *makeup_db = v,
+                _ => return false,
+            },
+            Self::Delay { time_ms, feedback, mix } => match id {
+                x if x == DelayParamId::TimeMs as u32 => *time_ms = v,
+                x if x == DelayParamId::Feedback as u32 => *feedback = v,
+                x if x == DelayParamId::Mix as u32 => *mix = v,
+                _ => return false,
+            },
+            Self::Reverb { room_size, damping, mix } => match id {
+                x if x == ReverbParamId::RoomSize as u32 => *room_size = v,
+                x if x == ReverbParamId::Damping as u32 => *damping = v,
+                x if x == ReverbParamId::Mix as u32 => *mix = v,
+                _ => return false,
+            },
+            Self::Drive { amount, tone_hz, mix, output_db } => match id {
+                x if x == DriveParamId::Amount as u32 => *amount = v,
+                x if x == DriveParamId::ToneHz as u32 => *tone_hz = v,
+                x if x == DriveParamId::Mix as u32 => *mix = v,
+                x if x == DriveParamId::OutputDb as u32 => *output_db = v,
+                _ => return false,
+            },
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ParamId {
+    TrackGain(TrackId),
+    TrackPan(TrackId),
+    Device { device: DeviceId, param: u32 },
+    DrumPad { device: DeviceId, pad: u8, param: u32 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Clip {
+    Midi {
+        id: ClipId,
+        #[serde(default)]
+        name: String,
+        start: Tick,
+        length: Tick,
+        notes: Vec<MidiNote>,
+        #[serde(default)]
+        pitch_bend: Vec<(Tick, i16)>, // -8192..=8191, relative to clip
+    },
+    Audio {
+        id: ClipId,
+        #[serde(default)]
+        name: String,
+        start: Tick,
+        asset: AssetId,
+        source_offset: u64, // source frames
+        source_length: u64, // source frames
+    },
+}
+
+impl Clip {
+    pub fn id(&self) -> ClipId {
+        match self {
+            Self::Midi { id, .. } | Self::Audio { id, .. } => *id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Midi { name, .. } | Self::Audio { name, .. } => name,
+        }
+    }
+
+    pub fn start(&self) -> Tick {
+        match self {
+            Self::Midi { start, .. } | Self::Audio { start, .. } => *start,
+        }
+    }
+
+    pub fn set_start(&mut self, new_start: Tick) {
+        let clamped = Tick(new_start.0.max(0));
+        match self {
+            Self::Midi { start, .. } | Self::Audio { start, .. } => *start = clamped,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MidiNote {
+    pub id: NoteId,
+    pub pitch: u8,
+    pub start: Tick, // relative to clip
+    pub length: Tick,
+    pub velocity: u8, // 1..=127
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AutomationCurve {
+    Step,
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPoint {
+    pub tick: Tick,
+    pub value: f32,
+    #[serde(default)]
+    pub curve: AutomationCurve,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationLane {
+    pub target: ParamId,
+    pub points: Vec<AutomationPoint>,
+}
+
+impl AutomationLane {
+    /// Evaluate the automation curve at `tick`. Returns `None` if the lane has no points.
+    pub fn evaluate(&self, tick: Tick) -> Option<f32> {
+        let pts = &self.points;
+        if pts.is_empty() {
+            return None;
+        }
+        if tick <= pts[0].tick {
+            return Some(pts[0].value);
+        }
+        let last = pts.last().unwrap();
+        if tick >= last.tick {
+            return Some(last.value);
+        }
+        let idx = pts.partition_point(|p| p.tick <= tick);
+        let a = pts[idx - 1];
+        let b = pts[idx];
+        let span = (b.tick.0 - a.tick.0).max(1) as f32;
+        let t = ((tick.0 - a.tick.0) as f32 / span).clamp(0.0, 1.0);
+        let shaped = match a.curve {
+            AutomationCurve::Step => 0.0,
+            AutomationCurve::Linear => t,
+            AutomationCurve::EaseIn => t * t,
+            AutomationCurve::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+        };
+        Some(a.value + (b.value - a.value) * shaped)
+    }
+
+    pub fn sort_points(&mut self) {
+        self.points.sort_by_key(|p| p.tick);
+    }
+}
+
+/// Linear gain from dB, returning 0.0 below -60 dB.
+#[inline]
+pub fn db_to_linear(db: f32) -> f32 {
+    if db <= -60.0 {
+        0.0
+    } else {
+        10.0f32.powf(db * 0.05)
+    }
+}
+
+/// Equal-power stereo pan gains `(left, right)` for `pan` in `-1.0..=1.0`.
+#[inline]
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    let theta = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+    (theta.cos(), theta.sin())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_duplicate_and_oob_drum_pads() {
+        let mut p = Project::new_starter();
+        p.tracks[0].instrument = Some(Device {
+            id: DeviceId(99),
+            bypassed: false,
+            kind: DeviceKind::DrumSampler {
+                pads: vec![
+                    DrumPad { index: 16, name: "Bad".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
+                ],
+            },
+        });
+        assert!(p.validate().is_err());
+
+        p.tracks[0].instrument = Some(Device {
+            id: DeviceId(99),
+            bypassed: false,
+            kind: DeviceKind::DrumSampler {
+                pads: vec![
+                    DrumPad { index: 3, name: "A".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
+                    DrumPad { index: 3, name: "B".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
+                ],
+            },
+        });
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn automation_curves_interpolate_correctly() {
+        let lane = AutomationLane {
+            target: ParamId::TrackGain(TrackId(1)),
+            points: vec![
+                AutomationPoint { tick: Tick(0), value: 0.0, curve: AutomationCurve::Linear },
+                AutomationPoint { tick: Tick(100), value: 10.0, curve: AutomationCurve::Step },
+                AutomationPoint { tick: Tick(200), value: 20.0, curve: AutomationCurve::Linear },
+            ],
+        };
+        assert_eq!(lane.evaluate(Tick(50)), Some(5.0));
+        assert_eq!(lane.evaluate(Tick(150)), Some(10.0));
+        assert_eq!(lane.evaluate(Tick(250)), Some(20.0));
+    }
+
+    #[test]
+    fn project_roundtrips_json() {
+        let p = Project::new_starter();
+        let json = p.to_json().unwrap();
+        let restored = Project::from_json(&json).unwrap();
+        assert_eq!(restored.tracks.len(), 1);
+        assert_eq!(restored.tracks[0].clips.len(), 1);
+    }
+}

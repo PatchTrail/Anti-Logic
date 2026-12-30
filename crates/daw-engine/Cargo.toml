@@ -1,0 +1,15 @@
+[package]
+name = "daw-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+daw-core.workspace = true
+rtrb.workspace = true
+rustysynth.workspace = true
+assert_no_alloc = { workspace = true, optional = true }
+
+[features]
+default = []
+rt-check = ["dep:assert_no_alloc"]
