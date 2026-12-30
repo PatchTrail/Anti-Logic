@@ -115,7 +115,7 @@ impl BiquadCoeffs {
 }
 
 #[derive(Clone, Copy, Default)]
-struct BiquadState {
+pub struct BiquadState {
     x1: f32,
     x2: f32,
     y1: f32,
@@ -134,7 +134,7 @@ impl BiquadState {
     }
 }
 
-struct CombFilter {
+pub struct CombFilter {
     buf: Vec<f32>,
     idx: usize,
     filterstore: f32,
@@ -168,7 +168,7 @@ impl CombFilter {
     }
 }
 
-struct AllpassFilter {
+pub struct AllpassFilter {
     buf: Vec<f32>,
     idx: usize,
 }

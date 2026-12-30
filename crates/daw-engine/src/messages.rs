@@ -1,0 +1,95 @@
+//! Lock-free message types exchanged between UI/main thread and the audio callback.
+
+use crate::dsp_drums::{DrumSampler, PadBuffer};
+use crate::dsp_fx::BuiltinEffectDsp;
+use crate::dsp_synth::SubtractiveSynth;
+use crate::snapshot::ArrangementSnapshot;
+use daw_core::{DeviceId, ParamId, TrackId};
+use std::sync::Arc;
+
+/// Trait implemented by external audio processors (e.g., CLAP instruments & effects in `daw-plugins`).
+/// Must be real-time safe inside `process`: no allocations, locks, or logging.
+pub trait ExternalAudioProcessor: Send {
+    fn note_on(&mut self, pitch: u8, velocity: u8);
+    fn note_off(&mut self, pitch: u8);
+    fn pitch_bend(&mut self, value: i16);
+    fn set_param(&mut self, param_id: u32, value: f64);
+    fn all_notes_off(&mut self);
+    fn reset(&mut self);
+    /// Process stereo audio in-place (for effects) or generate stereo audio (for instruments).
+    /// `left` and `right` have identical length `<= MAX_CHUNK_FRAMES`.
+    fn process(&mut self, left: &mut [f32], right: &mut [f32], is_playing: bool, sample_pos: u64, tempo_bpm: f64);
+    fn latency_samples(&self) -> u32 {
+        0
+    }
+}
+
+/// Pre-built live DSP objects constructed off the audio thread and installed via queue.
+pub enum LiveProcessorPayload {
+    Synth(Box<SubtractiveSynth>),
+    Drums(Box<DrumSampler>),
+    Effect(Box<BuiltinEffectDsp>),
+    SoundFont(Box<rustysynth::Synthesizer>),
+    DrumPad {
+        pad_index: usize,
+        buffer: Option<PadBuffer>,
+    },
+    External(Box<dyn ExternalAudioProcessor>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum LiveMidiMsg {
+    NoteOn { pitch: u8, velocity: u8 },
+    NoteOff { pitch: u8 },
+    PitchBend { value: i16 },
+    ControlChange { cc: u8, value: u8 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TransportCmd {
+    Play,
+    Stop,
+    Seek(u64),
+    SetLoop { enabled: bool, start: u64, end: u64 },
+}
+
+/// Commands pushed from UI/main thread -> audio callback (single producer, single consumer).
+pub enum EngineCommand {
+    SetSnapshot(Arc<ArrangementSnapshot>),
+    InstallProcessor {
+        device: DeviceId,
+        payload: LiveProcessorPayload,
+    },
+    Transport(TransportCmd),
+    LiveMidi {
+        track: TrackId,
+        msg: LiveMidiMsg,
+    },
+    SetParam {
+        target: ParamId,
+        value: f32,
+    },
+    AllNotesOff,
+}
+
+/// Retired objects sent from audio callback -> main thread to be freed safely off-RT.
+pub enum RetiredItem {
+    Snapshot(Arc<ArrangementSnapshot>),
+    Synth(Box<SubtractiveSynth>),
+    Drums(Box<DrumSampler>),
+    Effect(Box<BuiltinEffectDsp>),
+    SoundFont(Box<rustysynth::Synthesizer>),
+    PadBuffer(PadBuffer),
+    External(Box<dyn ExternalAudioProcessor>),
+}
+
+/// Drop-safe telemetry pushed from audio callback -> UI thread.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TelemetryMsg {
+    pub playhead_samples: u64,
+    pub is_playing: bool,
+    pub master_peak_l: f32,
+    pub master_peak_r: f32,
+    pub cpu_load: f32, // 0.0..=1.0+
+    pub xruns: u64,
+}

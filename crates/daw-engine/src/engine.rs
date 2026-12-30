@@ -1,0 +1,1294 @@
+//! Device-free real-time audio engine used identically by live playback, offline bounce, and tests.
+//!
+//! Real-time rules upheld inside `process_block`:
+//! - No heap allocation or freeing (retired objects are returned on the `retired_tx` queue).
+//! - No mutexes/locks, no file I/O, no logging.
+//! - Handles any callback block size by processing in chunks `<= MAX_CHUNK_FRAMES`.
+
+use crate::dsp_drums::DrumSampler;
+use crate::dsp_fx::BuiltinEffectDsp;
+use crate::dsp_synth::SubtractiveSynth;
+use crate::messages::{
+    EngineCommand, ExternalAudioProcessor, LiveMidiMsg, LiveProcessorPayload, RetiredItem,
+    TelemetryMsg, TransportCmd,
+};
+use crate::smoothing::SmoothedParam;
+use crate::snapshot::{ArrangementSnapshot, InstrumentConfig, ScheduledEventKind};
+use daw_core::{
+    ClipId, DeviceId, DeviceKind, EffectParams, NoteId, ParamId,
+    SoundFontParamId, TrackId, db_to_linear, pan_gains,
+};
+use rtrb::{Consumer, Producer};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const MAX_CHUNK_FRAMES: usize = 256;
+pub const MAX_LIVE_SLOTS: usize = 64;
+const MAX_TRACK_SLOTS: usize = 32;
+const MAX_ACTIVE_NOTES: usize = 128;
+const MAX_RETIRED_RETRY: usize = 32;
+const MAX_PDC_FRAMES: usize = 16_384;
+const AUDIO_OVERLAP_FADE_MS: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+struct ActiveNote {
+    in_use: bool,
+    track_id: TrackId,
+    device_id: DeviceId,
+    clip_id: ClipId,
+    note_id: NoteId,
+    pitch: u8,
+}
+
+impl Default for ActiveNote {
+    fn default() -> Self {
+        Self {
+            in_use: false,
+            track_id: TrackId(0),
+            device_id: DeviceId(0),
+            clip_id: ClipId(0),
+            note_id: NoteId(0),
+            pitch: 0,
+        }
+    }
+}
+
+struct SoundFontLive {
+    synth: Box<rustysynth::Synthesizer>,
+    bank: u16,
+    program: u8,
+    volume: u8,
+    pan: u8,
+    expression: u8,
+    reverb_send: u8,
+    chorus_send: u8,
+    gain_smooth: SmoothedParam,
+}
+
+enum DeviceDsp {
+    Synth(SubtractiveSynth),
+    Drums(DrumSampler),
+    SoundFont(SoundFontLive),
+    Effect(BuiltinEffectDsp),
+    External(Box<dyn ExternalAudioProcessor>),
+}
+
+struct LiveDeviceSlot {
+    device_id: Option<DeviceId>,
+    dsp: Option<DeviceDsp>,
+}
+
+impl LiveDeviceSlot {
+    fn empty() -> Self {
+        Self {
+            device_id: None,
+            dsp: None,
+        }
+    }
+}
+
+struct TrackRuntime {
+    track_id: Option<TrackId>,
+    gain_smooth: SmoothedParam,
+    pan_smooth: SmoothedParam,
+    pdc_l: Vec<f32>,
+    pdc_r: Vec<f32>,
+    pdc_write: usize,
+    peak_l: f32,
+    peak_r: f32,
+}
+
+impl TrackRuntime {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            track_id: None,
+            gain_smooth: SmoothedParam::new(1.0, 12.0, sample_rate),
+            pan_smooth: SmoothedParam::new(0.0, 12.0, sample_rate),
+            pdc_l: vec![0.0; MAX_PDC_FRAMES],
+            pdc_r: vec![0.0; MAX_PDC_FRAMES],
+            pdc_write: 0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+        }
+    }
+
+    fn reset_pdc(&mut self) {
+        self.pdc_l.fill(0.0);
+        self.pdc_r.fill(0.0);
+        self.pdc_write = 0;
+    }
+}
+
+pub struct AudioEngine {
+    sample_rate: u32,
+    sample_rate_f: f32,
+    snapshot: Option<Arc<ArrangementSnapshot>>,
+    is_playing: bool,
+    playhead: u64,
+    all_notes_off_flag: Arc<AtomicBool>,
+
+    // Preallocated fixed live DSP slots (never resized in process_block)
+    device_slots: Vec<LiveDeviceSlot>,
+    track_rt: Vec<TrackRuntime>,
+    active_notes: [ActiveNote; MAX_ACTIVE_NOTES],
+    retired_retry: Vec<Option<RetiredItem>>,
+
+    // Master smoothing
+    master_gain: SmoothedParam,
+    master_pan: SmoothedParam,
+
+    // Preallocated scratch buffers (zero alloc in process_block)
+    track_buf_l: [f32; MAX_CHUNK_FRAMES],
+    track_buf_r: [f32; MAX_CHUNK_FRAMES],
+    mix_buf_l: [f32; MAX_CHUNK_FRAMES],
+    mix_buf_r: [f32; MAX_CHUNK_FRAMES],
+    sf_tmp_l: [f32; MAX_CHUNK_FRAMES],
+    sf_tmp_r: [f32; MAX_CHUNK_FRAMES],
+
+    // Live meter state
+    pub last_master_peak_l: f32,
+    pub last_master_peak_r: f32,
+    pub last_xruns: u64,
+    pub last_cpu_load: f32,
+    overlap_fade_samples: f32,
+
+    // Lock-free channels (optional so offline bounce/tests can drive engine directly)
+    cmd_rx: Option<Consumer<EngineCommand>>,
+    telemetry_tx: Option<Producer<TelemetryMsg>>,
+    retired_tx: Option<Producer<RetiredItem>>,
+}
+
+impl AudioEngine {
+    pub fn new(
+        sample_rate: u32,
+        all_notes_off_flag: Arc<AtomicBool>,
+        cmd_rx: Option<Consumer<EngineCommand>>,
+        telemetry_tx: Option<Producer<TelemetryMsg>>,
+        retired_tx: Option<Producer<RetiredItem>>,
+    ) -> Self {
+        let sr = sample_rate.max(8_000);
+        let sr_f = sr as f32;
+        let mut device_slots = Vec::with_capacity(MAX_LIVE_SLOTS);
+        for _ in 0..MAX_LIVE_SLOTS {
+            device_slots.push(LiveDeviceSlot::empty());
+        }
+        let mut track_rt = Vec::with_capacity(MAX_TRACK_SLOTS);
+        for _ in 0..MAX_TRACK_SLOTS {
+            track_rt.push(TrackRuntime::new(sr_f));
+        }
+        let mut retired_retry = Vec::with_capacity(MAX_RETIRED_RETRY);
+        for _ in 0..MAX_RETIRED_RETRY {
+            retired_retry.push(None);
+        }
+
+        Self {
+            sample_rate: sr,
+            sample_rate_f: sr_f,
+            snapshot: None,
+            is_playing: false,
+            playhead: 0,
+            all_notes_off_flag,
+            device_slots,
+            track_rt,
+            active_notes: [ActiveNote::default(); MAX_ACTIVE_NOTES],
+            retired_retry,
+            master_gain: SmoothedParam::new(1.0, 12.0, sr_f),
+            master_pan: SmoothedParam::new(0.0, 12.0, sr_f),
+            track_buf_l: [0.0; MAX_CHUNK_FRAMES],
+            track_buf_r: [0.0; MAX_CHUNK_FRAMES],
+            mix_buf_l: [0.0; MAX_CHUNK_FRAMES],
+            mix_buf_r: [0.0; MAX_CHUNK_FRAMES],
+            sf_tmp_l: [0.0; MAX_CHUNK_FRAMES],
+            sf_tmp_r: [0.0; MAX_CHUNK_FRAMES],
+            last_master_peak_l: 0.0,
+            last_master_peak_r: 0.0,
+            last_xruns: 0,
+            last_cpu_load: 0.0,
+            overlap_fade_samples: (AUDIO_OVERLAP_FADE_MS * 0.001 * sr_f).max(16.0),
+            cmd_rx,
+            telemetry_tx,
+            retired_tx,
+        }
+    }
+
+    /// Preallocate built-in synth/drum/effect DSP slots off the audio thread for a snapshot.
+    /// Call before sending a snapshot in offline/test mode, or call `prepare_for_snapshot_off_rt`.
+    pub fn prepare_devices_for_snapshot(&mut self, snap: &ArrangementSnapshot) {
+        for t in &snap.tracks {
+            self.ensure_track_rt(t.id, t.gain_db, t.pan);
+            if let Some((dev_id, _, cfg)) = &t.instrument {
+                self.ensure_instrument_slot(*dev_id, cfg);
+            }
+            for fx in &t.effects {
+                if let DeviceKind::BuiltinEffect(params) = fx.kind {
+                    self.ensure_effect_slot(fx.id, params);
+                }
+            }
+        }
+        for fx in &snap.master.effects {
+            if let DeviceKind::BuiltinEffect(params) = fx.kind {
+                self.ensure_effect_slot(fx.id, params);
+            }
+        }
+    }
+
+    /// Preallocate empty built-in DSP slots so `install_snapshot` on the audio thread never allocates.
+    pub fn preallocate_builtin_slot(&mut self, device_id: DeviceId, kind: &DeviceKind) {
+        match kind {
+            DeviceKind::BuiltinSynth(p) => {
+                self.ensure_instrument_slot(device_id, &InstrumentConfig::Synth(*p));
+            }
+            DeviceKind::DrumSampler { pads } => {
+                self.ensure_instrument_slot(
+                    device_id,
+                    &InstrumentConfig::DrumSampler { pads: pads.clone() },
+                );
+            }
+            DeviceKind::BuiltinEffect(p) => {
+                self.ensure_effect_slot(device_id, *p);
+            }
+            DeviceKind::SoundFont { .. } | DeviceKind::Clap { .. } => {}
+        }
+    }
+
+    pub fn set_snapshot_direct(&mut self, snap: Arc<ArrangementSnapshot>) {
+        self.prepare_devices_for_snapshot(&snap);
+        self.install_snapshot_rt(snap);
+    }
+
+    pub fn install_processor_direct(&mut self, device_id: DeviceId, payload: LiveProcessorPayload) {
+        self.apply_processor_payload(device_id, payload);
+    }
+
+    pub fn set_playing(&mut self, playing: bool) {
+        if !playing && self.is_playing {
+            self.release_all_scheduled_notes();
+        }
+        self.is_playing = playing;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.is_playing
+    }
+
+    pub fn seek(&mut self, sample: u64) {
+        if self.playhead != sample {
+            self.release_all_scheduled_notes();
+            self.playhead = sample;
+        }
+    }
+
+    pub fn playhead_samples(&self) -> u64 {
+        self.playhead
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn flush_retired(&mut self) {
+        let Some(tx) = &mut self.retired_tx else {
+            // Offline mode: safe to clear on calling thread.
+            for slot in &mut self.retired_retry {
+                *slot = None;
+            }
+            return;
+        };
+        for slot in &mut self.retired_retry {
+            if slot.is_some() && !tx.is_full() {
+                let item = slot.take().unwrap();
+                if let Err(rtrb::PushError::Full(back)) = tx.push(item) {
+                    *slot = Some(back);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn retire(&mut self, item: RetiredItem) {
+        if let Some(tx) = &mut self.retired_tx {
+            match tx.push(item) {
+                Ok(()) => return,
+                Err(rtrb::PushError::Full(back)) => {
+                    for slot in &mut self.retired_retry {
+                        if slot.is_none() {
+                            *slot = Some(back);
+                            return;
+                        }
+                    }
+                    // Queue + retry ring completely saturated: keep `back` from freeing in place
+                    // only impossible if we literally overflow 32 items; drop is absolute last resort.
+                    drop(back);
+                }
+            }
+        }
+    }
+
+    fn drain_commands(&mut self) {
+        if self.all_notes_off_flag.swap(false, Ordering::AcqRel) {
+            self.panic_all_notes();
+        }
+        // Take cmd_rx temporarily to avoid overlapping mutable borrows.
+        let Some(mut rx) = self.cmd_rx.take() else {
+            return;
+        };
+        while let Ok(cmd) = rx.pop() {
+            match cmd {
+                EngineCommand::SetSnapshot(snap) => {
+                    self.install_snapshot_rt(snap);
+                }
+                EngineCommand::InstallProcessor { device, payload } => {
+                    self.apply_processor_payload(device, payload);
+                }
+                EngineCommand::Transport(t) => match t {
+                    TransportCmd::Play => self.is_playing = true,
+                    TransportCmd::Stop => {
+                        self.is_playing = false;
+                        self.release_all_scheduled_notes();
+                    }
+                    TransportCmd::Seek(pos) => self.seek(pos),
+                    TransportCmd::SetLoop { .. } => {}
+                },
+                EngineCommand::LiveMidi { track, msg } => {
+                    self.send_live_midi_to_track(track, msg);
+                }
+                EngineCommand::SetParam { target, value } => {
+                    self.apply_param_rt(target, value);
+                }
+                EngineCommand::AllNotesOff => {
+                    self.panic_all_notes();
+                }
+            }
+        }
+        self.cmd_rx = Some(rx);
+    }
+
+    fn install_snapshot_rt(&mut self, new_snap: Arc<ArrangementSnapshot>) {
+        // Release any active scheduled note whose source note was deleted or track silenced.
+        for i in 0..MAX_ACTIVE_NOTES {
+            if !self.active_notes[i].in_use {
+                continue;
+            }
+            let n = self.active_notes[i];
+            if !new_snap.note_exists(n.track_id, n.clip_id, n.note_id) {
+                self.dispatch_note_off_to_device(n.device_id, n.pitch);
+                self.active_notes[i].in_use = false;
+            }
+        }
+
+        // Update existing smooth targets WITHOUT resetting DSP state (voices, delays, reverb tails stay intact!).
+        for t in &new_snap.tracks {
+            self.update_track_rt_targets(t.id, t.gain_db, t.pan);
+            if let Some((dev_id, _, cfg)) = &t.instrument
+                && let Some(slot) = self.find_device_slot_mut(*dev_id)
+                && let Some(dsp) = &mut slot.dsp
+            {
+                match (dsp, cfg) {
+                    (DeviceDsp::Synth(s), InstrumentConfig::Synth(p)) => s.apply_params(*p),
+                    (DeviceDsp::Drums(d), InstrumentConfig::DrumSampler { pads }) => {
+                        d.apply_pad_configs(pads);
+                    }
+                    (
+                        DeviceDsp::SoundFont(sf),
+                        InstrumentConfig::SoundFont {
+                            volume,
+                            pan,
+                            expression,
+                            reverb_send,
+                            chorus_send,
+                            gain_db,
+                            bank,
+                            program,
+                        },
+                    ) => {
+                        if sf.bank != *bank || sf.program != *program {
+                            sf.bank = *bank;
+                            sf.program = *program;
+                            sf.synth.process_midi_message(0, 0xB0, 0, (*bank & 0x7F) as i32);
+                            sf.synth.process_midi_message(0, 0xC0, *program as i32, 0);
+                        }
+                        if sf.volume != *volume {
+                            sf.volume = *volume;
+                            sf.synth.process_midi_message(0, 0xB0, 7, *volume as i32);
+                        }
+                        if sf.pan != *pan {
+                            sf.pan = *pan;
+                            sf.synth.process_midi_message(0, 0xB0, 10, *pan as i32);
+                        }
+                        if sf.expression != *expression {
+                            sf.expression = *expression;
+                            sf.synth.process_midi_message(0, 0xB0, 11, *expression as i32);
+                        }
+                        if sf.reverb_send != *reverb_send {
+                            sf.reverb_send = *reverb_send;
+                            sf.synth.process_midi_message(0, 0xB0, 91, *reverb_send as i32);
+                        }
+                        if sf.chorus_send != *chorus_send {
+                            sf.chorus_send = *chorus_send;
+                            sf.synth.process_midi_message(0, 0xB0, 93, *chorus_send as i32);
+                        }
+                        sf.gain_smooth.set_target(db_to_linear(*gain_db));
+                    }
+                    _ => {}
+                }
+            }
+            for fx in &t.effects {
+                if let DeviceKind::BuiltinEffect(params) = fx.kind
+                    && let Some(slot) = self.find_device_slot_mut(fx.id)
+                    && let Some(DeviceDsp::Effect(e)) = &mut slot.dsp
+                    && e.matches_params(params)
+                {
+                    e.apply_params(params);
+                }
+            }
+        }
+        for fx in &new_snap.master.effects {
+            if let DeviceKind::BuiltinEffect(params) = fx.kind
+                && let Some(slot) = self.find_device_slot_mut(fx.id)
+                && let Some(DeviceDsp::Effect(e)) = &mut slot.dsp
+                && e.matches_params(params)
+            {
+                e.apply_params(params);
+            }
+        }
+
+        self.master_gain.set_target(if new_snap.master.muted {
+            0.0
+        } else {
+            db_to_linear(new_snap.master.gain_db)
+        });
+        self.master_pan.set_target(new_snap.master.pan);
+
+        let old = self.snapshot.replace(new_snap);
+        if let Some(old_snap) = old {
+            self.retire(RetiredItem::Snapshot(old_snap));
+        }
+    }
+
+    fn apply_processor_payload(&mut self, device_id: DeviceId, payload: LiveProcessorPayload) {
+        let mut old_retired: Option<RetiredItem> = None;
+        match payload {
+            LiveProcessorPayload::Synth(s) => {
+                if let Some(slot) = self.alloc_device_slot_mut(device_id)
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Synth(*s))
+                {
+                    old_retired = Self::dsp_to_retired(prev);
+                }
+            }
+            LiveProcessorPayload::Drums(d) => {
+                if let Some(slot) = self.alloc_device_slot_mut(device_id)
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Drums(*d))
+                {
+                    old_retired = Self::dsp_to_retired(prev);
+                }
+            }
+            LiveProcessorPayload::Effect(e) => {
+                if let Some(slot) = self.alloc_device_slot_mut(device_id)
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Effect(*e))
+                {
+                    old_retired = Self::dsp_to_retired(prev);
+                }
+            }
+            LiveProcessorPayload::SoundFont(mut synth) => {
+                // Initialize default CCs gently
+                synth.process_midi_message(0, 0xB0, 7, 100);
+                synth.process_midi_message(0, 0xB0, 10, 64);
+                synth.process_midi_message(0, 0xB0, 11, 127);
+                let live = SoundFontLive {
+                    synth,
+                    bank: 0,
+                    program: 0,
+                    volume: 100,
+                    pan: 64,
+                    expression: 127,
+                    reverb_send: 40,
+                    chorus_send: 10,
+                    gain_smooth: SmoothedParam::new(db_to_linear(-6.0), 15.0, self.sample_rate_f),
+                };
+                if let Some(slot) = self.alloc_device_slot_mut(device_id)
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::SoundFont(live))
+                {
+                    old_retired = Self::dsp_to_retired(prev);
+                }
+            }
+            LiveProcessorPayload::DrumPad { pad_index, buffer } => {
+                if let Some(slot) = self.find_device_slot_mut(device_id)
+                    && let Some(DeviceDsp::Drums(drums)) = &mut slot.dsp
+                    && let Some(old_buf) = drums.swap_pad_buffer(pad_index, buffer)
+                {
+                    old_retired = Some(RetiredItem::PadBuffer(old_buf));
+                }
+            }
+            LiveProcessorPayload::External(proc_box) => {
+                if let Some(slot) = self.alloc_device_slot_mut(device_id)
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::External(proc_box))
+                {
+                    old_retired = Self::dsp_to_retired(prev);
+                }
+            }
+        }
+        if let Some(r) = old_retired {
+            self.retire(r);
+        }
+    }
+
+    fn dsp_to_retired(dsp: DeviceDsp) -> Option<RetiredItem> {
+        match dsp {
+            DeviceDsp::Synth(s) => Some(RetiredItem::Synth(Box::new(s))),
+            DeviceDsp::Drums(d) => Some(RetiredItem::Drums(Box::new(d))),
+            DeviceDsp::Effect(e) => Some(RetiredItem::Effect(Box::new(e))),
+            DeviceDsp::SoundFont(sf) => Some(RetiredItem::SoundFont(sf.synth)),
+            DeviceDsp::External(ext) => Some(RetiredItem::External(ext)),
+        }
+    }
+
+    fn find_device_slot_mut(&mut self, id: DeviceId) -> Option<&mut LiveDeviceSlot> {
+        self.device_slots.iter_mut().find(|s| s.device_id == Some(id))
+    }
+
+    fn alloc_device_slot_mut(&mut self, id: DeviceId) -> Option<&mut LiveDeviceSlot> {
+        if let Some(pos) = self.device_slots.iter().position(|s| s.device_id == Some(id)) {
+            return Some(&mut self.device_slots[pos]);
+        }
+        if let Some(pos) = self.device_slots.iter().position(|s| s.device_id.is_none()) {
+            self.device_slots[pos].device_id = Some(id);
+            return Some(&mut self.device_slots[pos]);
+        }
+        None
+    }
+
+    fn ensure_track_rt(&mut self, track_id: TrackId, gain_db: f32, pan: f32) {
+        if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track_id)) {
+            rt.gain_smooth.set_target(db_to_linear(gain_db));
+            rt.pan_smooth.set_target(pan);
+            return;
+        }
+        if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id.is_none()) {
+            rt.track_id = Some(track_id);
+            rt.gain_smooth.snap(db_to_linear(gain_db));
+            rt.pan_smooth.snap(pan);
+            rt.reset_pdc();
+        }
+    }
+
+    fn update_track_rt_targets(&mut self, track_id: TrackId, gain_db: f32, pan: f32) {
+        if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track_id)) {
+            rt.gain_smooth.set_target(db_to_linear(gain_db));
+            rt.pan_smooth.set_target(pan);
+        } else if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id.is_none()) {
+            rt.track_id = Some(track_id);
+            rt.gain_smooth.snap(db_to_linear(gain_db));
+            rt.pan_smooth.snap(pan);
+            rt.reset_pdc();
+        }
+    }
+
+    fn ensure_instrument_slot(&mut self, device_id: DeviceId, cfg: &InstrumentConfig) {
+        let sr_f = self.sample_rate_f;
+        let Some(slot) = self.alloc_device_slot_mut(device_id) else {
+            return;
+        };
+        match (&mut slot.dsp, cfg) {
+            (Some(DeviceDsp::Synth(s)), InstrumentConfig::Synth(p)) => s.apply_params(*p),
+            (None, InstrumentConfig::Synth(p)) => {
+                slot.dsp = Some(DeviceDsp::Synth(SubtractiveSynth::new(sr_f, *p)));
+            }
+            (Some(DeviceDsp::Drums(d)), InstrumentConfig::DrumSampler { pads }) => {
+                d.apply_pad_configs(pads);
+            }
+            (None, InstrumentConfig::DrumSampler { pads }) => {
+                let mut d = DrumSampler::new(sr_f);
+                d.apply_pad_configs(pads);
+                slot.dsp = Some(DeviceDsp::Drums(d));
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_effect_slot(&mut self, device_id: DeviceId, params: EffectParams) {
+        let sr_f = self.sample_rate_f;
+        let Some(slot) = self.alloc_device_slot_mut(device_id) else {
+            return;
+        };
+        match &mut slot.dsp {
+            Some(DeviceDsp::Effect(e)) if e.matches_params(params) => e.apply_params(params),
+            None => slot.dsp = Some(DeviceDsp::Effect(BuiltinEffectDsp::from_params(params, sr_f))),
+            _ => {}
+        }
+    }
+
+    fn apply_param_rt(&mut self, target: ParamId, value: f32) {
+        match target {
+            ParamId::TrackGain(tid) => {
+                if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(tid)) {
+                    rt.gain_smooth.set_target(db_to_linear(value));
+                }
+            }
+            ParamId::TrackPan(tid) => {
+                if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(tid)) {
+                    rt.pan_smooth.set_target(value.clamp(-1.0, 1.0));
+                }
+            }
+            ParamId::Device { device, param } => {
+                if let Some(slot) = self.find_device_slot_mut(device)
+                    && let Some(dsp) = &mut slot.dsp
+                {
+                    match dsp {
+                        DeviceDsp::Synth(s) => s.set_param(param, value),
+                        DeviceDsp::Effect(e) => e.set_param(param, value),
+                        DeviceDsp::SoundFont(sf) => match param {
+                            x if x == SoundFontParamId::Volume as u32 => {
+                                let v = value.round().clamp(0.0, 127.0) as u8;
+                                sf.volume = v;
+                                sf.synth.process_midi_message(0, 0xB0, 7, v as i32);
+                            }
+                            x if x == SoundFontParamId::Pan as u32 => {
+                                let v = value.round().clamp(0.0, 127.0) as u8;
+                                sf.pan = v;
+                                sf.synth.process_midi_message(0, 0xB0, 10, v as i32);
+                            }
+                            x if x == SoundFontParamId::Expression as u32 => {
+                                let v = value.round().clamp(0.0, 127.0) as u8;
+                                sf.expression = v;
+                                sf.synth.process_midi_message(0, 0xB0, 11, v as i32);
+                            }
+                            x if x == SoundFontParamId::ReverbSend as u32 => {
+                                let v = value.round().clamp(0.0, 127.0) as u8;
+                                sf.reverb_send = v;
+                                sf.synth.process_midi_message(0, 0xB0, 91, v as i32);
+                            }
+                            x if x == SoundFontParamId::ChorusSend as u32 => {
+                                let v = value.round().clamp(0.0, 127.0) as u8;
+                                sf.chorus_send = v;
+                                sf.synth.process_midi_message(0, 0xB0, 93, v as i32);
+                            }
+                            x if x == SoundFontParamId::GainDb as u32 => {
+                                sf.gain_smooth.set_target(db_to_linear(value.clamp(-24.0, 12.0)));
+                            }
+                            _ => {}
+                        },
+                        DeviceDsp::External(ext) => ext.set_param(param, value as f64),
+                        DeviceDsp::Drums(_) => {}
+                    }
+                }
+            }
+            ParamId::DrumPad { device, pad, param } => {
+                if let Some(slot) = self.find_device_slot_mut(device)
+                    && let Some(DeviceDsp::Drums(d)) = &mut slot.dsp
+                {
+                    d.set_pad_param(pad, param, value);
+                }
+            }
+        }
+    }
+
+    fn send_live_midi_to_track(&mut self, track_id: TrackId, msg: LiveMidiMsg) {
+        let dev_id = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.tracks.iter().find(|t| t.id == track_id))
+            .and_then(|t| t.instrument.as_ref())
+            .map(|(id, bypassed, _)| (*id, *bypassed));
+        let Some((id, false)) = dev_id else {
+            return;
+        };
+        let Some(slot) = self.find_device_slot_mut(id) else {
+            return;
+        };
+        let Some(dsp) = &mut slot.dsp else {
+            return;
+        };
+        match (dsp, msg) {
+            (DeviceDsp::Synth(s), LiveMidiMsg::NoteOn { pitch, velocity }) => s.note_on(pitch, velocity),
+            (DeviceDsp::Synth(s), LiveMidiMsg::NoteOff { pitch }) => s.note_off(pitch),
+            (DeviceDsp::Synth(s), LiveMidiMsg::PitchBend { value }) => s.set_pitch_bend(value),
+            (DeviceDsp::Drums(d), LiveMidiMsg::NoteOn { pitch, velocity }) => d.note_on(pitch, velocity),
+            (DeviceDsp::SoundFont(sf), LiveMidiMsg::NoteOn { pitch, velocity }) => {
+                sf.synth.process_midi_message(0, 0x90, pitch as i32, velocity as i32);
+            }
+            (DeviceDsp::SoundFont(sf), LiveMidiMsg::NoteOff { pitch }) => {
+                sf.synth.process_midi_message(0, 0x80, pitch as i32, 0);
+            }
+            (DeviceDsp::SoundFont(sf), LiveMidiMsg::PitchBend { value }) => {
+                let raw = (value as i32 + 8192).clamp(0, 16383);
+                sf.synth.process_midi_message(0, 0xE0, raw & 0x7F, (raw >> 7) & 0x7F);
+            }
+            (DeviceDsp::SoundFont(sf), LiveMidiMsg::ControlChange { cc, value }) => {
+                sf.synth.process_midi_message(0, 0xB0, cc as i32, value as i32);
+            }
+            (DeviceDsp::External(ext), LiveMidiMsg::NoteOn { pitch, velocity }) => ext.note_on(pitch, velocity),
+            (DeviceDsp::External(ext), LiveMidiMsg::NoteOff { pitch }) => ext.note_off(pitch),
+            (DeviceDsp::External(ext), LiveMidiMsg::PitchBend { value }) => ext.pitch_bend(value),
+            _ => {}
+        }
+    }
+
+    fn dispatch_note_on_to_device(
+        &mut self,
+        track_id: TrackId,
+        device_id: DeviceId,
+        clip_id: ClipId,
+        note_id: Option<NoteId>,
+        pitch: u8,
+        velocity: u8,
+    ) {
+        if let Some(slot) = self.find_device_slot_mut(device_id)
+            && let Some(dsp) = &mut slot.dsp
+        {
+            match dsp {
+                DeviceDsp::Synth(s) => s.note_on(pitch, velocity),
+                DeviceDsp::Drums(d) => d.note_on(pitch, velocity),
+                DeviceDsp::SoundFont(sf) => {
+                    sf.synth.process_midi_message(0, 0x90, pitch as i32, velocity as i32);
+                }
+                DeviceDsp::External(ext) => ext.note_on(pitch, velocity),
+                DeviceDsp::Effect(_) => {}
+            }
+        }
+        if let Some(nid) = note_id
+            && let Some(free) = self.active_notes.iter_mut().find(|a| !a.in_use)
+        {
+            *free = ActiveNote {
+                in_use: true,
+                track_id,
+                device_id,
+                clip_id,
+                note_id: nid,
+                pitch,
+            };
+        }
+    }
+
+    fn dispatch_note_off_to_device(&mut self, device_id: DeviceId, pitch: u8) {
+        if let Some(slot) = self.find_device_slot_mut(device_id)
+            && let Some(dsp) = &mut slot.dsp
+        {
+            match dsp {
+                DeviceDsp::Synth(s) => s.note_off(pitch),
+                DeviceDsp::SoundFont(sf) => {
+                    sf.synth.process_midi_message(0, 0x80, pitch as i32, 0);
+                }
+                DeviceDsp::External(ext) => ext.note_off(pitch),
+                DeviceDsp::Drums(_) | DeviceDsp::Effect(_) => {}
+            }
+        }
+    }
+
+    fn dispatch_pitch_bend_to_device(&mut self, device_id: DeviceId, value: i16) {
+        if let Some(slot) = self.find_device_slot_mut(device_id)
+            && let Some(dsp) = &mut slot.dsp
+        {
+            match dsp {
+                DeviceDsp::Synth(s) => s.set_pitch_bend(value),
+                DeviceDsp::SoundFont(sf) => {
+                    let raw = (value as i32 + 8192).clamp(0, 16383);
+                    sf.synth.process_midi_message(0, 0xE0, raw & 0x7F, (raw >> 7) & 0x7F);
+                }
+                DeviceDsp::External(ext) => ext.pitch_bend(value),
+                _ => {}
+            }
+        }
+    }
+
+    fn release_all_scheduled_notes(&mut self) {
+        for i in 0..MAX_ACTIVE_NOTES {
+            if self.active_notes[i].in_use {
+                let n = self.active_notes[i];
+                self.dispatch_note_off_to_device(n.device_id, n.pitch);
+                self.active_notes[i].in_use = false;
+            }
+        }
+    }
+
+    pub fn panic_all_notes(&mut self) {
+        for n in &mut self.active_notes {
+            n.in_use = false;
+        }
+        for slot in &mut self.device_slots {
+            if let Some(dsp) = &mut slot.dsp {
+                match dsp {
+                    DeviceDsp::Synth(s) => s.all_notes_off(),
+                    DeviceDsp::Drums(d) => d.all_notes_off(),
+                    DeviceDsp::SoundFont(sf) => {
+                        sf.synth.process_midi_message(0, 0xB0, 123, 0);
+                        sf.synth.process_midi_message(0, 0xB0, 64, 0);
+                    }
+                    DeviceDsp::External(ext) => ext.all_notes_off(),
+                    DeviceDsp::Effect(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Process an arbitrary-size interleaved stereo output buffer in real-time-safe chunks.
+    pub fn process_interleaved(&mut self, output: &mut [f32], channels: usize) {
+        let ch = channels.max(1);
+        let total_frames = output.len() / ch;
+        self.process_block_internal(total_frames, |offset, left, right| {
+            for (i, (&l, &r)) in left.iter().zip(right.iter()).enumerate() {
+                let base = (offset + i) * ch;
+                if ch == 1 {
+                    output[base] = (l + r) * 0.5;
+                } else {
+                    output[base] = l;
+                    output[base + 1] = r;
+                    for c in 2..ch {
+                        output[base + c] = 0.0;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Process an arbitrary-size planar stereo output buffer (used by offline bounce and tests).
+    pub fn process_planar(&mut self, left_out: &mut [f32], right_out: &mut [f32]) {
+        let total_frames = left_out.len().min(right_out.len());
+        self.process_block_internal(total_frames, |offset, left, right| {
+            let n = left.len();
+            left_out[offset..offset + n].copy_from_slice(left);
+            right_out[offset..offset + n].copy_from_slice(right);
+        });
+    }
+
+    fn process_block_internal<F>(&mut self, total_frames: usize, mut write_out: F)
+    where
+        F: FnMut(usize, &[f32], &[f32]),
+    {
+        self.flush_retired();
+        self.drain_commands();
+
+        let mut offset = 0usize;
+        let mut peak_l = 0.0f32;
+        let mut peak_r = 0.0f32;
+
+        while offset < total_frames {
+            let mut frames = (total_frames - offset).min(MAX_CHUNK_FRAMES);
+
+            // Split chunk at loop boundary AND exact next scheduled event boundary.
+            if self.is_playing
+                && let Some(snap) = &self.snapshot
+            {
+                if snap.loop_enabled
+                    && snap.loop_end_sample > snap.loop_start_sample
+                    && self.playhead < snap.loop_end_sample
+                {
+                    let to_loop = snap.loop_end_sample - self.playhead;
+                    if to_loop > 0 && (to_loop as usize) < frames {
+                        frames = to_loop as usize;
+                    }
+                }
+                let block_end = self.playhead + frames as u64;
+                for track in &snap.tracks {
+                    let start_idx = track.events.partition_point(|e| e.sample < self.playhead);
+                    if let Some(ev) = track.events.get(start_idx)
+                        && ev.sample > self.playhead
+                        && ev.sample < block_end
+                    {
+                        let delta = (ev.sample - self.playhead) as usize;
+                        if delta > 0 && delta < frames {
+                            frames = delta;
+                        }
+                    }
+                }
+            }
+
+            let cur_pos = self.playhead;
+            self.mix_buf_l[..frames].fill(0.0);
+            self.mix_buf_r[..frames].fill(0.0);
+
+            // Clone Arc cheaply? Avoid atomic refcount bounce only minimally — Arc::clone is wait-free!
+            // Even better: borrow via temporary Option::take to eliminate even Arc refcount ops!
+            let snap_opt = self.snapshot.take();
+            if let Some(ref snap) = snap_opt {
+                let tick_now = snap.tempo_map.samples_to_tick(cur_pos, snap.sample_rate);
+                let tempo_bpm = snap.tempo_map.bpm_at_tick(tick_now);
+
+                for track in &snap.tracks {
+                    self.track_buf_l[..frames].fill(0.0);
+                    self.track_buf_r[..frames].fill(0.0);
+
+                    // 1. Trigger scheduled MIDI events falling at exact `cur_pos` (chunk start).
+                    let is_playing = self.is_playing;
+                    let sr_f = self.sample_rate_f;
+                    if is_playing && track.audible
+                        && let Some((inst_id, false, _)) = &track.instrument
+                    {
+                        let idx = track.events.partition_point(|e| e.sample < cur_pos);
+                        for ev in &track.events[idx..] {
+                            if ev.sample > cur_pos {
+                                break;
+                            }
+                            match ev.kind {
+                                ScheduledEventKind::NoteOn { pitch, velocity } => {
+                                    self.dispatch_note_on_to_device(
+                                        track.id,
+                                        *inst_id,
+                                        ev.clip_id,
+                                        ev.note_id,
+                                        pitch,
+                                        velocity,
+                                    );
+                                }
+                                ScheduledEventKind::NoteOff { pitch } => {
+                                    self.dispatch_note_off_to_device(*inst_id, pitch);
+                                    if let Some(nid) = ev.note_id {
+                                        for a in &mut self.active_notes {
+                                            if a.in_use
+                                                && a.track_id == track.id
+                                                && a.clip_id == ev.clip_id
+                                                && a.note_id == nid
+                                            {
+                                                a.in_use = false;
+                                            }
+                                        }
+                                    }
+                                }
+                                ScheduledEventKind::PitchBend { value } => {
+                                    self.dispatch_pitch_bend_to_device(*inst_id, value);
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Apply automation at chunk tick (smoothed seamlessly by SmoothedParam).
+                    if is_playing {
+                        for lane in &track.automation {
+                            if let Some(val) = lane.evaluate(tick_now) {
+                                self.apply_param_rt(lane.target.clone(), val);
+                            }
+                        }
+                    }
+
+                    // 3. Render track instrument (even when stopped so live keyboard plays!).
+                    if let Some((inst_id, false, _)) = &track.instrument
+                        && let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(*inst_id))
+                        && let Some(dsp) = &mut slot.dsp
+                    {
+                        match dsp {
+                            DeviceDsp::Synth(s) => {
+                                s.process(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
+                            }
+                            DeviceDsp::Drums(d) => {
+                                d.process(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
+                            }
+                            DeviceDsp::SoundFont(sf) => {
+                                sf.synth.render(&mut self.sf_tmp_l[..frames], &mut self.sf_tmp_r[..frames]);
+                                for i in 0..frames {
+                                    let g = sf.gain_smooth.next();
+                                    self.track_buf_l[i] += self.sf_tmp_l[i] * g;
+                                    self.track_buf_r[i] += self.sf_tmp_r[i] * g;
+                                }
+                            }
+                            DeviceDsp::External(ext) => {
+                                ext.process(
+                                    &mut self.track_buf_l[..frames],
+                                    &mut self.track_buf_r[..frames],
+                                    is_playing,
+                                    cur_pos,
+                                    tempo_bpm,
+                                );
+                            }
+                            DeviceDsp::Effect(_) => {}
+                        }
+                    }
+
+                    // 4. Render audio clips when playing.
+                    if is_playing && track.audible {
+                        let block_end = cur_pos + frames as u64;
+                        let fade_len = self.overlap_fade_samples;
+                        for clip in &track.audio_clips {
+                            if clip.end_sample <= cur_pos || clip.start_sample >= block_end {
+                                continue;
+                            }
+                            let buf_len = clip.buffer.len();
+                            for i in 0..frames {
+                                let abs_s = cur_pos + i as u64;
+                                if abs_s < clip.start_sample || abs_s >= clip.end_sample {
+                                    continue;
+                                }
+                                let src_idx = clip.source_offset_frames + (abs_s - clip.start_sample) as usize;
+                                if src_idx >= buf_len {
+                                    break;
+                                }
+                                let mut env = 1.0f32;
+                                if let Some(fade_start) = clip.overlap_fade_start
+                                    && abs_s >= fade_start
+                                {
+                                    let d = (abs_s - fade_start) as f32;
+                                    if d >= fade_len {
+                                        break;
+                                    }
+                                    env = 1.0 - (d / fade_len);
+                                }
+                                self.track_buf_l[i] += clip.buffer.left[src_idx] * env;
+                                self.track_buf_r[i] += clip.buffer.right[src_idx] * env;
+                            }
+                        }
+                    }
+
+                    // 5. Run insert effects chain.
+                    for fx in &track.effects {
+                        if fx.bypassed {
+                            continue;
+                        }
+                        if let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id))
+                            && let Some(dsp) = &mut slot.dsp
+                        {
+                            match dsp {
+                                DeviceDsp::Effect(e) => e.process(
+                                    &mut self.track_buf_l[..frames],
+                                    &mut self.track_buf_r[..frames],
+                                    sr_f,
+                                ),
+                                DeviceDsp::External(ext) => ext.process(
+                                    &mut self.track_buf_l[..frames],
+                                    &mut self.track_buf_r[..frames],
+                                    is_playing,
+                                    cur_pos,
+                                    tempo_bpm,
+                                ),
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    // 6. Apply channel gain/pan smoothing, mute/solo, and PDC delay compensation.
+                    let pdc = track.pdc_delay_samples.min(MAX_PDC_FRAMES - 1);
+                    let audible = track.audible;
+                    let target_gain = if audible { db_to_linear(track.gain_db) } else { 0.0 };
+                    let target_pan = track.pan;
+                    if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track.id)) {
+                        rt.gain_smooth.set_target(target_gain);
+                        rt.pan_smooth.set_target(target_pan);
+                        let mut tp_l = 0.0f32;
+                        let mut tp_r = 0.0f32;
+                        for i in 0..frames {
+                            let g = rt.gain_smooth.next();
+                            let (pl, pr) = pan_gains(rt.pan_smooth.next());
+                            let mut sl = self.track_buf_l[i] * g * pl * 1.414_213_5;
+                            let mut sr = self.track_buf_r[i] * g * pr * 1.414_213_5;
+                            if pdc > 0 {
+                                let w = rt.pdc_write;
+                                let r_idx = (w + MAX_PDC_FRAMES - pdc) % MAX_PDC_FRAMES;
+                                let dl = rt.pdc_l[r_idx];
+                                let dr = rt.pdc_r[r_idx];
+                                rt.pdc_l[w] = sl;
+                                rt.pdc_r[w] = sr;
+                                rt.pdc_write = (w + 1) % MAX_PDC_FRAMES;
+                                sl = dl;
+                                sr = dr;
+                            }
+                            tp_l = tp_l.max(sl.abs());
+                            tp_r = tp_r.max(sr.abs());
+                            self.mix_buf_l[i] += sl;
+                            self.mix_buf_r[i] += sr;
+                        }
+                        rt.peak_l = tp_l;
+                        rt.peak_r = tp_r;
+                    }
+                }
+
+                // 7. Master insert effects.
+                let is_playing = self.is_playing;
+                let sr_f = self.sample_rate_f;
+                for fx in &snap.master.effects {
+                    if fx.bypassed {
+                        continue;
+                    }
+                    if let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id))
+                        && let Some(dsp) = &mut slot.dsp
+                    {
+                        match dsp {
+                            DeviceDsp::Effect(e) => e.process(
+                                &mut self.mix_buf_l[..frames],
+                                &mut self.mix_buf_r[..frames],
+                                sr_f,
+                            ),
+                            DeviceDsp::External(ext) => ext.process(
+                                &mut self.mix_buf_l[..frames],
+                                &mut self.mix_buf_r[..frames],
+                                is_playing,
+                                cur_pos,
+                                tempo_bpm,
+                            ),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            self.snapshot = snap_opt;
+
+            // 8. Master gain, pan, soft safety clamp, and peak metering.
+            for i in 0..frames {
+                let mg = self.master_gain.next();
+                let (mpl, mpr) = pan_gains(self.master_pan.next());
+                let l = (self.mix_buf_l[i] * mg * mpl * 1.414_213_5).clamp(-1.5, 1.5);
+                let r = (self.mix_buf_r[i] * mg * mpr * 1.414_213_5).clamp(-1.5, 1.5);
+                self.mix_buf_l[i] = l;
+                self.mix_buf_r[i] = r;
+                peak_l = peak_l.max(l.abs());
+                peak_r = peak_r.max(r.abs());
+            }
+
+            write_out(offset, &self.mix_buf_l[..frames], &self.mix_buf_r[..frames]);
+
+            // Advance playhead & handle loop wrap cleanly.
+            if self.is_playing {
+                self.playhead += frames as u64;
+                let wrap_to = self.snapshot.as_ref().and_then(|snap| {
+                    if snap.loop_enabled
+                        && snap.loop_end_sample > snap.loop_start_sample
+                        && self.playhead >= snap.loop_end_sample
+                    {
+                        Some(snap.loop_start_sample)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(start) = wrap_to {
+                    self.release_all_scheduled_notes();
+                    self.playhead = start;
+                }
+            }
+
+            offset += frames;
+        }
+
+        self.last_master_peak_l = peak_l;
+        self.last_master_peak_r = peak_r;
+
+        if let Some(tx) = &mut self.telemetry_tx {
+            let _ = tx.push(TelemetryMsg {
+                playhead_samples: self.playhead,
+                is_playing: self.is_playing,
+                master_peak_l: peak_l,
+                master_peak_r: peak_r,
+                cpu_load: self.last_cpu_load,
+                xruns: self.last_xruns,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::{Clip, MidiNote, Project, TempoEvent, Tick};
+    use std::collections::HashMap;
+
+    #[test]
+    fn multi_block_size_renders_match_exactly() {
+        let project = Project::new_starter();
+        let snap = Arc::new(ArrangementSnapshot::compile(
+            &project,
+            48_000,
+            &HashMap::new(),
+            &HashMap::new(),
+        ));
+        let total = 48_000usize; // 1 full second
+
+        let render_with = |block_size: usize| -> (Vec<f32>, Vec<f32>) {
+            let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+            eng.set_snapshot_direct(snap.clone());
+            eng.set_playing(true);
+            let mut l = vec![0.0f32; total];
+            let mut r = vec![0.0f32; total];
+            let mut pos = 0;
+            while pos < total {
+                let end = (pos + block_size).min(total);
+                eng.process_planar(&mut l[pos..end], &mut r[pos..end]);
+                pos = end;
+            }
+            (l, r)
+        };
+
+        let (ref_l, ref_r) = render_with(128);
+        assert!(ref_l.iter().any(|&x| x.abs() > 0.01), "synth must produce audio");
+
+        for bs in [32, 64, 173, 256, 512, 1024] {
+            let (l, r) = render_with(bs);
+            let max_diff = ref_l
+                .iter()
+                .zip(l.iter())
+                .chain(ref_r.iter().zip(r.iter()))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff < 1e-5,
+                "block size {bs} diverged from 128: max_diff={max_diff}"
+            );
+        }
+    }
+
+    #[test]
+    fn loop_boundary_releases_held_notes_and_wraps() {
+        let mut p = Project::new_starter();
+        p.loop_enabled = true;
+        p.loop_start = Tick::ZERO;
+        p.loop_end = Tick::from_beats(1); // 24,000 samples at 120 BPM, 48kHz
+        p.tempo_map = vec![TempoEvent::new(Tick::ZERO, 120.0)];
+        if let Clip::Midi { notes, length, .. } = &mut p.tracks[0].clips[0] {
+            *length = Tick::from_beats(4);
+            *notes = vec![MidiNote {
+                id: NoteId(1),
+                pitch: 60,
+                start: Tick::ZERO,
+                length: Tick::from_beats(3), // extends past loop boundary
+                velocity: 100,
+                muted: false,
+            }];
+        }
+        let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(snap);
+        eng.set_playing(true);
+
+        let mut l = vec![0.0f32; 26_000];
+        let mut r = vec![0.0f32; 26_000];
+        eng.process_planar(&mut l, &mut r);
+        assert_eq!(eng.playhead_samples(), 2_000, "playhead must wrap cleanly at loop end");
+    }
+
+    #[test]
+    fn snapshot_delete_note_releases_active_note() {
+        let p = Project::new_starter();
+        let snap1 = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut p2 = p.clone();
+        if let Clip::Midi { notes, .. } = &mut p2.tracks[0].clips[0] {
+            notes.clear();
+        }
+        let snap2 = Arc::new(ArrangementSnapshot::compile(&p2, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(snap1);
+        eng.set_playing(true);
+
+        let mut l = vec![0.0f32; 512];
+        let mut r = vec![0.0f32; 512];
+        eng.process_planar(&mut l, &mut r);
+        assert!(eng.active_notes.iter().any(|a| a.in_use));
+
+        eng.set_snapshot_direct(snap2);
+        assert!(
+            eng.active_notes.iter().all(|a| !a.in_use),
+            "deleting sounding note must release it immediately"
+        );
+    }
+
+    #[cfg(feature = "rt-check")]
+    #[test]
+    fn process_block_performs_zero_allocations() {
+        use assert_no_alloc::assert_no_alloc;
+        let p = Project::new_starter();
+        let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(snap);
+        eng.set_playing(true);
+        let mut l = [0.0f32; 256];
+        let mut r = [0.0f32; 256];
+        assert_no_alloc(|| {
+            for _ in 0..400 {
+                eng.process_planar(&mut l, &mut r);
+            }
+        });
+    }
+}
