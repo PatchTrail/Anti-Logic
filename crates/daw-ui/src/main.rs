@@ -1,45 +1,93 @@
-//! Takt DAW — Phase 1: Live 8-voice subtractive synth, QWERTY typing keyboard, meters, and queues.
+//! Takt DAW — Phase 2: Full single-window Logic-Pro-inspired composition environment
+//! (timeline with cached layers, piano roll + velocity/pitch-bend, MIDI recording, undo/redo,
+//! atomic project folder save/load + autosave recovery).
 
 mod keyboard;
+mod piano_roll;
+mod project_io;
 mod theme;
+mod timeline;
 
 use daw_audio::AudioHost;
 use daw_core::{
-    ParamId, Project, SYNTH_PARAMS, SYNTH_WAVEFORMS, SynthParamId, TrackId,
+    AssetId, Clip, ClipId, Device, DeviceKind, IdGen, MidiNote, NoteId, ParamId, Project,
+    SYNTH_PARAMS, SYNTH_WAVEFORMS, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent,
+    TempoMap, Tick, Track, TrackId, UndoStack,
 };
-use daw_engine::{ArrangementSnapshot, LiveMidiMsg, TransportCmd};
+use daw_engine::{
+    ArrangementSnapshot, LiveMidiMsg, LiveProcessorPayload, SubtractiveSynth, TransportCmd,
+};
 use iced::event::{self, Event};
 use iced::keyboard::Event as KbEvent;
 use iced::mouse;
-use iced::widget::canvas::{self, Canvas, Frame, Geometry};
+use iced::widget::canvas::{self, Cache, Canvas, Frame, Geometry};
 use iced::widget::{
-    button, column, container, pick_list, row, slider, space, text,
+    button, column, container, pick_list, row, scrollable, slider, space, text, text_input,
 };
 use iced::window::Event as WinEvent;
-use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Subscription, Theme};
+use iced::{Element, Length, Point, Rectangle, Renderer, Size, Subscription, Theme};
 use keyboard::{KeyAction, TypingKeyboard};
+use piano_roll::{PianoRollCanvas, PianoRollMsg};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use timeline::{TimelineCanvas, TimelineMsg, WaveformPeaks};
 
 const DEFAULT_SR: u32 = 48_000;
 const DEFAULT_BUFFER: u32 = 128;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawerTab {
+    PianoRoll,
+    Instrument,
+}
+
 #[derive(Debug, Clone)]
 enum Message {
+    // Transport
     TogglePlay,
     Stop,
+    ToggleRecord,
+    ToggleLoop,
     Panic,
+    BpmInputChanged(String),
+    BpmCommit,
+    // Project I/O & Undo
+    NewProject,
+    OpenProject,
+    SaveProject,
+    Undo,
+    Redo,
+    // Tracks & channel strip
+    AddSynthTrack,
+    SelectTrack(TrackId),
+    DeleteTrack(TrackId),
+    TrackNameChanged(String),
+    TrackNameCommit,
     TrackGainChanged(f32),
     TrackPanChanged(f32),
+    ToggleMute(TrackId),
+    ToggleSolo(TrackId),
+    // Synth params
     SynthParamChanged(u32, f32),
     WaveformSelected(String),
+    // Typing keyboard controls
     OctaveDown,
     OctaveUp,
     VelocityDown,
     VelocityUp,
-    KeyPressed(u8),
-    KeyReleased(u8),
+    // View & drawer
+    ZoomIn,
+    ZoomOut,
+    ToggleDrawer,
+    SelectDrawerTab(DrawerTab),
+    ToggleSelectedNoteMute,
+    DeleteSelectedNote,
+    // Canvas messages
+    Timeline(TimelineMsg),
+    PianoRoll(PianoRollMsg),
+    // Events & loop tick
     AppEvent(Event),
     FrameTick,
 }
@@ -72,7 +120,11 @@ impl canvas::Program<Message> for MeterProgram {
             } else {
                 theme::ACCENT_GREEN
             };
-            frame.fill_rectangle(Point::new(2.0, y), Size::new((bounds.width - 4.0) * frac, h), color);
+            frame.fill_rectangle(
+                Point::new(2.0, y),
+                Size::new((bounds.width - 4.0) * frac, h),
+                color,
+            );
         }
         vec![frame.into_geometry()]
     }
@@ -80,61 +132,236 @@ impl canvas::Program<Message> for MeterProgram {
 
 struct TaktApp {
     project: Project,
+    project_folder: Option<PathBuf>,
+    ids: IdGen,
+    undo: UndoStack,
     audio: Option<AudioHost>,
-    audio_error: Option<String>,
     kb: TypingKeyboard,
     playing: bool,
+    recording: bool,
     playhead_samples: u64,
     peak_l: f32,
     peak_r: f32,
     cpu_load: f32,
     xruns: u64,
     status_line: String,
-    active_ui_notes: Vec<u8>,
+    notice: String,
+    selected_track: Option<TrackId>,
+    selected_clip: Option<ClipId>,
+    selected_note: Option<NoteId>,
+    drawer_open: bool,
+    drawer_tab: DrawerTab,
+    scroll_x_beats: f32,
+    px_per_beat: f32,
+    grid_cache: Cache,
+    clips_cache: Cache,
+    peaks: HashMap<AssetId, WaveformPeaks>,
+    tempo_map: TempoMap,
+    bpm_draft: String,
+    track_name_draft: String,
+    recording_notes: HashMap<u8, (ClipId, Tick, u8)>, // pitch -> (clip, start_tick, vel)
+    last_autosave: Instant,
+    dirty: bool,
 }
 
 impl TaktApp {
     fn new() -> Self {
         let project = Project::new_starter();
+        let ids = project.next_id_gen();
+        let selected_track = project.tracks.first().map(|t| t.id);
+        let selected_clip = project
+            .tracks
+            .first()
+            .and_then(|t| t.clips.first())
+            .map(|c| c.id());
+        let track_name_draft = project
+            .tracks
+            .first()
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        let tempo_map = project.build_tempo_map();
+        let bpm_draft = format!("{:.0}", tempo_map.initial_bpm());
+
         let snap = Arc::new(ArrangementSnapshot::compile(
             &project,
             DEFAULT_SR,
             &HashMap::new(),
             &HashMap::new(),
         ));
-        let (audio, audio_error, status_line) = match AudioHost::start(DEFAULT_SR, DEFAULT_BUFFER, snap) {
+        let (audio, status_line) = match AudioHost::start(DEFAULT_SR, DEFAULT_BUFFER, snap) {
             Ok(host) => {
                 let info = host.info();
-                let st = format!("{} | {} Hz / {}f", info.host_name, info.sample_rate, info.requested_buffer);
-                (Some(host), None, st)
+                let st = format!(
+                    "{} {}Hz/{}f",
+                    info.host_name, info.sample_rate, info.requested_buffer
+                );
+                (Some(host), st)
             }
-            Err(e) => (None, Some(e.clone()), format!("Audio offline: {e}")),
+            Err(e) => (None, format!("Audio offline: {e}")),
         };
+
         Self {
             project,
+            project_folder: None,
+            ids,
+            undo: UndoStack::new(),
             audio,
-            audio_error,
             kb: TypingKeyboard::default(),
             playing: false,
+            recording: false,
             playhead_samples: 0,
             peak_l: 0.0,
             peak_r: 0.0,
             cpu_load: 0.0,
             xruns: 0,
             status_line,
-            active_ui_notes: Vec::new(),
+            notice: String::new(),
+            selected_track,
+            selected_clip,
+            selected_note: None,
+            drawer_open: true,
+            drawer_tab: DrawerTab::PianoRoll,
+            scroll_x_beats: 0.0,
+            px_per_beat: 52.0,
+            grid_cache: Cache::default(),
+            clips_cache: Cache::default(),
+            peaks: HashMap::new(),
+            tempo_map,
+            bpm_draft,
+            track_name_draft,
+            recording_notes: HashMap::new(),
+            last_autosave: Instant::now(),
+            dirty: false,
         }
     }
 
-    fn active_track_id(&self) -> TrackId {
-        self.project.tracks[0].id
+    fn invalidate_timeline(&mut self) {
+        self.grid_cache.clear();
+        self.clips_cache.clear();
+    }
+
+    fn push_snapshot(&mut self) {
+        self.tempo_map = self.project.build_tempo_map();
+        let snap = Arc::new(ArrangementSnapshot::compile(
+            &self.project,
+            DEFAULT_SR,
+            &HashMap::new(),
+            &HashMap::new(),
+        ));
+        if let Some(a) = &mut self.audio {
+            a.send_snapshot(snap);
+        }
+        self.clips_cache.clear();
+        self.dirty = true;
+    }
+
+    fn commit_edit(&mut self, label: &str, before: Project) {
+        self.undo.push(label, before, self.project.clone());
+        self.push_snapshot();
+    }
+
+    fn current_tick(&self) -> Tick {
+        self.project
+            .build_tempo_map()
+            .samples_to_tick(self.playhead_samples, DEFAULT_SR)
+    }
+
+    fn find_clip_mut(&mut self, track_id: TrackId, clip_id: ClipId) -> Option<&mut Clip> {
+        self.project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)?
+            .clips
+            .iter_mut()
+            .find(|c| c.id() == clip_id)
+    }
+
+    fn record_note_on(&mut self, pitch: u8, velocity: u8) {
+        let Some(tid) = self.selected_track else {
+            return;
+        };
+        let tick = self.current_tick();
+        let clip_id = if let Some(cid) = self.selected_clip
+            && self
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .is_some_and(|t| t.clips.iter().any(|c| c.id() == cid && matches!(c, Clip::Midi { .. })))
+        {
+            cid
+        } else {
+            let cid = self.ids.clip();
+            let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
+            let clip_start = Tick((tick.0 / bar_ticks) * bar_ticks);
+            if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                t.clips.push(Clip::Midi {
+                    id: cid,
+                    name: "Recorded".into(),
+                    start: clip_start,
+                    length: Tick(bar_ticks * 2),
+                    notes: Vec::new(),
+                    pitch_bend: Vec::new(),
+                });
+            }
+            self.selected_clip = Some(cid);
+            cid
+        };
+        self.recording_notes.insert(pitch, (clip_id, tick, velocity));
+    }
+
+    fn record_note_off(&mut self, pitch: u8) {
+        let Some((cid, start_abs, velocity)) = self.recording_notes.remove(&pitch) else {
+            return;
+        };
+        let Some(tid) = self.selected_track else {
+            return;
+        };
+        let end_abs = self.current_tick();
+        let before = self.project.clone();
+        let nid = self.ids.note();
+        if let Some(Clip::Midi {
+            start: clip_start,
+            length: clip_len,
+            notes,
+            ..
+        }) = self.find_clip_mut(tid, cid)
+        {
+            let rel_start = Tick((start_abs.0 - clip_start.0).max(0));
+            let dur = Tick((end_abs.0 - start_abs.0).max(180));
+            if rel_start.0 + dur.0 > clip_len.0 {
+                *clip_len = Tick(rel_start.0 + dur.0 + TICKS_PER_QUARTER);
+            }
+            notes.push(MidiNote {
+                id: nid,
+                pitch,
+                start: rel_start,
+                length: dur,
+                velocity,
+                muted: false,
+            });
+            self.commit_edit("Record MIDI Note", before);
+        }
+    }
+
+    fn sync_drafts(&mut self) {
+        self.tempo_map = self.project.build_tempo_map();
+        self.bpm_draft = format!("{:.0}", self.tempo_map.initial_bpm());
+        self.track_name_draft = self
+            .selected_track
+            .and_then(|id| self.project.tracks.iter().find(|t| t.id == id))
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
     }
 
     fn update(&mut self, msg: Message) -> iced::Task<Message> {
-        let tid = self.active_track_id();
         match msg {
             Message::TogglePlay => {
                 self.playing = !self.playing;
+                if !self.playing {
+                    self.recording = false;
+                    self.recording_notes.clear();
+                }
                 if let Some(a) = &mut self.audio {
                     a.send_transport(if self.playing {
                         TransportCmd::Play
@@ -145,33 +372,294 @@ impl TaktApp {
             }
             Message::Stop => {
                 self.playing = false;
+                self.recording = false;
+                self.recording_notes.clear();
+                self.playhead_samples = 0;
                 if let Some(a) = &mut self.audio {
                     a.send_transport(TransportCmd::Stop);
                     a.send_transport(TransportCmd::Seek(0));
                 }
             }
+            Message::ToggleRecord => {
+                self.recording = !self.recording;
+                if self.recording && !self.playing {
+                    self.playing = true;
+                    if let Some(a) = &mut self.audio {
+                        a.send_transport(TransportCmd::Play);
+                    }
+                }
+            }
+            Message::ToggleLoop => {
+                let before = self.project.clone();
+                self.project.loop_enabled = !self.project.loop_enabled;
+                self.commit_edit("Toggle Loop", before);
+            }
             Message::Panic => {
                 self.kb.release_all();
-                self.active_ui_notes.clear();
+                self.recording_notes.clear();
                 if let Some(a) = &mut self.audio {
                     a.all_notes_off();
                 }
             }
-            Message::TrackGainChanged(v) => {
-                self.project.tracks[0].strip.gain_db = v;
+            Message::BpmInputChanged(s) => {
+                self.kb.enabled = false;
+                self.bpm_draft = s;
+            }
+            Message::BpmCommit => {
+                self.kb.enabled = true;
+                if let Ok(bpm) = self.bpm_draft.trim().parse::<f64>() {
+                    let clamped = bpm.clamp(20.0, 400.0);
+                    let before = self.project.clone();
+                    if self.project.tempo_map.is_empty() {
+                        self.project.tempo_map.push(TempoEvent::new(Tick::ZERO, clamped));
+                    } else {
+                        self.project.tempo_map[0].bpm = clamped;
+                    }
+                    self.commit_edit("Change Tempo", before);
+                }
+                self.bpm_draft = format!("{:.0}", self.project.build_tempo_map().initial_bpm());
+            }
+            Message::NewProject => {
+                self.project = Project::new_starter();
+                self.project_folder = None;
+                self.ids = self.project.next_id_gen();
+                self.undo.clear();
+                self.selected_track = self.project.tracks.first().map(|t| t.id);
+                self.selected_clip = self
+                    .project
+                    .tracks
+                    .first()
+                    .and_then(|t| t.clips.first())
+                    .map(|c| c.id());
+                self.selected_note = None;
+                self.sync_drafts();
+                // Pre-install synth processor off the audio thread before pushing snapshot.
+                if let Some(t) = self.project.tracks.first()
+                    && let Some(inst) = &t.instrument
+                    && let DeviceKind::BuiltinSynth(p) = inst.kind
+                    && let Some(a) = &mut self.audio
+                {
+                    a.install_processor(
+                        inst.id,
+                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
+                            DEFAULT_SR as f32,
+                            p,
+                        ))),
+                    );
+                }
+                self.push_snapshot();
+                self.invalidate_timeline();
+                self.dirty = false;
+                self.notice = "New project created".into();
+            }
+            Message::SaveProject => {
+                let target = if let Some(dir) = self.project_folder.clone() {
+                    Some(dir)
+                } else {
+                    rfd::FileDialog::new()
+                        .set_title("Choose Project Folder to Save")
+                        .pick_folder()
+                };
+                if let Some(dir) = target {
+                    match project_io::save_project_folder(&dir, &self.project) {
+                        Ok(()) => {
+                            self.project_folder = Some(dir.clone());
+                            self.dirty = false;
+                            self.notice = format!("Saved to {}", dir.display());
+                        }
+                        Err(e) => self.notice = format!("Save error: {e}"),
+                    }
+                }
+            }
+            Message::OpenProject => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Open Takt Project Folder")
+                    .pick_folder()
+                {
+                    match project_io::load_project_folder(&dir) {
+                        Ok(loaded) => {
+                            self.project = loaded.project;
+                            self.project_folder = Some(loaded.folder);
+                            self.ids = self.project.next_id_gen();
+                            self.undo.clear();
+                            self.selected_track = self.project.tracks.first().map(|t| t.id);
+                            self.selected_clip = self
+                                .project
+                                .tracks
+                                .first()
+                                .and_then(|t| t.clips.first())
+                                .map(|c| c.id());
+                            self.selected_note = None;
+                            self.sync_drafts();
+                            // Pre-install built-in synths off RT thread.
+                            if let Some(a) = &mut self.audio {
+                                for t in &self.project.tracks {
+                                    if let Some(inst) = &t.instrument
+                                        && let DeviceKind::BuiltinSynth(p) = inst.kind
+                                    {
+                                        a.install_processor(
+                                            inst.id,
+                                            LiveProcessorPayload::Synth(Box::new(
+                                                SubtractiveSynth::new(DEFAULT_SR as f32, p),
+                                            )),
+                                        );
+                                    }
+                                }
+                            }
+                            self.push_snapshot();
+                            self.invalidate_timeline();
+                            self.dirty = false;
+                            self.notice = if loaded.missing_assets.is_empty() {
+                                format!("Opened {}", dir.display())
+                            } else {
+                                format!("Missing assets: {}", loaded.missing_assets.join(", "))
+                            };
+                        }
+                        Err(e) => self.notice = format!("Open error: {e}"),
+                    }
+                }
+            }
+            Message::Undo => {
+                if let Some(lbl) = self.undo.undo(&mut self.project) {
+                    self.sync_drafts();
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                    self.notice = format!("Undo: {lbl}");
+                }
+            }
+            Message::Redo => {
+                if let Some(lbl) = self.undo.redo(&mut self.project) {
+                    self.sync_drafts();
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                    self.notice = format!("Redo: {lbl}");
+                }
+            }
+            Message::AddSynthTrack => {
+                let before = self.project.clone();
+                let tid = self.ids.track();
+                let dev_id = self.ids.device();
+                let idx = self.project.tracks.len();
+                let params = SynthParams::default();
+                let track = Track {
+                    id: tid,
+                    name: format!("Synth {}", idx + 1),
+                    strip: Default::default(),
+                    solo: false,
+                    instrument: Some(Device {
+                        id: dev_id,
+                        bypassed: false,
+                        kind: DeviceKind::BuiltinSynth(params),
+                    }),
+                    clips: Vec::new(),
+                    automation: Vec::new(),
+                    color_index: (idx % 6) as u8,
+                };
                 if let Some(a) = &mut self.audio {
-                    a.send_param(ParamId::TrackGain(tid), v);
+                    a.install_processor(
+                        dev_id,
+                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
+                            DEFAULT_SR as f32,
+                            params,
+                        ))),
+                    );
+                }
+                self.project.tracks.push(track);
+                self.selected_track = Some(tid);
+                self.selected_clip = None;
+                self.sync_drafts();
+                self.commit_edit("Add Synth Track", before);
+                self.invalidate_timeline();
+            }
+            Message::SelectTrack(tid) => {
+                self.selected_track = Some(tid);
+                self.selected_clip = self
+                    .project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .and_then(|t| t.clips.first())
+                    .map(|c| c.id());
+                self.selected_note = None;
+                self.sync_drafts();
+                self.grid_cache.clear();
+                self.clips_cache.clear();
+            }
+            Message::DeleteTrack(tid) => {
+                if self.project.tracks.len() > 1 {
+                    let before = self.project.clone();
+                    self.project.tracks.retain(|t| t.id != tid);
+                    self.selected_track = self.project.tracks.first().map(|t| t.id);
+                    self.selected_clip = self
+                        .project
+                        .tracks
+                        .first()
+                        .and_then(|t| t.clips.first())
+                        .map(|c| c.id());
+                    self.sync_drafts();
+                    self.commit_edit("Delete Track", before);
+                    self.invalidate_timeline();
+                }
+            }
+            Message::TrackNameChanged(s) => {
+                self.kb.enabled = false;
+                self.track_name_draft = s;
+            }
+            Message::TrackNameCommit => {
+                self.kb.enabled = true;
+                if let Some(tid) = self.selected_track {
+                    let before = self.project.clone();
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        let name = self.track_name_draft.trim();
+                        if !name.is_empty() {
+                            t.name = name.to_string();
+                        }
+                    }
+                    self.commit_edit("Rename Track", before);
+                    self.grid_cache.clear();
+                }
+            }
+            Message::TrackGainChanged(v) => {
+                if let Some(tid) = self.selected_track {
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        t.strip.gain_db = v;
+                    }
+                    if let Some(a) = &mut self.audio {
+                        a.send_param(ParamId::TrackGain(tid), v);
+                    }
+                    self.push_snapshot();
                 }
             }
             Message::TrackPanChanged(v) => {
-                self.project.tracks[0].strip.pan = v;
-                if let Some(a) = &mut self.audio {
-                    a.send_param(ParamId::TrackPan(tid), v);
+                if let Some(tid) = self.selected_track {
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        t.strip.pan = v;
+                    }
+                    if let Some(a) = &mut self.audio {
+                        a.send_param(ParamId::TrackPan(tid), v);
+                    }
+                    self.push_snapshot();
                 }
             }
+            Message::ToggleMute(tid) => {
+                let before = self.project.clone();
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                    t.strip.muted = !t.strip.muted;
+                }
+                self.commit_edit("Toggle Mute", before);
+            }
+            Message::ToggleSolo(tid) => {
+                let before = self.project.clone();
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                    t.solo = !t.solo;
+                }
+                self.commit_edit("Toggle Solo", before);
+            }
             Message::SynthParamChanged(param_id, val) => {
-                if let Some(inst) = &mut self.project.tracks[0].instrument
-                    && let daw_core::DeviceKind::BuiltinSynth(ref mut p) = inst.kind
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::BuiltinSynth(ref mut p) = inst.kind
                 {
                     p.set(param_id, val);
                     if let Some(a) = &mut self.audio {
@@ -183,58 +671,228 @@ impl TaktApp {
                             val,
                         );
                     }
+                    self.dirty = true;
                 }
             }
             Message::WaveformSelected(name) => {
                 if let Some(idx) = SYNTH_WAVEFORMS.iter().position(|w| *w == name) {
-                    return self.update(Message::SynthParamChanged(SynthParamId::Waveform as u32, idx as f32));
+                    return self.update(Message::SynthParamChanged(
+                        SynthParamId::Waveform as u32,
+                        idx as f32,
+                    ));
                 }
             }
             Message::OctaveDown => self.kb.octave = (self.kb.octave - 1).clamp(1, 7),
             Message::OctaveUp => self.kb.octave = (self.kb.octave + 1).clamp(1, 7),
             Message::VelocityDown => self.kb.velocity = self.kb.velocity.saturating_sub(12).max(16),
             Message::VelocityUp => self.kb.velocity = (self.kb.velocity + 12).min(127),
-            Message::KeyPressed(pitch) => {
-                if !self.active_ui_notes.contains(&pitch) {
-                    self.active_ui_notes.push(pitch);
+            Message::ZoomIn => {
+                self.px_per_beat = (self.px_per_beat * 1.25).min(200.0);
+                self.invalidate_timeline();
+            }
+            Message::ZoomOut => {
+                self.px_per_beat = (self.px_per_beat / 1.25).max(16.0);
+                self.invalidate_timeline();
+            }
+            Message::ToggleDrawer => self.drawer_open = !self.drawer_open,
+            Message::SelectDrawerTab(tab) => {
+                self.drawer_open = true;
+                self.drawer_tab = tab;
+            }
+            Message::ToggleSelectedNoteMute => {
+                if let (Some(tid), Some(cid), Some(nid)) =
+                    (self.selected_track, self.selected_clip, self.selected_note)
+                {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == nid)
+                    {
+                        n.muted = !n.muted;
+                    }
+                    self.commit_edit("Toggle Note Mute", before);
+                }
+            }
+            Message::DeleteSelectedNote => {
+                if let (Some(tid), Some(cid), Some(nid)) =
+                    (self.selected_track, self.selected_clip, self.selected_note)
+                {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
+                        notes.retain(|n| n.id != nid);
+                    }
+                    self.selected_note = None;
+                    self.commit_edit("Delete Note", before);
+                }
+            }
+            Message::Timeline(tmsg) => match tmsg {
+                TimelineMsg::Seek(tick) => {
+                    let s = self
+                        .project
+                        .build_tempo_map()
+                        .tick_to_samples(tick, DEFAULT_SR);
+                    self.playhead_samples = s;
                     if let Some(a) = &mut self.audio {
-                        a.send_live_midi(
-                            tid,
-                            LiveMidiMsg::NoteOn {
-                                pitch,
-                                velocity: self.kb.velocity,
-                            },
-                        );
+                        a.send_transport(TransportCmd::Seek(s));
                     }
                 }
-            }
-            Message::KeyReleased(pitch) => {
-                self.active_ui_notes.retain(|&p| p != pitch);
-                if let Some(a) = &mut self.audio {
-                    a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
+                TimelineMsg::SelectTrack(tid) => return self.update(Message::SelectTrack(tid)),
+                TimelineMsg::SelectClip(tid, cid) => {
+                    self.selected_track = Some(tid);
+                    self.selected_clip = Some(cid);
+                    self.selected_note = None;
+                    self.drawer_open = true;
+                    self.sync_drafts();
+                    self.invalidate_timeline();
                 }
-            }
+                TimelineMsg::BeginClipDrag(_, _) => {
+                    self.undo.begin_group("Move Clip", &self.project);
+                }
+                TimelineMsg::DragClipTo { track, clip, start } => {
+                    self.undo.begin_group("Move Clip", &self.project);
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        c.set_start(start);
+                    }
+                    self.push_snapshot();
+                }
+                TimelineMsg::EndClipDrag => {
+                    self.undo.commit_group(&self.project);
+                }
+                TimelineMsg::CreateMidiClip { track, start } => {
+                    let before = self.project.clone();
+                    let cid = self.ids.clip();
+                    let len = Tick::from_bars(1, self.project.time_sig.0);
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track) {
+                        t.clips.push(Clip::Midi {
+                            id: cid,
+                            name: "Clip".into(),
+                            start,
+                            length: len,
+                            notes: Vec::new(),
+                            pitch_bend: Vec::new(),
+                        });
+                    }
+                    self.selected_track = Some(track);
+                    self.selected_clip = Some(cid);
+                    self.drawer_open = true;
+                    self.drawer_tab = DrawerTab::PianoRoll;
+                    self.commit_edit("Create MIDI Clip", before);
+                }
+                TimelineMsg::ScrollX(x) => {
+                    self.scroll_x_beats = x;
+                    self.invalidate_timeline();
+                }
+            },
+            Message::PianoRoll(pmsg) => match pmsg {
+                PianoRollMsg::AddNote { track, clip, pitch, start, length } => {
+                    let before = self.project.clone();
+                    let nid = self.ids.note();
+                    let vel = self.kb.velocity;
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        notes.push(MidiNote {
+                            id: nid,
+                            pitch,
+                            start,
+                            length,
+                            velocity: vel,
+                            muted: false,
+                        });
+                    }
+                    self.selected_note = Some(nid);
+                    self.commit_edit("Add Note", before);
+                }
+                PianoRollMsg::DeleteNote { track, clip, note } => {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        notes.retain(|n| n.id != note);
+                    }
+                    if self.selected_note == Some(note) {
+                        self.selected_note = None;
+                    }
+                    self.commit_edit("Delete Note", before);
+                }
+                PianoRollMsg::ToggleMuteNote { track, clip, note } => {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.muted = !n.muted;
+                    }
+                    self.commit_edit("Toggle Note Mute", before);
+                }
+                PianoRollMsg::SelectNote(n) => self.selected_note = n,
+                PianoRollMsg::BeginEdit => self.undo.begin_group("Edit Notes", &self.project),
+                PianoRollMsg::MoveNote { track, clip, note, pitch, start } => {
+                    self.undo.begin_group("Move Note", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.pitch = pitch;
+                        n.start = start;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::ResizeNote { track, clip, note, length } => {
+                    self.undo.begin_group("Resize Note", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.length = length;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::SetVelocity { track, clip, note, velocity } => {
+                    self.undo.begin_group("Edit Velocity", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.velocity = velocity;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::SetPitchBend { track, clip, rel_tick, value } => {
+                    self.undo.begin_group("Edit Pitch Bend", &self.project);
+                    if let Some(Clip::Midi { pitch_bend, .. }) = self.find_clip_mut(track, clip) {
+                        if let Some(p) = pitch_bend.iter_mut().find(|(t, _)| (t.0 - rel_tick.0).abs() < 120) {
+                            p.1 = value;
+                        } else {
+                            pitch_bend.push((rel_tick, value));
+                        }
+                        pitch_bend.sort_by_key(|p| p.0);
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::EndEdit => self.undo.commit_group(&self.project),
+            },
             Message::AppEvent(ev) => match ev {
                 Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, .. }) => {
-                    match self.kb.handle_press(physical_key, repeat) {
-                        KeyAction::NoteOn { pitch, velocity } => {
-                            if let Some(a) = &mut self.audio {
-                                a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity });
-                            }
+                    if let KeyAction::NoteOn { pitch, velocity } =
+                        self.kb.handle_press(physical_key, repeat)
+                    {
+                        if let Some(tid) = self.selected_track
+                            && let Some(a) = &mut self.audio
+                        {
+                            a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity });
                         }
-                        _ => {}
+                        if self.recording && self.playing {
+                            self.record_note_on(pitch, velocity);
+                        }
                     }
                 }
                 Event::Keyboard(KbEvent::KeyReleased { physical_key, .. }) => {
-                    if let KeyAction::NoteOff { pitch } = self.kb.handle_release(physical_key)
-                        && let Some(a) = &mut self.audio
-                    {
-                        a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
+                    if let KeyAction::NoteOff { pitch } = self.kb.handle_release(physical_key) {
+                        if let Some(tid) = self.selected_track
+                            && let Some(a) = &mut self.audio
+                        {
+                            a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
+                        }
+                        if self.recording_notes.contains_key(&pitch) {
+                            self.record_note_off(pitch);
+                        }
                     }
                 }
                 Event::Window(WinEvent::Unfocused) => {
                     self.kb.release_all();
-                    self.active_ui_notes.clear();
+                    self.recording_notes.clear();
                     if let Some(a) = &mut self.audio {
                         a.all_notes_off();
                     }
@@ -256,9 +914,22 @@ impl TaktApp {
                     }
                     let info = a.info();
                     self.status_line = format!(
-                        "{} | {}Hz/{}f | {} p{}",
-                        info.host_name, info.sample_rate, info.requested_buffer, info.rt_policy, info.rt_priority
+                        "{} {}Hz/{}f {} p{}",
+                        info.host_name,
+                        info.sample_rate,
+                        info.requested_buffer,
+                        info.rt_policy,
+                        info.rt_priority
                     );
+                }
+                // Periodic autosave to separate recovery file every 20 seconds when dirty.
+                if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {
+                    let dir = self
+                        .project_folder
+                        .clone()
+                        .unwrap_or_else(project_io::default_autosave_dir);
+                    let _ = project_io::autosave_recovery(&dir, &self.project);
+                    self.last_autosave = Instant::now();
                 }
             }
         }
@@ -273,163 +944,279 @@ impl TaktApp {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let tempo_map = self.project.build_tempo_map();
-        let bbt = tempo_map
-            .samples_to_tick(self.playhead_samples, DEFAULT_SR)
-            .format_bbt(self.project.time_sig);
+        let playhead_tick = self.tempo_map.samples_to_tick(self.playhead_samples, DEFAULT_SR);
+        let bbt = playhead_tick.format_bbt(self.project.time_sig);
 
         let topbar = container(
             row![
-                text("TAKT").size(18).color(theme::ACCENT_BLUE),
+                text("TAKT").size(17).color(theme::ACCENT_BLUE),
                 button(if self.playing { "Pause" } else { "Play" }).on_press(Message::TogglePlay),
                 button("Stop").on_press(Message::Stop),
-                button("All Notes Off").on_press(Message::Panic),
-                container(text(bbt).size(18).color(theme::ACCENT_GREEN)).padding([4, 10]).style(theme::well_style),
-                text(format!("{:.0} BPM", tempo_map.initial_bpm())).size(14),
+                button(text(if self.recording { "REC ●" } else { "Rec" }).color(if self.recording {
+                    theme::ACCENT_RED
+                } else {
+                    theme::TEXT_PRIMARY
+                }))
+                .on_press(Message::ToggleRecord),
+                button(text("Loop").color(if self.project.loop_enabled {
+                    theme::ACCENT_AMBER
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .on_press(Message::ToggleLoop),
+                container(text(bbt).size(16).color(theme::ACCENT_GREEN))
+                    .padding([3, 9])
+                    .style(theme::well_style),
+                text_input("BPM", &self.bpm_draft)
+                    .on_input(Message::BpmInputChanged)
+                    .on_submit(Message::BpmCommit)
+                    .width(Length::Fixed(56.0)),
+                text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1)).size(12).color(theme::TEXT_MUTED),
+                button("Undo").on_press(Message::Undo),
+                button("Redo").on_press(Message::Redo),
+                button("New").on_press(Message::NewProject),
+                button("Open").on_press(Message::OpenProject),
+                button("Save").on_press(Message::SaveProject),
+                button("Panic").on_press(Message::Panic),
                 space::horizontal(),
-                text(format!("Oct {} ", self.kb.octave)).size(13),
+                text(format!("Oct {}", self.kb.octave)).size(12),
                 button("-").on_press(Message::OctaveDown),
                 button("+").on_press(Message::OctaveUp),
-                text(format!("Vel {} ", self.kb.velocity)).size(13),
+                text(format!("Vel {}", self.kb.velocity)).size(12),
                 button("-").on_press(Message::VelocityDown),
                 button("+").on_press(Message::VelocityUp),
-                space::horizontal(),
-                text(format!("CPU {:>4.1}% | XRUN {} | {}", self.cpu_load * 100.0, self.xruns, self.status_line))
-                    .size(12)
+                text(format!("CPU {:.1}% XR {}", self.cpu_load * 100.0, self.xruns))
+                    .size(11)
                     .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::TEXT_MUTED }),
             ]
-            .spacing(8)
+            .spacing(5)
             .align_y(iced::Alignment::Center),
         )
-        .padding([8, 12])
+        .padding([6, 10])
         .width(Length::Fill)
         .style(theme::topbar_style);
 
-        let strip = &self.project.tracks[0].strip;
-        let inspector = container(
-            column![
-                text("CHANNEL STRIP").size(11).color(theme::TEXT_MUTED),
-                text(&self.project.tracks[0].name).size(15),
-                text(format!("Gain: {:.1} dB", strip.gain_db)).size(12),
-                slider(-48.0..=6.0, strip.gain_db, Message::TrackGainChanged).step(0.5_f32),
-                text(format!("Pan: {:+.2}", strip.pan)).size(12),
-                slider(-1.0..=1.0, strip.pan, Message::TrackPanChanged).step(0.01_f32),
-                text("Master Output").size(12).color(theme::TEXT_MUTED),
+        // Left Inspector Channel Strip
+        let sel_track = self
+            .selected_track
+            .and_then(|id| self.project.tracks.iter().find(|t| t.id == id))
+            .or_else(|| self.project.tracks.first());
+
+        let mut track_list = column![].spacing(4);
+        for t in &self.project.tracks {
+            let active = self.selected_track == Some(t.id);
+            track_list = track_list.push(
+                button(text(&t.name).size(12).color(if active {
+                    theme::ACCENT_BLUE
+                } else {
+                    theme::TEXT_PRIMARY
+                }))
+                .on_press(Message::SelectTrack(t.id))
+                .width(Length::Fill),
+            );
+        }
+
+        let mut inspector_col = column![
+            row![
+                text("TRACKS").size(11).color(theme::TEXT_MUTED),
+                space::horizontal(),
+                button("+ Synth").on_press(Message::AddSynthTrack),
+            ]
+            .align_y(iced::Alignment::Center),
+            scrollable(track_list).height(Length::Fixed(130.0)),
+            text("CHANNEL STRIP").size(11).color(theme::TEXT_MUTED),
+        ]
+        .spacing(6);
+
+        if let Some(t) = sel_track {
+            let tid = t.id;
+            inspector_col = inspector_col
+                .push(
+                    text_input("Track name", &self.track_name_draft)
+                        .on_input(Message::TrackNameChanged)
+                        .on_submit(Message::TrackNameCommit),
+                )
+                .push(
+                    row![
+                        button(text("M").color(if t.strip.muted { theme::ACCENT_AMBER } else { theme::TEXT_MUTED }))
+                            .on_press(Message::ToggleMute(tid)),
+                        button(text("S").color(if t.solo { theme::ACCENT_GREEN } else { theme::TEXT_MUTED }))
+                            .on_press(Message::ToggleSolo(tid)),
+                        button("Del").on_press(Message::DeleteTrack(tid)),
+                    ]
+                    .spacing(4),
+                )
+                .push(text(format!("Gain: {:.1} dB", t.strip.gain_db)).size(12))
+                .push(slider(-48.0..=6.0, t.strip.gain_db, Message::TrackGainChanged).step(0.5_f32))
+                .push(text(format!("Pan: {:+.2}", t.strip.pan)).size(12))
+                .push(slider(-1.0..=1.0, t.strip.pan, Message::TrackPanChanged).step(0.01_f32));
+        }
+        inspector_col = inspector_col
+            .push(space::vertical())
+            .push(text("MASTER").size(11).color(theme::TEXT_MUTED))
+            .push(
                 Canvas::new(MeterProgram {
                     peak_l: self.peak_l,
                     peak_r: self.peak_r,
                 })
                 .width(Length::Fill)
-                .height(Length::Fixed(34.0)),
-            ]
-            .spacing(8),
-        )
-        .padding(12)
-        .width(Length::Fixed(220.0))
-        .height(Length::Fill)
-        .style(theme::panel_style);
+                .height(Length::Fixed(28.0)),
+            )
+            .push(text(&self.status_line).size(10).color(theme::TEXT_MUTED));
 
-        let mut synth_col = column![
-            text("8-VOICE SUBTRACTIVE SYNTH").size(13).color(theme::ACCENT_BLUE),
-        ]
-        .spacing(8);
+        let inspector = container(inspector_col)
+            .padding(10)
+            .width(Length::Fixed(215.0))
+            .height(Length::Fill)
+            .style(theme::panel_style);
 
-        if let Some(inst) = &self.project.tracks[0].instrument
-            && let daw_core::DeviceKind::BuiltinSynth(p) = inst.kind
-        {
-            let wf_label = SYNTH_WAVEFORMS[p.waveform as usize % SYNTH_WAVEFORMS.len()].to_string();
-            let wf_options: Vec<String> = SYNTH_WAVEFORMS.iter().map(|s| s.to_string()).collect();
-            synth_col = synth_col.push(
-                row![
-                    text("Waveform").width(Length::Fixed(90.0)).size(13),
-                    pick_list(wf_options, Some(wf_label), Message::WaveformSelected),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center),
-            );
-            for desc in SYNTH_PARAMS.iter().skip(1) {
-                let val = p.get(desc.id).unwrap_or(desc.default);
-                let id = desc.id;
-                synth_col = synth_col.push(
-                    row![
-                        text(desc.name).width(Length::Fixed(90.0)).size(13),
-                        slider(desc.min..=desc.max, val, move |v| Message::SynthParamChanged(id, v))
-                            .width(Length::Fill),
-                        text(format!("{val:.1} {}", desc.unit))
-                            .width(Length::Fixed(80.0))
-                            .size(12)
-                            .color(theme::TEXT_MUTED),
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Alignment::Center),
-                );
-            }
-        }
-
-        // Clickable / highlighted typing-keyboard strip
-        let held = self.kb.held_pitches();
-        let keys_map = [
-            ("A", 0), ("W", 1), ("S", 2), ("E", 3), ("D", 4), ("F", 5),
-            ("T", 6), ("G", 7), ("Y", 8), ("H", 9), ("U", 10), ("J", 11),
-            ("K", 12), ("O", 13), ("L", 14), ("P", 15), (";", 16),
-        ];
-        let mut key_row = row![].spacing(4);
-        for (lbl, semi) in keys_map {
-            let pitch = ((self.kb.octave as i16 + 1) * 12 + semi as i16).clamp(0, 127) as u8;
-            let active = held.contains(&pitch) || self.active_ui_notes.contains(&pitch);
-            let is_black = matches!(semi % 12, 1 | 3 | 6 | 8 | 10);
-            let label = if active { format!("[{lbl}]") } else { lbl.to_string() };
-            let b = button(text(label).size(12).color(if active {
-                Color::BLACK
-            } else if is_black {
-                theme::ACCENT_AMBER
-            } else {
-                theme::TEXT_PRIMARY
-            }))
-            .on_press(if active {
-                Message::KeyReleased(pitch)
-            } else {
-                Message::KeyPressed(pitch)
-            })
-            .width(Length::Fill);
-            key_row = key_row.push(b);
-        }
-
-        let main_area = container(
-            column![
-                container(synth_col).padding(16).width(Length::Fill).style(theme::panel_style),
-                space::vertical(),
-                container(
-                    column![
-                        text("TYPING KEYBOARD — A..; white keys, W/E/T/Y/U/O/P black keys, Z/X octave, C/V velocity")
-                            .size(11)
-                            .color(theme::TEXT_MUTED),
-                        key_row,
-                    ]
-                    .spacing(6),
-                )
-                .padding(12)
-                .width(Length::Fill)
-                .style(theme::panel_style),
-            ]
-            .spacing(10),
-        )
+        // Center Timeline Canvas
+        let timeline_canvas = Canvas::new(TimelineCanvas {
+            project: &self.project,
+            tempo_map: &self.tempo_map,
+            sample_rate: DEFAULT_SR,
+            playhead_tick,
+            selected_track: self.selected_track,
+            selected_clip: self.selected_clip,
+            scroll_x_beats: self.scroll_x_beats,
+            px_per_beat: self.px_per_beat,
+            grid_cache: &self.grid_cache,
+            clips_cache: &self.clips_cache,
+            peaks: &self.peaks,
+        })
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let err_banner: Element<'_, Message> = if let Some(err) = &self.audio_error {
-            container(text(format!("Audio error: {err}")).color(theme::ACCENT_RED))
-                .padding(6)
-                .into()
-        } else {
-            text("").size(1).into()
-        };
+        let timeline_box = container(
+            column![
+                row![
+                    text("TIMELINE").size(11).color(theme::TEXT_MUTED),
+                    text("click lane = new clip | drag clip = move | click ruler = seek")
+                        .size(10)
+                        .color(theme::TEXT_MUTED),
+                    space::horizontal(),
+                    button("Z-").on_press(Message::ZoomOut),
+                    button("Z+").on_press(Message::ZoomIn),
+                    button(if self.drawer_open { "Hide Drawer" } else { "Show Drawer" })
+                        .on_press(Message::ToggleDrawer),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+                Element::from(timeline_canvas).map(Message::Timeline),
+            ]
+            .spacing(4),
+        )
+        .padding(8)
+        .width(Length::Fill)
+        .height(Length::FillPortion(3))
+        .style(theme::panel_style);
+
+        // Collapsible Bottom Drawer
+        let mut center_col = column![timeline_box].spacing(8).height(Length::Fill);
+        if self.drawer_open {
+            let tab_bar = row![
+                button(text("Piano Roll").color(if self.drawer_tab == DrawerTab::PianoRoll {
+                    theme::ACCENT_BLUE
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .on_press(Message::SelectDrawerTab(DrawerTab::PianoRoll)),
+                button(text("Instrument").color(if self.drawer_tab == DrawerTab::Instrument {
+                    theme::ACCENT_BLUE
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .on_press(Message::SelectDrawerTab(DrawerTab::Instrument)),
+                space::horizontal(),
+                button("Mute Note").on_press(Message::ToggleSelectedNoteMute),
+                button("Del Note").on_press(Message::DeleteSelectedNote),
+                text(&self.notice).size(11).color(theme::ACCENT_AMBER),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+
+            let drawer_body: Element<'_, Message> = match self.drawer_tab {
+                DrawerTab::PianoRoll => {
+                    if let Some(tid) = self.selected_track
+                        && let Some(cid) = self.selected_clip
+                        && let Some(clip) = self
+                            .project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                        && matches!(clip, Clip::Midi { .. })
+                    {
+                        Element::from(
+                            Canvas::new(PianoRollCanvas {
+                                track_id: tid,
+                                clip,
+                                selected_note: self.selected_note,
+                                px_per_beat: 78.0,
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill),
+                        )
+                        .map(Message::PianoRoll)
+                    } else {
+                        container(text("Select or create a MIDI clip on the timeline.").color(theme::TEXT_MUTED))
+                            .padding(16)
+                            .into()
+                    }
+                }
+                DrawerTab::Instrument => {
+                    let mut col = column![].spacing(6);
+                    if let Some(t) = sel_track
+                        && let Some(inst) = &t.instrument
+                        && let DeviceKind::BuiltinSynth(p) = inst.kind
+                    {
+                        let wf_label =
+                            SYNTH_WAVEFORMS[p.waveform as usize % SYNTH_WAVEFORMS.len()].to_string();
+                        let opts: Vec<String> = SYNTH_WAVEFORMS.iter().map(|s| s.to_string()).collect();
+                        col = col.push(
+                            row![
+                                text("Waveform").width(Length::Fixed(90.0)).size(12),
+                                pick_list(opts, Some(wf_label), Message::WaveformSelected),
+                            ]
+                            .spacing(8),
+                        );
+                        for desc in SYNTH_PARAMS.iter().skip(1) {
+                            let val = p.get(desc.id).unwrap_or(desc.default);
+                            let id = desc.id;
+                            col = col.push(
+                                row![
+                                    text(desc.name).width(Length::Fixed(90.0)).size(12),
+                                    slider(desc.min..=desc.max, val, move |v| {
+                                        Message::SynthParamChanged(id, v)
+                                    })
+                                    .width(Length::Fill),
+                                    text(format!("{val:.1} {}", desc.unit))
+                                        .width(Length::Fixed(72.0))
+                                        .size(11)
+                                        .color(theme::TEXT_MUTED),
+                                ]
+                                .spacing(8)
+                                .align_y(iced::Alignment::Center),
+                            );
+                        }
+                    }
+                    scrollable(col).height(Length::Fill).into()
+                }
+            };
+
+            center_col = center_col.push(
+                container(column![tab_bar, drawer_body].spacing(6))
+                    .padding(8)
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(2))
+                    .style(theme::panel_style),
+            );
+        }
 
         container(
             column![
                 topbar,
-                err_banner,
-                row![inspector, main_area].spacing(10).padding(10).height(Length::Fill),
+                row![inspector, center_col].spacing(8).padding(8).height(Length::Fill),
             ]
             .height(Length::Fill),
         )
@@ -444,8 +1231,6 @@ impl TaktApp {
     }
 }
 
-/// Automated PipeWire live-stream soak test (128 frames / 48 kHz) exercising playback,
-/// note triggering, snapshot swapping, and retirement without needing a desktop GUI.
 fn run_headless_soak(seconds: u64) -> Result<(), String> {
     let project = Project::new_starter();
     let tid = project.tracks[0].id;
@@ -457,52 +1242,46 @@ fn run_headless_soak(seconds: u64) -> Result<(), String> {
     ));
     let mut audio = AudioHost::start(DEFAULT_SR, DEFAULT_BUFFER, snap.clone())?;
     audio.send_transport(TransportCmd::Play);
-
     let start = Instant::now();
     let mut iter = 0u64;
     let mut max_peak = 0.0f32;
-    let mut max_cpu = 0.0f32;
     let mut retired = 0usize;
-
     while start.elapsed() < Duration::from_secs(seconds) {
         if iter % 5 == 0 {
-            let note = 48 + ((iter / 5) % 24) as u8;
-            audio.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch: note, velocity: 90 });
+            audio.send_live_midi(
+                tid,
+                LiveMidiMsg::NoteOn {
+                    pitch: 48 + ((iter / 5) % 24) as u8,
+                    velocity: 90,
+                },
+            );
         } else if iter % 5 == 3 {
-            let note = 48 + (((iter - 3) / 5) % 24) as u8;
-            audio.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch: note });
+            audio.send_live_midi(
+                tid,
+                LiveMidiMsg::NoteOff {
+                    pitch: 48 + (((iter - 3) / 5) % 24) as u8,
+                },
+            );
         }
-        if iter % 50 == 0 {
+        if iter % 25 == 0 {
             audio.send_snapshot(snap.clone());
         }
         if let Some(t) = audio.poll_telemetry() {
             max_peak = max_peak.max(t.master_peak_l).max(t.master_peak_r);
-            max_cpu = max_cpu.max(t.cpu_load);
         }
         retired += audio.reclaim_retired();
         iter += 1;
         std::thread::sleep(Duration::from_millis(20));
     }
     audio.all_notes_off();
-    std::thread::sleep(Duration::from_millis(50));
+    std::thread::sleep(Duration::from_millis(40));
     retired += audio.reclaim_retired();
-
-    let info = audio.info();
     println!(
-        "headless soak ({seconds}s @ {}Hz/{}f): host={} policy={} prio={} nice={} xruns={} rt_warn={} max_cpu={:.1}% max_peak={:.3} retired={retired}",
-        info.sample_rate,
-        info.requested_buffer,
-        info.host_name,
-        info.rt_policy,
-        info.rt_priority,
-        info.nice,
-        audio.xruns(),
-        audio.non_rt_warnings(),
-        max_cpu * 100.0,
-        max_peak
+        "soak ({seconds}s): xruns={} max_peak={max_peak:.3} retired={retired}",
+        audio.xruns()
     );
     if audio.xruns() > 0 {
-        return Err(format!("Detected {} xruns during soak test", audio.xruns()));
+        return Err(format!("xruns detected: {}", audio.xruns()));
     }
     Ok(())
 }
@@ -510,18 +1289,17 @@ fn run_headless_soak(seconds: u64) -> Result<(), String> {
 fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--headless-soak") {
-        let secs = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(5);
+        let secs = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(4);
         if let Err(e) = run_headless_soak(secs) {
             eprintln!("Soak failed: {e}");
             std::process::exit(1);
         }
         return Ok(());
     }
-
     iced::application(TaktApp::new, TaktApp::update, TaktApp::view)
         .title("Takt DAW")
         .subscription(TaktApp::subscription)
-        .window_size(Size::new(1280.0, 760.0))
+        .window_size(Size::new(1360.0, 820.0))
         .theme(Theme::Dark)
         .run()
 }
