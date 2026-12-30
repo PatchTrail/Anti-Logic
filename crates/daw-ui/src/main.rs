@@ -5,6 +5,7 @@
 mod audio_files;
 mod automation_view;
 mod keyboard;
+mod kits;
 mod piano_roll;
 mod project_io;
 mod theme;
@@ -13,13 +14,14 @@ mod timeline;
 use daw_audio::AudioHost;
 use daw_core::{
     Asset, AssetId, AssetKind, AssetLocation, AutomationCurve, AutomationLane, AutomationPoint,
-    Clip, ClipId, Device, DeviceKind, IdGen, MidiNote, NoteId, ParamId, Project,
-    SYNTH_PARAMS, SYNTH_WAVEFORMS, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent,
-    TempoMap, Tick, Track, TrackId, UndoStack,
+    Clip, ClipId, DRUM_BASE_NOTE, Device, DeviceId, DeviceKind, DrumPadParamId, EffectParams,
+    IdGen, MidiNote, NoteId, ParamId, Project, SOUNDFONT_PARAMS, SYNTH_PARAMS, SYNTH_WAVEFORMS,
+    SoundFontParamId, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent, TempoMap, Tick,
+    Track, TrackId, UndoStack,
 };
 use daw_engine::{
-    ArrangementSnapshot, AudioBuffer, LiveMidiMsg, LiveProcessorPayload, SubtractiveSynth,
-    TransportCmd,
+    ArrangementSnapshot, AudioBuffer, BuiltinEffectDsp, DrumSampler, LiveMidiMsg,
+    LiveProcessorPayload, PadBuffer, SubtractiveSynth, TransportCmd,
 };
 use automation_view::{AutomationCanvas, AutomationMsg};
 use iced::event::{self, Event};
@@ -83,6 +85,21 @@ enum Message {
     Redo,
     // Tracks & channel strip
     AddSynthTrack,
+    AddDrumTrack(bool), // true = electronic
+    AddSoundFontTrack,
+    LoadCustomSoundFont,
+    SwitchDrumKit(bool),
+    SelectDrumPad(u8),
+    TriggerDrumPad(u8),
+    DrumPadParamChanged(u8, u32, f32),
+    DrumPadToggleMute(u8),
+    SoundFontBankChanged(u16),
+    SoundFontProgramChanged(u8),
+    SoundFontParamChanged(u32, f32),
+    AddBuiltinEffect(EffectParams),
+    ToggleEffectBypass(DeviceId),
+    RemoveEffect(DeviceId),
+    EffectParamChanged(DeviceId, u32, f32),
     SelectTrack(TrackId),
     DeleteTrack(TrackId),
     TrackNameChanged(String),
@@ -175,6 +192,7 @@ struct TaktApp {
     selected_track: Option<TrackId>,
     selected_clip: Option<ClipId>,
     selected_note: Option<NoteId>,
+    selected_drum_pad: u8,
     drawer_open: bool,
     drawer_tab: DrawerTab,
     scroll_x_beats: f32,
@@ -249,6 +267,7 @@ impl TaktApp {
             selected_track,
             selected_clip,
             selected_note: None,
+            selected_drum_pad: 0,
             drawer_open: true,
             drawer_tab: DrawerTab::PianoRoll,
             scroll_x_beats: 0.0,
@@ -440,6 +459,75 @@ impl TaktApp {
         out
     }
 
+    fn hydrate_all_devices(&mut self) {
+        let Some(a) = &mut self.audio else {
+            return;
+        };
+        for t in &self.project.tracks {
+            if let Some(inst) = &t.instrument {
+                match &inst.kind {
+                    DeviceKind::BuiltinSynth(p) => {
+                        a.install_processor(
+                            inst.id,
+                            LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
+                                DEFAULT_SR as f32,
+                                *p,
+                            ))),
+                        );
+                    }
+                    DeviceKind::DrumSampler { pads } => {
+                        let mut ds = DrumSampler::new(DEFAULT_SR as f32);
+                        ds.apply_pad_configs(pads);
+                        for pad in pads {
+                            if let Some(aid) = pad.asset
+                                && let Some(buf) = self.audio_assets.get(&aid)
+                            {
+                                ds.swap_pad_buffer(
+                                    pad.index as usize,
+                                    Some(PadBuffer {
+                                        left: buf.left.clone(),
+                                        right: buf.right.clone(),
+                                    }),
+                                );
+                            }
+                        }
+                        a.install_processor(inst.id, LiveProcessorPayload::Drums(Box::new(ds)));
+                    }
+                    DeviceKind::SoundFont { asset, bank, program, .. } => {
+                        if let Some(sf) = self.soundfonts.get(asset)
+                            && let Ok(synth) = audio_files::build_soundfont_synth(sf, DEFAULT_SR, *bank, *program)
+                        {
+                            a.install_processor(inst.id, LiveProcessorPayload::SoundFont(synth));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for fx in &t.strip.effects {
+                if let DeviceKind::BuiltinEffect(p) = fx.kind {
+                    a.install_processor(
+                        fx.id,
+                        LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                            p,
+                            DEFAULT_SR as f32,
+                        ))),
+                    );
+                }
+            }
+        }
+        for fx in &self.project.master.effects {
+            if let DeviceKind::BuiltinEffect(p) = fx.kind {
+                a.install_processor(
+                    fx.id,
+                    LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                        p,
+                        DEFAULT_SR as f32,
+                    ))),
+                );
+            }
+        }
+    }
+
     fn sync_drafts(&mut self) {
         self.tempo_map = self.project.build_tempo_map();
         self.bpm_draft = format!("{:.0}", self.tempo_map.initial_bpm());
@@ -587,28 +675,42 @@ impl TaktApp {
                                 .map(|c| c.id());
                             self.selected_note = None;
                             self.sync_drafts();
-                            // Pre-install built-in synths off RT thread.
-                            if let Some(a) = &mut self.audio {
-                                for t in &self.project.tracks {
-                                    if let Some(inst) = &t.instrument
-                                        && let DeviceKind::BuiltinSynth(p) = inst.kind
-                                    {
-                                        a.install_processor(
-                                            inst.id,
-                                            LiveProcessorPayload::Synth(Box::new(
-                                                SubtractiveSynth::new(DEFAULT_SR as f32, p),
-                                            )),
-                                        );
+                            self.audio_assets.clear();
+                            self.peaks.clear();
+                            self.soundfonts.clear();
+                            let folder = self.project_folder.clone().unwrap();
+                            let mut load_warnings = loaded.missing_assets;
+                            for asset in self.project.assets.clone() {
+                                if let Some(path) = project_io::resolve_asset_path(&folder, &asset.location) {
+                                    match asset.kind {
+                                        AssetKind::Audio { .. } => {
+                                            match audio_files::decode_audio_file(&path, DEFAULT_SR) {
+                                                Ok(dec) => {
+                                                    self.peaks.insert(asset.id, dec.peaks);
+                                                    self.audio_assets.insert(asset.id, dec.buffer);
+                                                }
+                                                Err(e) => load_warnings.push(e),
+                                            }
+                                        }
+                                        AssetKind::SoundFont => {
+                                            match audio_files::load_soundfont(&path) {
+                                                Ok(sf) => {
+                                                    self.soundfonts.insert(asset.id, sf);
+                                                }
+                                                Err(e) => load_warnings.push(e),
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            self.hydrate_all_devices();
                             self.push_snapshot();
                             self.invalidate_timeline();
                             self.dirty = false;
-                            self.notice = if loaded.missing_assets.is_empty() {
+                            self.notice = if load_warnings.is_empty() {
                                 format!("Opened {}", dir.display())
                             } else {
-                                format!("Missing assets: {}", loaded.missing_assets.join(", "))
+                                format!("Missing assets: {}", load_warnings.join(", "))
                             };
                         }
                         Err(e) => self.notice = format!("Open error: {e}"),
@@ -847,6 +949,350 @@ impl TaktApp {
                 self.sync_drafts();
                 self.commit_edit("Add Synth Track", before);
                 self.invalidate_timeline();
+            }
+            Message::AddDrumTrack(electronic) => {
+                let before = self.project.clone();
+                let (pads, missing) = kits::load_drum_kit(
+                    &mut self.project,
+                    &mut self.ids,
+                    &mut self.audio_assets,
+                    &mut self.peaks,
+                    DEFAULT_SR,
+                    electronic,
+                );
+                let tid = self.ids.track();
+                let dev_id = self.ids.device();
+                let idx = self.project.tracks.len();
+                let mut ds = DrumSampler::new(DEFAULT_SR as f32);
+                ds.apply_pad_configs(&pads);
+                for pad in &pads {
+                    if let Some(aid) = pad.asset
+                        && let Some(buf) = self.audio_assets.get(&aid)
+                    {
+                        ds.swap_pad_buffer(
+                            pad.index as usize,
+                            Some(PadBuffer {
+                                left: buf.left.clone(),
+                                right: buf.right.clone(),
+                            }),
+                        );
+                    }
+                }
+                if let Some(a) = &mut self.audio {
+                    a.install_processor(dev_id, LiveProcessorPayload::Drums(Box::new(ds)));
+                }
+                self.project.tracks.push(Track {
+                    id: tid,
+                    name: if electronic { "Elec Drums" } else { "Acoustic Drums" }.into(),
+                    strip: Default::default(),
+                    solo: false,
+                    instrument: Some(Device {
+                        id: dev_id,
+                        bypassed: false,
+                        kind: DeviceKind::DrumSampler { pads },
+                    }),
+                    clips: Vec::new(),
+                    automation: Vec::new(),
+                    color_index: (idx % 6) as u8,
+                });
+                self.selected_track = Some(tid);
+                self.selected_clip = None;
+                self.drawer_open = true;
+                self.drawer_tab = DrawerTab::Instrument;
+                self.sync_drafts();
+                self.commit_edit("Add Drum Track", before);
+                self.invalidate_timeline();
+                if !missing.is_empty() {
+                    self.notice = format!("Missing drum samples: {}", missing.join(", "));
+                }
+            }
+            Message::AddSoundFontTrack => {
+                if let Some(path) = project_io::resolve_bundled_key("generaluser-gs") {
+                    match audio_files::load_soundfont(&path) {
+                        Ok(sf) => {
+                            let before = self.project.clone();
+                            let aid = self.ids.asset();
+                            self.project.assets.push(Asset {
+                                id: aid,
+                                location: AssetLocation::Bundled { key: "generaluser-gs".into() },
+                                kind: AssetKind::SoundFont,
+                            });
+                            self.soundfonts.insert(aid, sf.clone());
+                            let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
+                            if let Ok(synth) = audio_files::build_soundfont_synth(&sf, DEFAULT_SR, 0, 0)
+                                && let Some(a) = &mut self.audio
+                            {
+                                a.install_processor(dev.id, LiveProcessorPayload::SoundFont(synth));
+                            }
+                            let tid = self.ids.track();
+                            let idx = self.project.tracks.len();
+                            self.project.tracks.push(Track {
+                                id: tid,
+                                name: "GeneralUser GS".into(),
+                                strip: Default::default(),
+                                solo: false,
+                                instrument: Some(dev),
+                                clips: Vec::new(),
+                                automation: Vec::new(),
+                                color_index: (idx % 6) as u8,
+                            });
+                            self.selected_track = Some(tid);
+                            self.selected_clip = None;
+                            self.drawer_open = true;
+                            self.drawer_tab = DrawerTab::Instrument;
+                            self.sync_drafts();
+                            self.commit_edit("Add SoundFont Track", before);
+                            self.invalidate_timeline();
+                        }
+                        Err(e) => self.notice = format!("SoundFont load failed: {e}"),
+                    }
+                } else {
+                    self.notice = "GeneralUser GS not found. Run scripts/fetch-assets.sh or load a custom .sf2.".into();
+                }
+            }
+            Message::LoadCustomSoundFont => {
+                if let Some(src) = rfd::FileDialog::new()
+                    .set_title("Load SoundFont (.sf2)")
+                    .add_filter("SoundFont", &["sf2", "SF2"])
+                    .pick_file()
+                {
+                    match audio_files::load_soundfont(&src) {
+                        Ok(sf) => {
+                            let before = self.project.clone();
+                            let aid = self.ids.asset();
+                            let loc = if let Some(dir) = &self.project_folder {
+                                match project_io::copy_asset_into_project(dir, &src) {
+                                    Ok(rel) => AssetLocation::Project { path: rel },
+                                    Err(e) => {
+                                        self.notice = e;
+                                        return iced::Task::none();
+                                    }
+                                }
+                            } else {
+                                AssetLocation::Project {
+                                    path: format!("assets/{}", src.file_name().unwrap_or_default().to_string_lossy()),
+                                }
+                            };
+                            self.project.assets.push(Asset { id: aid, location: loc, kind: AssetKind::SoundFont });
+                            self.soundfonts.insert(aid, sf.clone());
+                            let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
+                            if let Ok(synth) = audio_files::build_soundfont_synth(&sf, DEFAULT_SR, 0, 0)
+                                && let Some(a) = &mut self.audio
+                            {
+                                a.install_processor(dev.id, LiveProcessorPayload::SoundFont(synth));
+                            }
+                            let tid = self.ids.track();
+                            let idx = self.project.tracks.len();
+                            let name = src.file_stem().and_then(|s| s.to_str()).unwrap_or("SF2").to_string();
+                            self.project.tracks.push(Track {
+                                id: tid,
+                                name,
+                                strip: Default::default(),
+                                solo: false,
+                                instrument: Some(dev),
+                                clips: Vec::new(),
+                                automation: Vec::new(),
+                                color_index: (idx % 6) as u8,
+                            });
+                            self.selected_track = Some(tid);
+                            self.selected_clip = None;
+                            self.drawer_open = true;
+                            self.drawer_tab = DrawerTab::Instrument;
+                            self.sync_drafts();
+                            self.commit_edit("Load SoundFont", before);
+                            self.invalidate_timeline();
+                        }
+                        Err(e) => self.notice = format!("SF2 load failed: {e}"),
+                    }
+                }
+            }
+            Message::SwitchDrumKit(electronic) => {
+                if let Some(tid) = self.selected_track {
+                    let before = self.project.clone();
+                    let (pads, _) = kits::load_drum_kit(
+                        &mut self.project,
+                        &mut self.ids,
+                        &mut self.audio_assets,
+                        &mut self.peaks,
+                        DEFAULT_SR,
+                        electronic,
+                    );
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                        && let Some(inst) = &mut t.instrument
+                        && matches!(inst.kind, DeviceKind::DrumSampler { .. })
+                    {
+                        if let Some(a) = &mut self.audio {
+                            for pad in &pads {
+                                let buffer = pad.asset.and_then(|aid| self.audio_assets.get(&aid)).map(|b| PadBuffer {
+                                    left: b.left.clone(),
+                                    right: b.right.clone(),
+                                });
+                                a.install_processor(
+                                    inst.id,
+                                    LiveProcessorPayload::DrumPad {
+                                        pad_index: pad.index as usize,
+                                        buffer,
+                                    },
+                                );
+                            }
+                        }
+                        inst.kind = DeviceKind::DrumSampler { pads };
+                    }
+                    self.commit_edit("Switch Drum Kit", before);
+                }
+            }
+            Message::SelectDrumPad(idx) => {
+                self.selected_drum_pad = idx.min(15);
+            }
+            Message::TriggerDrumPad(idx) => {
+                self.selected_drum_pad = idx.min(15);
+                if let Some(tid) = self.selected_track
+                    && let Some(a) = &mut self.audio
+                {
+                    a.send_live_midi(
+                        tid,
+                        LiveMidiMsg::NoteOn {
+                            pitch: DRUM_BASE_NOTE + idx.min(15),
+                            velocity: self.kb.velocity,
+                        },
+                    );
+                }
+            }
+            Message::DrumPadParamChanged(pad_idx, param_id, val) => {
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::DrumSampler { ref mut pads } = inst.kind
+                    && let Some(p) = pads.iter_mut().find(|p| p.index == pad_idx)
+                {
+                    match param_id {
+                        x if x == DrumPadParamId::GainDb as u32 => p.gain_db = val,
+                        x if x == DrumPadParamId::Pan as u32 => p.pan = val,
+                        x if x == DrumPadParamId::TuneSemitones as u32 => p.tune_semitones = val,
+                        _ => {}
+                    }
+                    if let Some(a) = &mut self.audio {
+                        a.send_param(ParamId::DrumPad { device: inst.id, pad: pad_idx, param: param_id }, val);
+                    }
+                    self.dirty = true;
+                }
+            }
+            Message::DrumPadToggleMute(pad_idx) => {
+                let before = self.project.clone();
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::DrumSampler { ref mut pads } = inst.kind
+                    && let Some(p) = pads.iter_mut().find(|p| p.index == pad_idx)
+                {
+                    p.muted = !p.muted;
+                }
+                self.commit_edit("Toggle Drum Pad Mute", before);
+            }
+            Message::SoundFontBankChanged(bank) => {
+                let before = self.project.clone();
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::SoundFont { bank: ref mut b, .. } = inst.kind
+                {
+                    *b = bank;
+                }
+                self.commit_edit("Change SF2 Bank", before);
+            }
+            Message::SoundFontProgramChanged(program) => {
+                let before = self.project.clone();
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::SoundFont { program: ref mut p, .. } = inst.kind
+                {
+                    *p = program.min(127);
+                }
+                self.commit_edit("Change SF2 Program", before);
+            }
+            Message::SoundFontParamChanged(param_id, val) => {
+                if let Some(tid) = self.selected_track
+                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(inst) = &mut t.instrument
+                    && let DeviceKind::SoundFont {
+                        ref mut volume,
+                        ref mut pan,
+                        ref mut expression,
+                        ref mut reverb_send,
+                        ref mut chorus_send,
+                        ref mut gain_db,
+                        ..
+                    } = inst.kind
+                {
+                    match param_id {
+                        x if x == SoundFontParamId::Volume as u32 => *volume = val.round().clamp(0.0, 127.0) as u8,
+                        x if x == SoundFontParamId::Pan as u32 => *pan = val.round().clamp(0.0, 127.0) as u8,
+                        x if x == SoundFontParamId::Expression as u32 => *expression = val.round().clamp(0.0, 127.0) as u8,
+                        x if x == SoundFontParamId::ReverbSend as u32 => *reverb_send = val.round().clamp(0.0, 127.0) as u8,
+                        x if x == SoundFontParamId::ChorusSend as u32 => *chorus_send = val.round().clamp(0.0, 127.0) as u8,
+                        x if x == SoundFontParamId::GainDb as u32 => *gain_db = val.clamp(-24.0, 12.0),
+                        _ => {}
+                    }
+                    if let Some(a) = &mut self.audio {
+                        a.send_param(ParamId::Device { device: inst.id, param: param_id }, val);
+                    }
+                    self.dirty = true;
+                }
+            }
+            Message::AddBuiltinEffect(params) => {
+                if let Some(tid) = self.selected_track {
+                    let before = self.project.clone();
+                    let dev_id = self.ids.device();
+                    if let Some(a) = &mut self.audio {
+                        a.install_processor(
+                            dev_id,
+                            LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                                params,
+                                DEFAULT_SR as f32,
+                            ))),
+                        );
+                    }
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        t.strip.effects.push(Device {
+                            id: dev_id,
+                            bypassed: false,
+                            kind: DeviceKind::BuiltinEffect(params),
+                        });
+                    }
+                    self.drawer_open = true;
+                    self.drawer_tab = DrawerTab::Instrument;
+                    self.commit_edit("Add Effect", before);
+                }
+            }
+            Message::ToggleEffectBypass(fx_id) => {
+                let before = self.project.clone();
+                for t in &mut self.project.tracks {
+                    if let Some(fx) = t.strip.effects.iter_mut().find(|d| d.id == fx_id) {
+                        fx.bypassed = !fx.bypassed;
+                    }
+                }
+                self.commit_edit("Toggle Effect Bypass", before);
+            }
+            Message::RemoveEffect(fx_id) => {
+                let before = self.project.clone();
+                for t in &mut self.project.tracks {
+                    t.strip.effects.retain(|d| d.id != fx_id);
+                }
+                self.commit_edit("Remove Effect", before);
+            }
+            Message::EffectParamChanged(fx_id, param_id, val) => {
+                for t in &mut self.project.tracks {
+                    if let Some(fx) = t.strip.effects.iter_mut().find(|d| d.id == fx_id)
+                        && let DeviceKind::BuiltinEffect(ref mut p) = fx.kind
+                    {
+                        p.set(param_id, val);
+                    }
+                }
+                if let Some(a) = &mut self.audio {
+                    a.send_param(ParamId::Device { device: fx_id, param: param_id }, val);
+                }
+                self.dirty = true;
             }
             Message::SelectTrack(tid) => {
                 self.selected_track = Some(tid);
@@ -1299,13 +1745,18 @@ impl TaktApp {
             row![
                 text("TRACKS").size(11).color(theme::TEXT_MUTED),
                 space::horizontal(),
-                button("+ Synth").on_press(Message::AddSynthTrack),
             ]
             .align_y(iced::Alignment::Center),
-            scrollable(track_list).height(Length::Fixed(130.0)),
+            row![
+                button("+Syn").on_press(Message::AddSynthTrack),
+                button("+Drm").on_press(Message::AddDrumTrack(false)),
+                button("+SF2").on_press(Message::AddSoundFontTrack),
+            ]
+            .spacing(3),
+            scrollable(track_list).height(Length::Fixed(120.0)),
             text("CHANNEL STRIP").size(11).color(theme::TEXT_MUTED),
         ]
-        .spacing(6);
+        .spacing(5);
 
         if let Some(t) = sel_track {
             let tid = t.id;
@@ -1498,42 +1949,219 @@ impl TaktApp {
                     }
                 }
                 DrawerTab::Instrument => {
-                    let mut col = column![].spacing(6);
+                    let mut left_col = column![].spacing(6).width(Length::FillPortion(3));
                     if let Some(t) = sel_track
                         && let Some(inst) = &t.instrument
-                        && let DeviceKind::BuiltinSynth(p) = inst.kind
                     {
-                        let wf_label =
-                            SYNTH_WAVEFORMS[p.waveform as usize % SYNTH_WAVEFORMS.len()].to_string();
-                        let opts: Vec<String> = SYNTH_WAVEFORMS.iter().map(|s| s.to_string()).collect();
-                        col = col.push(
-                            row![
-                                text("Waveform").width(Length::Fixed(90.0)).size(12),
-                                pick_list(opts, Some(wf_label), Message::WaveformSelected),
-                            ]
-                            .spacing(8),
-                        );
-                        for desc in SYNTH_PARAMS.iter().skip(1) {
-                            let val = p.get(desc.id).unwrap_or(desc.default);
-                            let id = desc.id;
-                            col = col.push(
-                                row![
-                                    text(desc.name).width(Length::Fixed(90.0)).size(12),
-                                    slider(desc.min..=desc.max, val, move |v| {
-                                        Message::SynthParamChanged(id, v)
-                                    })
-                                    .width(Length::Fill),
-                                    text(format!("{val:.1} {}", desc.unit))
-                                        .width(Length::Fixed(72.0))
-                                        .size(11)
-                                        .color(theme::TEXT_MUTED),
+                        match &inst.kind {
+                            DeviceKind::BuiltinSynth(p) => {
+                                let wf_label = SYNTH_WAVEFORMS[p.waveform as usize % SYNTH_WAVEFORMS.len()].to_string();
+                                let opts: Vec<String> = SYNTH_WAVEFORMS.iter().map(|s| s.to_string()).collect();
+                                left_col = left_col.push(text("SUBTRACTIVE SYNTH").size(12).color(theme::ACCENT_BLUE));
+                                left_col = left_col.push(
+                                    row![
+                                        text("Waveform").width(Length::Fixed(90.0)).size(12),
+                                        pick_list(opts, Some(wf_label), Message::WaveformSelected),
+                                    ]
+                                    .spacing(8),
+                                );
+                                for desc in SYNTH_PARAMS.iter().skip(1) {
+                                    let val = p.get(desc.id).unwrap_or(desc.default);
+                                    let id = desc.id;
+                                    left_col = left_col.push(
+                                        row![
+                                            text(desc.name).width(Length::Fixed(90.0)).size(12),
+                                            slider(desc.min..=desc.max, val, move |v| Message::SynthParamChanged(id, v))
+                                                .width(Length::Fill),
+                                            text(format!("{val:.1} {}", desc.unit))
+                                                .width(Length::Fixed(72.0))
+                                                .size(11)
+                                                .color(theme::TEXT_MUTED),
+                                        ]
+                                        .spacing(8)
+                                        .align_y(iced::Alignment::Center),
+                                    );
+                                }
+                            }
+                            DeviceKind::DrumSampler { pads } => {
+                                left_col = left_col.push(
+                                    row![
+                                        text("16-PAD DRUM SAMPLER").size(12).color(theme::ACCENT_AMBER),
+                                        space::horizontal(),
+                                        button("Acoustic Kit").on_press(Message::SwitchDrumKit(false)),
+                                        button("Electronic Kit").on_press(Message::SwitchDrumKit(true)),
+                                    ]
+                                    .spacing(6)
+                                    .align_y(iced::Alignment::Center),
+                                );
+                                for r in 0..4u8 {
+                                    let mut prow = row![].spacing(4);
+                                    for c in 0..4u8 {
+                                        let pi = r * 4 + c;
+                                        let label = pads
+                                            .iter()
+                                            .find(|p| p.index == pi)
+                                            .map(|p| format!("{}: {}", pi + 1, p.name))
+                                            .unwrap_or_else(|| format!("Pad {}", pi + 1));
+                                        let sel = self.selected_drum_pad == pi;
+                                        prow = prow.push(
+                                            button(text(label).size(11).color(if sel {
+                                                theme::ACCENT_AMBER
+                                            } else {
+                                                theme::TEXT_PRIMARY
+                                            }))
+                                            .on_press(Message::TriggerDrumPad(pi))
+                                            .width(Length::Fill),
+                                        );
+                                    }
+                                    left_col = left_col.push(prow);
+                                }
+                                if let Some(pad) = pads.iter().find(|p| p.index == self.selected_drum_pad) {
+                                    let pi = pad.index;
+                                    left_col = left_col.push(
+                                        row![
+                                            text(format!("Pad {} ({}) choke={:?}", pi + 1, pad.name, pad.choke_group)).size(11).color(theme::TEXT_MUTED),
+                                            button(if pad.muted { "Unmute" } else { "Mute" })
+                                                .on_press(Message::DrumPadToggleMute(pi)),
+                                            button("Select").on_press(Message::SelectDrumPad(pi)),
+                                        ]
+                                        .spacing(6),
+                                    );
+                                    left_col = left_col.push(
+                                        row![
+                                            text("Gain").width(Length::Fixed(52.0)).size(11),
+                                            slider(-48.0..=12.0, pad.gain_db, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::GainDb as u32, v)),
+                                            text("Pan").width(Length::Fixed(34.0)).size(11),
+                                            slider(-1.0..=1.0, pad.pan, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::Pan as u32, v)),
+                                            text("Tune").width(Length::Fixed(38.0)).size(11),
+                                            slider(-24.0..=24.0, pad.tune_semitones, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::TuneSemitones as u32, v)),
+                                        ]
+                                        .spacing(6)
+                                        .align_y(iced::Alignment::Center),
+                                    );
+                                }
+                            }
+                            DeviceKind::SoundFont {
+                                bank,
+                                program,
+                                volume,
+                                pan,
+                                expression,
+                                reverb_send,
+                                chorus_send,
+                                gain_db,
+                                ..
+                            } => {
+                                left_col = left_col.push(
+                                    row![
+                                        text("SOUNDFONT PLAYER (SF2)").size(12).color(theme::ACCENT_GREEN),
+                                        space::horizontal(),
+                                        button("Load .sf2").on_press(Message::LoadCustomSoundFont),
+                                    ]
+                                    .align_y(iced::Alignment::Center),
+                                );
+                                left_col = left_col.push(
+                                    row![
+                                        text(format!("Bank {bank}")).size(12),
+                                        button("B-").on_press(Message::SoundFontBankChanged(bank.saturating_sub(1))),
+                                        button("B+").on_press(Message::SoundFontBankChanged(bank.saturating_add(1))),
+                                        text(format!("Program {program}")).size(12),
+                                        button("P-").on_press(Message::SoundFontProgramChanged(program.saturating_sub(1))),
+                                        button("P+").on_press(Message::SoundFontProgramChanged(program.saturating_add(1).min(127))),
+                                    ]
+                                    .spacing(6)
+                                    .align_y(iced::Alignment::Center),
+                                );
+                                let vals = [
+                                    (SoundFontParamId::Volume as u32, *volume as f32),
+                                    (SoundFontParamId::Pan as u32, *pan as f32),
+                                    (SoundFontParamId::Expression as u32, *expression as f32),
+                                    (SoundFontParamId::ReverbSend as u32, *reverb_send as f32),
+                                    (SoundFontParamId::ChorusSend as u32, *chorus_send as f32),
+                                    (SoundFontParamId::GainDb as u32, *gain_db),
+                                ];
+                                for (desc, (_, val)) in SOUNDFONT_PARAMS.iter().zip(vals.iter()) {
+                                    let id = desc.id;
+                                    left_col = left_col.push(
+                                        row![
+                                            text(desc.name).width(Length::Fixed(105.0)).size(11),
+                                            slider(desc.min..=desc.max, *val, move |v| Message::SoundFontParamChanged(id, v)),
+                                            text(format!("{val:.1}")).width(Length::Fixed(46.0)).size(11).color(theme::TEXT_MUTED),
+                                        ]
+                                        .spacing(6)
+                                        .align_y(iced::Alignment::Center),
+                                    );
+                                }
+                            }
+                            _ => {
+                                left_col = left_col.push(text(inst.display_name()).size(12));
+                            }
+                        }
+                    } else {
+                        left_col = left_col.push(text("Audio Track (no instrument)").size(12).color(theme::TEXT_MUTED));
+                    }
+
+                    // Right column: Insert FX Rack (Filter, EQ, Compressor, Delay, Reverb, Drive)
+                    let mut fx_col = column![
+                        text("INSERT EFFECTS").size(12).color(theme::ACCENT_BLUE),
+                        row![
+                            button("+Filt").on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
+                            button("+EQ").on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
+                            button("+Cmp").on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
+                            button("+Dly").on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
+                            button("+Rev").on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
+                            button("+Drv").on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
+                        ]
+                        .spacing(3),
+                    ]
+                    .spacing(6)
+                    .width(Length::FillPortion(2));
+
+                    if let Some(t) = sel_track {
+                        for fx in &t.strip.effects {
+                            if let DeviceKind::BuiltinEffect(params) = fx.kind {
+                                let fx_id = fx.id;
+                                let mut card = column![
+                                    row![
+                                        text(params.kind_name()).size(12).color(if fx.bypassed {
+                                            theme::TEXT_MUTED
+                                        } else {
+                                            theme::TEXT_PRIMARY
+                                        }),
+                                        space::horizontal(),
+                                        button(if fx.bypassed { "Off" } else { "On" })
+                                            .on_press(Message::ToggleEffectBypass(fx_id)),
+                                        button("X").on_press(Message::RemoveEffect(fx_id)),
+                                    ]
+                                    .spacing(4)
+                                    .align_y(iced::Alignment::Center),
                                 ]
-                                .spacing(8)
-                                .align_y(iced::Alignment::Center),
-                            );
+                                .spacing(3);
+                                for d in params.descriptors() {
+                                    let val = params.get(d.id).unwrap_or(d.default);
+                                    let pid = d.id;
+                                    card = card.push(
+                                        row![
+                                            text(d.name).width(Length::Fixed(78.0)).size(10),
+                                            slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v)),
+                                            text(format!("{val:.1}")).width(Length::Fixed(42.0)).size(10).color(theme::TEXT_MUTED),
+                                        ]
+                                        .spacing(4)
+                                        .align_y(iced::Alignment::Center),
+                                    );
+                                }
+                                fx_col = fx_col.push(container(card).padding(6).style(theme::well_style));
+                            }
                         }
                     }
-                    scrollable(col).height(Length::Fill).into()
+
+                    row![
+                        scrollable(left_col).height(Length::Fill),
+                        scrollable(fx_col).height(Length::Fill),
+                    ]
+                    .spacing(12)
+                    .height(Length::Fill)
+                    .into()
                 }
             };
 

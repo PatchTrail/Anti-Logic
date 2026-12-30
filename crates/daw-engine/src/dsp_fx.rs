@@ -551,10 +551,10 @@ impl BuiltinEffectDsp {
                     let d_samp = (time_ms.next() * 0.001 * sample_rate).clamp(1.0, max_delay);
                     let fb = feedback.next().clamp(0.0, 0.92);
                     let mx = mix.next().clamp(0.0, 1.0);
-                    let read_pos = (*write_idx as f32 - d_samp).rem_euclid(cap as f32);
-                    let i0 = read_pos as usize;
+                    let read_pos = (*write_idx as f64 - d_samp as f64).rem_euclid(cap as f64);
+                    let i0 = (read_pos as usize) % cap;
                     let i1 = (i0 + 1) % cap;
-                    let frac = read_pos - i0 as f32;
+                    let frac = (read_pos - read_pos.floor()) as f32;
                     let wl = buf_l[i0] + (buf_l[i1] - buf_l[i0]) * frac;
                     let wr = buf_r[i0] + (buf_r[i1] - buf_r[i0]) * frac;
                     buf_l[*write_idx] = flush_denormal(*l + wl * fb);
