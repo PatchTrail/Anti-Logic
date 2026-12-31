@@ -55,7 +55,7 @@ pub fn track_color(index: u8) -> Color {
 }
 
 /// Load an optional `<config_dir>/anti-logic/theme.json` palette override.
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ThemeFileOverride {
     name: Option<String>,
     background: [f32; 3],
@@ -68,6 +68,74 @@ struct ThemeFileOverride {
 
 fn rgb3(v: [f32; 3]) -> Color {
     Color::from_rgb(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0))
+}
+
+fn to_rgb3(c: Color) -> [f32; 3] {
+    [
+        (c.r * 1000.0).round() / 1000.0,
+        (c.g * 1000.0).round() / 1000.0,
+        (c.b * 1000.0).round() / 1000.0,
+    ]
+}
+
+fn preset_palette(preset: crate::config::ThemePreset) -> (&'static str, iced::theme::Palette) {
+    match preset {
+        crate::config::ThemePreset::LogicGraphite => (
+            "Anti-Logic Graphite",
+            iced::theme::Palette {
+                background: BG_ROOT,
+                text: TEXT_PRIMARY,
+                primary: ACCENT_BLUE,
+                success: ACCENT_GREEN,
+                warning: ACCENT_YELLOW,
+                danger: ACCENT_RED,
+            },
+        ),
+        crate::config::ThemePreset::MidnightOled => (
+            "Anti-Logic Midnight OLED",
+            iced::theme::Palette {
+                background: Color::from_rgb(0.03, 0.03, 0.04),
+                text: Color::from_rgb(0.95, 0.96, 0.98),
+                primary: Color::from_rgb(0.24, 0.62, 1.0),
+                success: Color::from_rgb(0.20, 0.85, 0.45),
+                warning: Color::from_rgb(0.98, 0.78, 0.18),
+                danger: Color::from_rgb(0.95, 0.28, 0.32),
+            },
+        ),
+        crate::config::ThemePreset::WarmAnalog => (
+            "Anti-Logic Warm Analog",
+            iced::theme::Palette {
+                background: Color::from_rgb(0.115, 0.102, 0.094),
+                text: Color::from_rgb(0.945, 0.915, 0.865),
+                primary: Color::from_rgb(0.88, 0.56, 0.22),
+                success: Color::from_rgb(0.35, 0.76, 0.44),
+                warning: Color::from_rgb(0.96, 0.76, 0.24),
+                danger: Color::from_rgb(0.88, 0.31, 0.28),
+            },
+        ),
+    }
+}
+
+/// Write the active preset palette to `<config_dir>/anti-logic/theme.json` for easy customization.
+pub fn export_theme_json(preset: crate::config::ThemePreset) -> Result<std::path::PathBuf, String> {
+    let cfg_path = crate::config::config_path().ok_or("Config directory unavailable")?;
+    let path = cfg_path.with_file_name("theme.json");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Create config dir: {e}"))?;
+    }
+    let (name, pal) = preset_palette(preset);
+    let data = ThemeFileOverride {
+        name: Some(format!("{name} (Custom)")),
+        background: to_rgb3(pal.background),
+        text: to_rgb3(pal.text),
+        primary: to_rgb3(pal.primary),
+        success: to_rgb3(pal.success),
+        warning: to_rgb3(pal.warning),
+        danger: to_rgb3(pal.danger),
+    };
+    let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("Write theme.json: {e}"))?;
+    Ok(path)
 }
 
 /// Custom global Iced theme supporting built-in presets and an optional `theme.json` override.
@@ -88,41 +156,8 @@ pub fn takt_theme_for(preset: crate::config::ThemePreset) -> Theme {
             },
         );
     }
-    match preset {
-        crate::config::ThemePreset::LogicGraphite => Theme::custom(
-            "Anti-Logic Graphite".to_string(),
-            iced::theme::Palette {
-                background: BG_ROOT,
-                text: TEXT_PRIMARY,
-                primary: ACCENT_BLUE,
-                success: ACCENT_GREEN,
-                warning: ACCENT_YELLOW,
-                danger: ACCENT_RED,
-            },
-        ),
-        crate::config::ThemePreset::MidnightOled => Theme::custom(
-            "Anti-Logic Midnight OLED".to_string(),
-            iced::theme::Palette {
-                background: Color::from_rgb(0.03, 0.03, 0.04),
-                text: Color::from_rgb(0.95, 0.96, 0.98),
-                primary: Color::from_rgb(0.24, 0.62, 1.0),
-                success: Color::from_rgb(0.20, 0.85, 0.45),
-                warning: Color::from_rgb(0.98, 0.78, 0.18),
-                danger: Color::from_rgb(0.95, 0.28, 0.32),
-            },
-        ),
-        crate::config::ThemePreset::WarmAnalog => Theme::custom(
-            "Anti-Logic Warm Analog".to_string(),
-            iced::theme::Palette {
-                background: Color::from_rgb(0.115, 0.102, 0.094),
-                text: Color::from_rgb(0.945, 0.915, 0.865),
-                primary: Color::from_rgb(0.88, 0.56, 0.22),
-                success: Color::from_rgb(0.35, 0.76, 0.44),
-                warning: Color::from_rgb(0.96, 0.76, 0.24),
-                danger: Color::from_rgb(0.88, 0.31, 0.28),
-            },
-        ),
-    }
+    let (name, palette) = preset_palette(preset);
+    Theme::custom(name.to_string(), palette)
 }
 
 fn make_btn(

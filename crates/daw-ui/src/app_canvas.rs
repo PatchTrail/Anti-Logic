@@ -1,0 +1,990 @@
+//! Timeline, Piano Roll, recording state, viewport auto-framing, global input
+//! events, and FrameTick telemetry/autosave handlers for `TaktApp`.
+
+use crate::*;
+
+impl TaktApp {
+    pub(crate) fn auto_frame_piano_roll(&mut self) {
+        let Some(tid) = self.selected_track else {
+            return;
+        };
+        let Some(track) = self.project.tracks.iter().find(|t| t.id == tid) else {
+            return;
+        };
+        if matches!(
+            track.instrument.as_ref().map(|d| &d.kind),
+            Some(DeviceKind::DrumSampler { .. })
+        ) {
+            self.piano_low_pitch = 36;
+            // Auto-map typing keyboard to Oct 2 (MIDI 36..51 = Pads 1..16!)
+            if self.prev_melodic_oct.is_none() {
+                self.prev_melodic_oct = Some(self.kb.octave);
+            }
+            self.kb.octave = 2;
+            return;
+        }
+        if let Some(prev) = self.prev_melodic_oct.take() {
+            self.kb.octave = prev;
+        }
+        let clip_opt = self
+            .selected_clip
+            .and_then(|cid| track.clips.iter().find(|c| c.id() == cid));
+        if let Some(Clip::Midi { notes, .. }) = clip_opt
+            && !notes.is_empty()
+        {
+            let mut sum = 0i32;
+            for n in notes {
+                sum += n.pitch as i32;
+            }
+            let avg = sum / notes.len() as i32;
+            self.piano_low_pitch = (avg - 13).clamp(12, 84);
+        }
+    }
+
+    pub(crate) fn invalidate_timeline(&mut self) {
+        self.grid_cache.clear();
+        self.clips_cache.clear();
+    }
+
+    pub(crate) fn compile_and_send_snapshot(&mut self) {
+        self.tempo_map = self.project.build_tempo_map();
+        let preview_proj;
+        let proj_ref = if self.piano_isolate_notes
+            && !self.selected_notes.is_empty()
+            && let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+        {
+            let mut p = self.project.clone();
+            if let Some(t) = p.tracks.iter_mut().find(|t| t.id == tid)
+                && let Some(Clip::Midi { notes, .. }) = t.clips.iter_mut().find(|c| c.id() == cid)
+            {
+                notes.retain(|n| self.selected_notes.contains(&n.id));
+            }
+            preview_proj = p;
+            &preview_proj
+        } else {
+            &self.project
+        };
+        let snap = Arc::new(ArrangementSnapshot::compile(
+            proj_ref,
+            self.sample_rate,
+            &self.audio_assets,
+            &self.device_latencies,
+        ));
+        if let Some(a) = &mut self.audio {
+            a.send_snapshot(snap);
+        }
+        self.clips_cache.clear();
+    }
+
+    pub(crate) fn push_snapshot(&mut self) {
+        self.compile_and_send_snapshot();
+        self.dirty = true;
+    }
+
+    pub(crate) fn clear_note_selection(&mut self) {
+        let was_iso = self.piano_isolate_notes;
+        self.selected_notes.clear();
+        self.piano_isolate_notes = false;
+        if was_iso {
+            self.compile_and_send_snapshot();
+        }
+    }
+
+    pub(crate) fn commit_edit(&mut self, label: &str, before: Project) {
+        self.undo.push(label, before, self.project.clone());
+        self.push_snapshot();
+    }
+
+    pub(crate) fn current_tick(&self) -> Tick {
+        self.project
+            .build_tempo_map()
+            .samples_to_tick(self.playhead_samples, self.sample_rate)
+    }
+
+    pub(crate) fn find_clip_mut(&mut self, track_id: TrackId, clip_id: ClipId) -> Option<&mut Clip> {
+        self.project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)?
+            .clips
+            .iter_mut()
+            .find(|c| c.id() == clip_id)
+    }
+
+    pub(crate) fn record_note_on(&mut self, pitch: u8, velocity: u8) {
+        let Some(tid) = self.selected_track else {
+            return;
+        };
+        let tick = self.current_tick();
+        let clip_id = if let Some(cid) = self.selected_clip
+            && self
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .is_some_and(|t| t.clips.iter().any(|c| c.id() == cid && matches!(c, Clip::Midi { .. })))
+        {
+            cid
+        } else {
+            let cid = self.ids.clip();
+            let bar_ticks = ticks_per_bar(self.project.time_sig);
+            let clip_start = Tick((tick.0 / bar_ticks) * bar_ticks);
+            if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                t.clips.push(Clip::Midi {
+                    id: cid,
+                    name: "Recorded".into(),
+                    start: clip_start,
+                    length: Tick(bar_ticks * 2),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    notes: Vec::new(),
+                    pitch_bend: Vec::new(),
+                });
+            }
+            self.selected_clip = Some(cid);
+            cid
+        };
+        self.recording_notes.insert(pitch, (clip_id, tick, velocity));
+    }
+
+    pub(crate) fn record_note_off(&mut self, pitch: u8) {
+        let Some((cid, start_abs, velocity)) = self.recording_notes.remove(&pitch) else {
+            return;
+        };
+        let Some(tid) = self.selected_track else {
+            return;
+        };
+        let end_abs = self.current_tick();
+        let loop_len_opt = if self.project.loop_enabled
+            && self.project.loop_end.0 > self.project.loop_start.0
+        {
+            Some(Tick(self.project.loop_end.0 - self.project.loop_start.0))
+        } else {
+            None
+        };
+        let before = self.project.clone();
+        let nid = self.ids.note();
+        if let Some(Clip::Midi {
+            start: clip_start,
+            length: clip_len,
+            notes,
+            ..
+        }) = self.find_clip_mut(tid, cid)
+        {
+            let (rel_start, dur) = if let Some(loop_len) = loop_len_opt {
+                looper::wrap_note_into_loop(*clip_start, loop_len, start_abs, end_abs)
+            } else {
+                let rs = Tick((start_abs.0 - clip_start.0).max(0));
+                let d = Tick((end_abs.0 - start_abs.0).max(180));
+                if rs.0 + d.0 > clip_len.0 {
+                    *clip_len = Tick(rs.0 + d.0 + TICKS_PER_QUARTER);
+                }
+                (rs, d)
+            };
+            notes.push(MidiNote {
+                id: nid,
+                pitch,
+                start: rel_start,
+                length: dur,
+                velocity,
+                muted: false,
+            });
+            self.commit_edit("Record MIDI Note", before);
+        }
+    }
+
+    pub(crate) fn flush_recording_notes(&mut self) {
+        let held: Vec<u8> = self.recording_notes.keys().copied().collect();
+        for pitch in held {
+            self.record_note_off(pitch);
+        }
+    }
+
+    pub(crate) fn timeline_visible_beats(&self) -> f32 {
+        let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+            self.inspector_w + 14.0
+        } else {
+            0.0
+        };
+        let avail = (self.win_size.width - insp - timeline::HEADER_WIDTH - 36.0).max(160.0);
+        avail / self.px_per_beat.max(1.0)
+    }
+
+    pub(crate) fn handle_timeline_msg(&mut self, tmsg: TimelineMsg) -> iced::Task<Message> {
+        match tmsg {
+                TimelineMsg::OpenClipMenu { track, clip, x, y } => {
+                    self.selected_track = Some(track);
+                    self.selected_clip = Some(clip);
+                    self.clip_menu = Some((track, clip, x, y));
+                }
+                TimelineMsg::DeleteClip(tid, cid) => {
+                    self.clip_menu = None;
+                    let before = self.project.clone();
+                    let mut removed = false;
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        let prev = t.clips.len();
+                        t.clips.retain(|c| c.id() != cid);
+                        removed = t.clips.len() < prev;
+                    }
+                    if removed {
+                        if self.selected_clip == Some(cid) {
+                            self.selected_clip = None;
+                            self.selected_notes.clear();
+                            self.piano_isolate_notes = false;
+                        }
+                        self.commit_edit("Delete Clip", before);
+                        self.invalidate_timeline();
+                        self.notice = "Deleted clip (Undo to restore)".into();
+                    }
+                }
+                TimelineMsg::SetLoopRange { start, end } => {
+                    self.undo.begin_group("Edit Loop Range", &self.project);
+                    self.project.loop_enabled = true;
+                    self.project.loop_start = start;
+                    self.project.loop_end = end;
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::ClearLoop => return self.update(Message::ClearLoop),
+                TimelineMsg::Seek(tick) => {
+                    let s = self
+                        .project
+                        .build_tempo_map()
+                        .tick_to_samples(tick, self.sample_rate);
+                    self.playhead_samples = s;
+                    if let Some(a) = &mut self.audio {
+                        a.send_transport(TransportCmd::Seek(s));
+                    }
+                }
+                TimelineMsg::SelectTrack(tid) => return self.update(Message::SelectTrack(tid)),
+                TimelineMsg::ToggleMute(tid) => return self.update(Message::ToggleMute(tid)),
+                TimelineMsg::ToggleSolo(tid) => return self.update(Message::ToggleSolo(tid)),
+                TimelineMsg::SelectClip(tid, cid) => {
+                    self.selected_track = Some(tid);
+                    self.selected_clip = Some(cid);
+                    self.clear_note_selection();
+                    self.piano_scroll_x_beats = 0.0;
+                    self.drawer_open = true;
+                    self.auto_frame_piano_roll();
+                    self.sync_drafts();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::DragClipTo { track, clip, start } => {
+                    self.undo.begin_group("Move Clip", &self.project);
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        c.set_start(start);
+                    }
+                    self.push_snapshot();
+                }
+                TimelineMsg::ResizeClipLeft { track, clip, target_tick } => {
+                    self.undo.begin_group("Trim Clip Left", &self.project);
+                    let tm = self.tempo_map.clone();
+                    let sr = self.sample_rate;
+                    let total_frames_opt = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track)
+                        .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        .and_then(|c| match c {
+                            Clip::Audio { asset, .. } => {
+                                self.audio_assets.get(asset).map(|b| b.len() as u64)
+                            }
+                            _ => None,
+                        });
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        match c {
+                            Clip::Midi {
+                                start,
+                                length,
+                                content_offset_ticks,
+                                fade_in_ticks,
+                                fade_out_ticks,
+                                ..
+                            } => {
+                                let (ns, nl, no) = timeline::trim_midi_clip(
+                                    *start,
+                                    *length,
+                                    *content_offset_ticks,
+                                    target_tick,
+                                    true,
+                                );
+                                *start = ns;
+                                *length = nl;
+                                *content_offset_ticks = no;
+                                let (fi, fo) = (fade_in_ticks.0, fade_out_ticks.0);
+                                if fi + fo > nl.0 {
+                                    let scale = nl.0 as f64 / (fi + fo).max(1) as f64;
+                                    *fade_in_ticks = Tick((fi as f64 * scale).round() as i64);
+                                    *fade_out_ticks = Tick(nl.0 - fade_in_ticks.0);
+                                }
+                            }
+                            Clip::Audio {
+                                start,
+                                source_offset,
+                                source_length,
+                                ..
+                            } => {
+                                if let Some(total) = total_frames_opt {
+                                    let (ns, no, nl) = timeline::trim_audio_clip(
+                                        *start,
+                                        *source_offset,
+                                        *source_length,
+                                        total,
+                                        target_tick,
+                                        &tm,
+                                        sr,
+                                        true,
+                                    );
+                                    *start = ns;
+                                    *source_offset = no;
+                                    *source_length = nl;
+                                    let s0 = tm.tick_to_samples(ns, sr);
+                                    let len_t = Tick((tm.samples_to_tick(s0 + nl, sr).0 - ns.0).max(240));
+                                    let fi = c.fade_in_ticks();
+                                    let fo = c.fade_out_ticks();
+                                    c.set_fades(fi, fo, len_t);
+                                }
+                            }
+                        }
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::ResizeClipRight { track, clip, target_tick } => {
+                    self.undo.begin_group("Trim Clip Right", &self.project);
+                    let tm = self.tempo_map.clone();
+                    let sr = self.sample_rate;
+                    let total_frames_opt = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track)
+                        .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        .and_then(|c| match c {
+                            Clip::Audio { asset, .. } => {
+                                self.audio_assets.get(asset).map(|b| b.len() as u64)
+                            }
+                            _ => None,
+                        });
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        match c {
+                            Clip::Midi {
+                                start,
+                                length,
+                                content_offset_ticks,
+                                fade_in_ticks,
+                                fade_out_ticks,
+                                ..
+                            } => {
+                                let (ns, nl, no) = timeline::trim_midi_clip(
+                                    *start,
+                                    *length,
+                                    *content_offset_ticks,
+                                    target_tick,
+                                    false,
+                                );
+                                *start = ns;
+                                *length = nl;
+                                *content_offset_ticks = no;
+                                let (fi, fo) = (fade_in_ticks.0, fade_out_ticks.0);
+                                if fi + fo > nl.0 {
+                                    let scale = nl.0 as f64 / (fi + fo).max(1) as f64;
+                                    *fade_in_ticks = Tick((fi as f64 * scale).round() as i64);
+                                    *fade_out_ticks = Tick(nl.0 - fade_in_ticks.0);
+                                }
+                            }
+                            Clip::Audio {
+                                start,
+                                source_offset,
+                                source_length,
+                                ..
+                            } => {
+                                if let Some(total) = total_frames_opt {
+                                    let (ns, no, nl) = timeline::trim_audio_clip(
+                                        *start,
+                                        *source_offset,
+                                        *source_length,
+                                        total,
+                                        target_tick,
+                                        &tm,
+                                        sr,
+                                        false,
+                                    );
+                                    *start = ns;
+                                    *source_offset = no;
+                                    *source_length = nl;
+                                    let s0 = tm.tick_to_samples(ns, sr);
+                                    let len_t = Tick((tm.samples_to_tick(s0 + nl, sr).0 - ns.0).max(240));
+                                    let fi = c.fade_in_ticks();
+                                    let fo = c.fade_out_ticks();
+                                    c.set_fades(fi, fo, len_t);
+                                }
+                            }
+                        }
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::SetClipFade { track, clip, fade_in, fade_out } => {
+                    self.undo.begin_group("Edit Clip Fade", &self.project);
+                    let tm = self.tempo_map.clone();
+                    let sr = self.sample_rate;
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        let len_t = match c {
+                            Clip::Midi { length, .. } => *length,
+                            Clip::Audio { start, source_length, .. } => {
+                                let s0 = tm.tick_to_samples(*start, sr);
+                                Tick((tm.samples_to_tick(s0 + *source_length, sr).0 - start.0).max(240))
+                            }
+                        };
+                        c.set_fades(fade_in, fade_out, len_t);
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::EndClipDrag => {
+                    self.undo.commit_group(&self.project);
+                }
+                TimelineMsg::CreateMidiClip { track, start } => {
+                    let before = self.project.clone();
+                    let cid = self.ids.clip();
+                    let len = Tick::from_bars(1, self.project.time_sig.0);
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track) {
+                        t.clips.push(Clip::Midi {
+                            id: cid,
+                            name: "Clip".into(),
+                            start,
+                            length: len,
+                            content_offset_ticks: Tick::ZERO,
+                            fade_in_ticks: Tick::ZERO,
+                            fade_out_ticks: Tick::ZERO,
+                            fade_in_curve: AutomationCurve::Linear,
+                            fade_out_curve: AutomationCurve::Linear,
+                            notes: Vec::new(),
+                            pitch_bend: Vec::new(),
+                        });
+                    }
+                    self.selected_track = Some(track);
+                    self.selected_clip = Some(cid);
+                    self.drawer_open = true;
+                    self.drawer_tab = DrawerTab::PianoRoll;
+                    self.sync_drafts();
+                    self.commit_edit("Create MIDI Clip", before);
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::ScrollX(x) => {
+                    self.scroll_x_beats = x;
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::ScrollY(y) => {
+                    self.scroll_y_px = y;
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::OverviewJump { center_beats } => {
+                    let vis = self.timeline_visible_beats();
+                    let total = self
+                        .project
+                        .end_tick(&self.tempo_map, self.sample_rate)
+                        .as_beats_f64()
+                        .max(8.0) as f32;
+                    let max_scroll = (total - vis * 0.5).max(0.0);
+                    self.scroll_x_beats = (center_beats - vis * 0.5).clamp(0.0, max_scroll);
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::OverviewSeek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
+        }
+        iced::Task::none()
+    }
+
+    pub(crate) fn handle_piano_roll_msg(&mut self, pmsg: PianoRollMsg) -> iced::Task<Message> {
+        match pmsg {
+                PianoRollMsg::Seek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
+                PianoRollMsg::AddNote { track, clip, pitch, start, length } => {
+                    let before = self.project.clone();
+                    let nid = self.ids.note();
+                    let vel = self.kb.velocity;
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        notes.push(MidiNote {
+                            id: nid,
+                            pitch,
+                            start,
+                            length,
+                            velocity: vel,
+                            muted: false,
+                        });
+                    }
+                    self.piano_isolate_notes = false;
+                    self.selected_notes.clear();
+                    self.selected_notes.insert(nid);
+                    self.commit_edit("Add Note", before);
+                }
+                PianoRollMsg::DeleteNote { track, clip, note } => {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        notes.retain(|n| n.id != note);
+                    }
+                    self.selected_notes.remove(&note);
+                    if self.selected_notes.is_empty() {
+                        self.piano_isolate_notes = false;
+                    }
+                    self.commit_edit("Delete Note", before);
+                }
+                PianoRollMsg::ToggleMuteNote { track, clip, note } => {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.muted = !n.muted;
+                    }
+                    self.commit_edit("Toggle Note Mute", before);
+                }
+                PianoRollMsg::MuteNotesSmart { track, clip, notes: ids } => {
+                    let id_set: HashSet<NoteId> = ids.into_iter().collect();
+                    let count = id_set.len();
+                    let before = self.project.clone();
+                    let mut muted_now = false;
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        let any_unmuted = notes.iter().any(|n| id_set.contains(&n.id) && !n.muted);
+                        muted_now = any_unmuted;
+                        for n in notes.iter_mut() {
+                            if id_set.contains(&n.id) {
+                                n.muted = any_unmuted;
+                            }
+                        }
+                    }
+                    self.commit_edit("Quick Mute Notes", before);
+                    self.notice = format!(
+                        "{} {count} note(s) via Alt+drag",
+                        if muted_now { "Muted" } else { "Unmuted" }
+                    );
+                }
+                PianoRollMsg::SelectNote(n) => {
+                    self.selected_notes.clear();
+                    if let Some(id) = n {
+                        self.selected_notes.insert(id);
+                    } else {
+                        self.piano_isolate_notes = false;
+                    }
+                    if self.piano_isolate_notes {
+                        self.compile_and_send_snapshot();
+                    }
+                }
+                PianoRollMsg::SetSelectedNotes(ids) => {
+                    self.selected_notes = ids.into_iter().collect();
+                    let count = self.selected_notes.len();
+                    if count == 0 {
+                        self.piano_isolate_notes = false;
+                    }
+                    if self.piano_isolate_notes || count == 0 {
+                        self.compile_and_send_snapshot();
+                    }
+                    self.notice = if count == 0 {
+                        "Cleared note selection".into()
+                    } else {
+                        format!("Selected {count} note(s) — Del/Mute/Solo Sel or drag to move")
+                    };
+                }
+                PianoRollMsg::ToggleSelectNote(id) => {
+                    if !self.selected_notes.remove(&id) {
+                        self.selected_notes.insert(id);
+                    }
+                    if self.selected_notes.is_empty() {
+                        self.piano_isolate_notes = false;
+                    }
+                    if self.piano_isolate_notes {
+                        self.compile_and_send_snapshot();
+                    }
+                }
+                PianoRollMsg::MoveNote { track, clip, note, pitch, start } => {
+                    self.undo.begin_group("Move Note", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.pitch = pitch;
+                        n.start = start;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::MoveNotes { track, clip, moves } => {
+                    self.undo.begin_group("Move Notes", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        for (id, pitch, start) in moves {
+                            if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
+                                n.pitch = pitch;
+                                n.start = start;
+                            }
+                        }
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::ResizeNote { track, clip, note, length } => {
+                    self.undo.begin_group("Resize Note", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.length = length;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::SetVelocity { track, clip, note, velocity } => {
+                    self.undo.begin_group("Edit Velocity", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
+                        && let Some(n) = notes.iter_mut().find(|n| n.id == note)
+                    {
+                        n.velocity = velocity;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::SetPitchBend { track, clip, rel_tick, value } => {
+                    self.undo.begin_group("Edit Pitch Bend", &self.project);
+                    if let Some(Clip::Midi { pitch_bend, .. }) = self.find_clip_mut(track, clip) {
+                        if let Some(p) = pitch_bend.iter_mut().find(|(t, _)| (t.0 - rel_tick.0).abs() < 120) {
+                            p.1 = value;
+                        } else {
+                            pitch_bend.push((rel_tick, value));
+                        }
+                        pitch_bend.sort_by_key(|p| p.0);
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::ScrollPitch(delta) => {
+                    let max_low = (108 - self.piano_pitch_span).clamp(12, 96);
+                    self.piano_low_pitch = (self.piano_low_pitch + delta).clamp(12, max_low);
+                }
+                PianoRollMsg::ScrollX(beats) => {
+                    self.piano_scroll_x_beats = beats.max(0.0);
+                }
+                PianoRollMsg::ZoomX(factor) => {
+                    self.piano_px_per_beat = (self.piano_px_per_beat * factor).clamp(24.0, 260.0);
+                }
+                PianoRollMsg::ZoomRows(delta) => {
+                    self.piano_pitch_span = (self.piano_pitch_span + delta).clamp(12, 60);
+                    let max_low = (108 - self.piano_pitch_span).clamp(12, 96);
+                    self.piano_low_pitch = self.piano_low_pitch.clamp(12, max_low);
+                }
+                PianoRollMsg::EndEdit => self.undo.commit_group(&self.project),
+        }
+        iced::Task::none()
+    }
+
+    pub(crate) fn handle_app_event(&mut self, ev: Event) -> iced::Task<Message> {
+        match ev {
+                Event::Window(WinEvent::Resized(size)) => {
+                    self.win_size = size;
+                    self.invalidate_timeline();
+                }
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    self.cursor_pos = position;
+                    let dx = position.x - self.drag_start_pos.x;
+                    let dy = position.y - self.drag_start_pos.y;
+                    match self.drag_handle {
+                        DragHandle::None => {}
+                        DragHandle::InspectorSplit => {
+                            self.inspector_w = (self.drag_start_val.0 + dx).clamp(205.0, 420.0);
+                            self.invalidate_timeline();
+                        }
+                        DragHandle::EditorSplit => {
+                            let body_h = (self.win_size.height - 86.0).max(240.0);
+                            self.drawer_ratio = (self.drag_start_val.0 + dy / body_h).clamp(0.28, 0.80);
+                            self.invalidate_timeline();
+                        }
+                        DragHandle::FloatMove(PanelId::Inspector) => {
+                            let (_, _, w, h) = self.drag_start_val;
+                            let nx = (self.drag_start_val.0 + dx).clamp(0.0, (self.win_size.width - 120.0).max(0.0));
+                            let ny = (self.drag_start_val.1 + dy).clamp(52.0, (self.win_size.height - 100.0).max(52.0));
+                            self.inspector_mode = PanelMode::Undocked { x: nx, y: ny, w, h };
+                        }
+                        DragHandle::FloatResize(PanelId::Inspector) => {
+                            let (x, y, _, _) = self.drag_start_val;
+                            let nw = (self.drag_start_val.2 + dx).clamp(220.0, (self.win_size.width - 40.0).max(220.0));
+                            let nh = (self.drag_start_val.3 + dy).clamp(280.0, (self.win_size.height - 80.0).max(280.0));
+                            self.inspector_mode = PanelMode::Undocked { x, y, w: nw, h: nh };
+                        }
+                        DragHandle::FloatMove(PanelId::Editor) => {
+                            let (_, _, w, h) = self.drag_start_val;
+                            let nx = (self.drag_start_val.0 + dx).clamp(0.0, (self.win_size.width - 200.0).max(0.0));
+                            let ny = (self.drag_start_val.1 + dy).clamp(52.0, (self.win_size.height - 120.0).max(52.0));
+                            self.editor_mode = PanelMode::Undocked { x: nx, y: ny, w, h };
+                        }
+                        DragHandle::FloatResize(PanelId::Editor) => {
+                            let (x, y, _, _) = self.drag_start_val;
+                            let nw = (self.drag_start_val.2 + dx).clamp(420.0, (self.win_size.width - 40.0).max(420.0));
+                            let nh = (self.drag_start_val.3 + dy).clamp(220.0, (self.win_size.height - 90.0).max(220.0));
+                            self.editor_mode = PanelMode::Undocked { x, y, w: nw, h: nh };
+                        }
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    self.drag_handle = DragHandle::None;
+                }
+                Event::Keyboard(KbEvent::ModifiersChanged(m)) => {
+                    self.kb_modifiers = m;
+                }
+                Event::Keyboard(KbEvent::KeyPressed { key, physical_key, repeat, modifiers, .. }) => {
+                    self.kb_modifiers = modifiers;
+                    if self.kb.enabled && !repeat {
+                        if let Some(m) = self.match_keymap_message(&key, modifiers) {
+                            return self.update(m);
+                        }
+                    }
+                    if self.kb.enabled && !repeat && modifiers.control() && !modifiers.alt() {
+                        if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyI) = physical_key
+                            && self.drawer_open
+                            && self.drawer_tab == DrawerTab::PianoRoll
+                        {
+                            return self.update(Message::ToggleIsolateNotes);
+                        }
+                    }
+                    if self.kb.enabled && !repeat && !modifiers.control() && !modifiers.alt() {
+                        if let Some(idx) = looper::track_hotkey_index(physical_key)
+                            && let Some(tid) = self.project.tracks.get(idx).map(|t| t.id)
+                        {
+                            return self.update(Message::ToggleMute(tid));
+                        }
+                        if let iced::keyboard::key::Physical::Code(code) = physical_key {
+                            use iced::keyboard::key::Code;
+                            match code {
+                                Code::Space => return self.update(Message::TogglePlay),
+                                Code::Escape => {
+                                    if self.clip_menu.take().is_some() {
+                                        return iced::Task::none();
+                                    }
+                                    if !self.selected_notes.is_empty() || self.piano_isolate_notes {
+                                        self.clear_note_selection();
+                                        self.notice = "Cleared note selection".into();
+                                    }
+                                    return iced::Task::none();
+                                }
+                                Code::KeyR if modifiers.shift() => {
+                                    return self.update(Message::ClearActiveLoopClip);
+                                }
+                                Code::KeyR => return self.update(Message::ToggleLoopRecord),
+                                Code::KeyQ => return self.update(Message::QuantizeActiveClip),
+                                Code::Delete | Code::Backspace => {
+                                    if self.drawer_open
+                                        && self.drawer_tab == DrawerTab::PianoRoll
+                                        && !self.selected_notes.is_empty()
+                                    {
+                                        return self.update(Message::DeleteSelectedNote);
+                                    }
+                                    if self.selected_clip.is_some() {
+                                        return self.update(Message::DeleteSelectedClip);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if self.kb.track_drum_modifier(physical_key, true) {
+                        return iced::Task::none();
+                    }
+                    let is_drum_track = self.selected_track.is_some_and(|tid| {
+                        self.project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .is_some_and(|t| matches!(t.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. })))
+                    });
+                    if is_drum_track {
+                        // On Instrument & FX, Shift peeks the companion bank so Shift doesn't also remap 1-8 to 9-16
+                        // (Numpad . + 1-8 handles Pads 9-16 of whichever bank is exposed!).
+                        let shift_for_pads = if self.drawer_open && self.drawer_tab == DrawerTab::Instrument {
+                            false
+                        } else {
+                            modifiers.shift()
+                        };
+                        match self.kb.handle_drum_press(physical_key, shift_for_pads, repeat) {
+                            DrumKeyAction::ToggleKit => {
+                                return self.update(Message::ToggleDrumBank);
+                            }
+                            DrumKeyAction::TriggerPad(idx) => {
+                                let bank_b = self.effective_drum_bank_b();
+                                let pitch = (if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE }) + idx;
+                                let pad_name = self.selected_track.and_then(|tid| {
+                                    self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
+                                        Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
+                                            let bp = if bank_b { pads_b } else { pads };
+                                            bp.iter().find(|p| p.index == idx).map(|p| p.name.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                }).unwrap_or_else(|| format!("Pad {}", idx + 1));
+                                self.selected_drum_pad = idx;
+                                self.last_note_label = format!("{} {pad_name}", if bank_b { "B" } else { "A" });
+                                if let Some(tid) = self.selected_track
+                                    && let Some(a) = &mut self.audio
+                                {
+                                    a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: self.kb.velocity });
+                                }
+                                if self.recording && self.playing {
+                                    self.record_note_on(pitch, self.kb.velocity);
+                                    // One-shot drum hits have no KeyReleased match in TypingKeyboard,
+                                    // so commit the note immediately to avoid stranding it in recording_notes.
+                                    self.record_note_off(pitch);
+                                }
+                                return iced::Task::none();
+                            }
+                            DrumKeyAction::None => {}
+                        }
+                    }
+                    match self.kb.handle_press(physical_key, repeat) {
+                        KeyAction::NoteOn { pitch, velocity } => {
+                            let label = if is_drum_track && (36..=51).contains(&pitch) {
+                                self.selected_track.and_then(|tid| {
+                                    self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
+                                        Some(DeviceKind::DrumSampler { pads, .. }) => pads.iter().find(|p| p.index == pitch - 36).map(|p| p.name.clone()),
+                                        _ => None,
+                                    })
+                                }).unwrap_or_else(|| TypingKeyboard::note_name(pitch))
+                            } else {
+                                TypingKeyboard::note_name(pitch)
+                            };
+                            self.last_note_label = format!("{label} v{velocity}");
+                            if let Some(tid) = self.selected_track
+                                && let Some(a) = &mut self.audio
+                            {
+                                a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity });
+                            }
+                            if self.recording && self.playing {
+                                self.record_note_on(pitch, velocity);
+                            }
+                        }
+                        KeyAction::OctaveChanged(o) => self.notice = format!("Octave: {o}"),
+                        KeyAction::VelocityChanged(v) => self.notice = format!("Velocity: {v}"),
+                        _ => {}
+                    }
+                }
+                Event::Keyboard(KbEvent::KeyReleased { physical_key, modifiers, .. }) => {
+                    self.kb_modifiers = modifiers;
+                    if self.kb.track_drum_modifier(physical_key, false) {
+                        return iced::Task::none();
+                    }
+                    if let KeyAction::NoteOff { pitch } = self.kb.handle_release(physical_key) {
+                        if let Some(tid) = self.selected_track
+                            && let Some(a) = &mut self.audio
+                        {
+                            a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
+                        }
+                        if self.recording_notes.contains_key(&pitch) {
+                            self.record_note_off(pitch);
+                        }
+                    }
+                }
+                Event::Window(WinEvent::Unfocused) => {
+                    self.kb_modifiers = iced::keyboard::Modifiers::empty();
+                    self.kb.release_all();
+                    self.recording_notes.clear();
+                    if let Some(a) = &mut self.audio {
+                        a.all_notes_off();
+                    }
+                }
+                _ => {}
+        }
+        iced::Task::none()
+    }
+
+    pub(crate) fn handle_frame_tick(&mut self) -> iced::Task<Message> {
+                if let Some(a) = &mut self.audio {
+                    a.reclaim_retired();
+                    if let Some(t) = a.poll_telemetry() {
+                        self.playhead_samples = t.playhead_samples;
+                        self.peak_l = t.master_peak_l.max(self.peak_l * 0.85);
+                        self.peak_r = t.master_peak_r.max(self.peak_r * 0.85);
+                        self.cpu_load = t.cpu_load;
+                        self.xruns = t.xruns;
+                    } else {
+                        self.peak_l *= 0.85;
+                        self.peak_r *= 0.85;
+                    }
+                    let info = a.info();
+                    self.status_line = format!(
+                        "{} {}kHz/{}f · {} p{}",
+                        info.host_name,
+                        info.sample_rate / 1000,
+                        info.requested_buffer,
+                        info.rt_policy,
+                        info.rt_priority
+                    );
+                }
+                // Pump main-thread callbacks, timers, throttled POSIX FDs, and X11 wrapper chrome.
+                let mut need_save = false;
+                let mut show_controls = false;
+                for host in self.clap_instances.values_mut() {
+                    for act in host.poll_editor() {
+                        match act {
+                            EditorAction::SaveState => need_save = true,
+                            EditorAction::ShowControls => show_controls = true,
+                            EditorAction::Closed => {}
+                        }
+                    }
+                }
+                if need_save {
+                    self.capture_all_clap_states();
+                    self.dirty = true;
+                    self.notice = "Captured plugin state".into();
+                }
+                if show_controls {
+                    self.drawer_open = true;
+                    if matches!(self.editor_mode, PanelMode::Minimized) {
+                        self.editor_mode = PanelMode::Docked;
+                    }
+                    self.drawer_tab = DrawerTab::Instrument;
+                }
+                // Auto-follow playhead in Timeline and/or Piano Roll during playback (page-turn catch)
+                if self.playing {
+                    let ph_tick = self.tempo_map.samples_to_tick(self.playhead_samples, self.sample_rate);
+                    let ph_beats = ph_tick.as_beats_f64() as f32;
+                    if self.timeline_follow_playhead {
+                        let vis_tl = self.timeline_visible_beats();
+                        if ph_beats < self.scroll_x_beats {
+                            self.scroll_x_beats = (ph_beats - 0.5).max(0.0);
+                            self.invalidate_timeline();
+                        } else if ph_beats > self.scroll_x_beats + vis_tl * 0.94 {
+                            self.scroll_x_beats = (ph_beats - vis_tl * 0.1).max(0.0);
+                            self.invalidate_timeline();
+                        }
+                    }
+                    if self.piano_follow_playhead
+                        && self.drawer_open
+                        && self.drawer_tab == DrawerTab::PianoRoll
+                        && let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+                        && let Some(track) = self.project.tracks.iter().find(|t| t.id == tid)
+                        && let Some(Clip::Midi { start, length, content_offset_ticks, .. }) = track.clips.iter().find(|c| c.id() == cid)
+                    {
+                        let rel_b = (ph_tick.0 - start.0 + content_offset_ticks.0) as f32 / daw_core::TICKS_PER_QUARTER as f32;
+                        let clip_b = (content_offset_ticks.0 + length.0) as f32 / daw_core::TICKS_PER_QUARTER as f32;
+                        if rel_b >= 0.0 && rel_b <= clip_b + 0.5 {
+                            let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                                self.inspector_w + 14.0
+                            } else {
+                                0.0
+                            };
+                            let avail_w = (self.win_size.width - insp - 104.0).max(200.0);
+                            let vis_pr = avail_w / self.piano_px_per_beat.max(1.0);
+                            if rel_b < self.piano_scroll_x_beats {
+                                self.piano_scroll_x_beats = (rel_b - 0.5).max(0.0);
+                            } else if rel_b > self.piano_scroll_x_beats + vis_pr * 0.94 {
+                                self.piano_scroll_x_beats = (rel_b - vis_pr * 0.1).max(0.0);
+                            }
+                        }
+                    }
+                }
+                // Always autosave into internal app data dir (with folder/file context) so startup
+                // always detects unsaved work — including legacy folder projects — with zero stray files.
+                if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {
+                    let dir = project_io::default_autosave_dir();
+                    let _ = project_io::autosave_recovery_with_context(
+                        &dir,
+                        &self.project,
+                        self.project_folder.as_deref(),
+                        self.project_file.as_deref(),
+                    );
+                    self.last_autosave = Instant::now();
+                }
+        iced::Task::none()
+    }
+}

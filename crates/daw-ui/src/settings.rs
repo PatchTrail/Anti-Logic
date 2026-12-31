@@ -69,7 +69,11 @@ pub(crate) fn render_settings<'a>(
             row![
                 text("Theme Preset:").size(11).color(theme::TEXT_SECONDARY),
                 theme_pick,
-                text("(or drop theme.json beside config.json)").size(9.5).color(theme::TEXT_MUTED),
+                button(text("Export theme.json").size(9.5))
+                    .style(theme::btn_neutral)
+                    .padding([3, 7])
+                    .on_press(Message::ExportThemeJson),
+                text("(editable beside config.json)").size(9.0).color(theme::TEXT_MUTED),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

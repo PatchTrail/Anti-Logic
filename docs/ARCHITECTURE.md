@@ -11,7 +11,7 @@ Anti-Logic is a native Rust Digital Audio Workstation split cleanly across six w
 | `daw-audio` | `cpal` / PipeWire (Linux) and WASAPI (Windows, *experimental / untested*) stream host with SPSC `rtrb` command, telemetry, and retired-object queues. |
 | `daw-plugins` | `CLAP` (`clack-host`) and `VST3` (`vst3-host`) hosting with real `TransportEvent` tempo/position/time-signature updates, state save/restore, and unified dark X11 editor wrapper chrome. |
 | `daw-scan` | Out-of-process plugin scanner executable so misbehaving third-party plugins cannot crash the DAW. |
-| `daw-ui` | `iced 0.14` (`wgpu` + `canvas`) desktop app (`anti-logic`): timeline + minimap, piano roll, automation, smart controls, `.alo` v2 ZIP archive I/O, `.mid` I/O, stem bounce, rolling autosave recovery, `keymap.json`, themes, `+Chords`, and optional `Models Folder` registry. |
+| `daw-ui` | `iced 0.14` (`wgpu` + `canvas`) desktop app (`anti-logic`): slim `main.rs` entrypoint + cohesive `app_devices.rs`, `app_io.rs`, `app_tracks.rs`, `app_canvas.rs` modules; timeline + minimap, piano roll, automation, smart controls, `.alo` v2 ZIP archive I/O, `.mid` I/O, stem bounce, rolling autosave recovery, `keymap.json`, themes + `theme.json` export, `+Chords`, and optional `Models Folder` registry. |
 
 ## Real-Time Safety Rules
 
@@ -20,7 +20,7 @@ Anti-Logic is a native Rust Digital Audio Workstation split cleanly across six w
    - Removed tracks and devices reclaim their preallocated slots (`32` tracks, `64` devices) inside `install_snapshot_rt` and send retired DSP objects back to the main thread over `retired_tx`.
    - Verified in CI by `cargo test -p daw-engine --features rt-check --test rt_check` using `assert_no_alloc::AllocDisabler`.
 2. **Undo/Redo consistency:** `TaktApp::hydrate_missing_devices()` tracks `(DeviceId, kind_tag)` across Undo/Redo and rebuilds any restored device's live processor before pushing the snapshot — without interrupting untouched tracks.
-3. **Sample-rate fidelity:** `TaktApp` reads the negotiated stream rate from `AudioHost::info().sample_rate` and passes it uniformly into snapshot compilation, DSP creation, plugin activation, audio decoding, and tick math.
+3. **Sample-rate fidelity:** `TaktApp` reads the negotiated stream rate from `AudioHost::info().sample_rate` and passes it uniformly into snapshot compilation, DSP creation, plugin activation, audio decoding, and tick math. Covered at both the engine level (`daw-engine`) and app/decode/snapshot level (`app_devices::tests::app_snapshot_and_audio_decode_match_at_44100_and_96000`).
 
 ## Persistence & Recovery
 
@@ -44,5 +44,4 @@ All future GPU-rendered outputs cache inside `neural_cache/` inside the `.alo` v
 - Live PipeWire audio-input / microphone recording.
 - Active ONNX / CUDA / ROCm / DirectML inference worker writing to `neural_cache/`.
 - LV2 plugin hosting (`lilv`).
-- Further modular decomposition of `crates/daw-ui/src/main.rs`.
 - First-Run interactive Spotlight Tutorial *(intentionally deferred until requested)*.

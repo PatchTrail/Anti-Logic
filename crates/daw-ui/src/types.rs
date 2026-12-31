@@ -270,6 +270,7 @@ pub(crate) enum Message {
     ConfirmDiscardAndQuit,
     CancelQuit,
     SetThemePreset(crate::config::ThemePreset),
+    ExportThemeJson,
     ImportMidiFile,
     ExportMidiFile,
     BounceStems,

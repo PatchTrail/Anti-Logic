@@ -1,0 +1,152 @@
+//! Project opening/closing, folder/asset reloading, unsaved-change confirmation
+//! continuation, and theme.json export helpers for `TaktApp`.
+
+use crate::*;
+
+impl TaktApp {
+    pub(crate) fn load_folder(&mut self, dir: &std::path::Path) {
+        match project_io::load_project_any(dir) {
+            Ok(loaded) => {
+                self.project = loaded.project;
+                self.project_folder = Some(loaded.folder.clone());
+                self.project_file = loaded.alo_file.clone();
+                let recent_entry = loaded.alo_file.clone().unwrap_or_else(|| loaded.folder.clone());
+                self.app_config.push_recent(recent_entry);
+                let _ = config::save_config(&self.app_config);
+                self.piano_scroll_x_beats = 0.0;
+                self.scroll_x_beats = 0.0;
+                self.recent_menu_open = false;
+                self.ids = self.project.next_id_gen();
+                self.undo.clear();
+                self.selected_track = self.project.tracks.first().map(|t| t.id);
+                self.selected_clip = self
+                    .project
+                    .tracks
+                    .first()
+                    .and_then(|t| t.clips.first())
+                    .map(|c| c.id());
+                self.selected_notes.clear();
+                self.piano_isolate_notes = false;
+                self.sync_drafts();
+                self.audio_assets.clear();
+                self.peaks.clear();
+                self.soundfonts.clear();
+                let folder = self.project_folder.clone().unwrap();
+                let mut load_warnings = loaded.missing_assets;
+                self.reload_assets_from_folder(&folder, &mut load_warnings);
+                self.hydrate_all_devices();
+                self.auto_frame_piano_roll();
+                self.push_snapshot();
+                self.invalidate_timeline();
+                self.dirty = false;
+                self.missing_assets = load_warnings.clone();
+                self.notice = if load_warnings.is_empty() {
+                    format!("Opened {}", dir.display())
+                } else {
+                    format!("Missing assets: {}", load_warnings.join(", "))
+                };
+            }
+            Err(e) => self.notice = format!("Open error: {e}"),
+        }
+    }
+
+    pub(crate) fn reload_assets_from_folder(&mut self, folder: &std::path::Path, warnings: &mut Vec<String>) {
+        for asset in self.project.assets.clone() {
+            if let Some(path) = project_io::resolve_asset_path(folder, &asset.location) {
+                match asset.kind {
+                    AssetKind::Audio { .. } => {
+                        match audio_files::decode_audio_file(&path, self.sample_rate) {
+                            Ok(dec) => {
+                                self.peaks.insert(asset.id, dec.peaks);
+                                self.audio_assets.insert(asset.id, dec.buffer);
+                            }
+                            Err(e) => warnings.push(e),
+                        }
+                    }
+                    AssetKind::SoundFont => match audio_files::load_soundfont(&path) {
+                        Ok(sf) => {
+                            self.soundfonts.insert(asset.id, sf);
+                        }
+                        Err(e) => warnings.push(e),
+                    },
+                }
+            } else if let AssetLocation::Project { path } = &asset.location {
+                warnings.push(path.clone());
+            }
+        }
+    }
+
+    pub(crate) fn force_new_project(&mut self) {
+        self.project = Project::new_starter();
+        self.project_folder = None;
+        self.project_file = None;
+        self.missing_assets.clear();
+        self.audio_assets.clear();
+        self.peaks.clear();
+        self.soundfonts.clear();
+        self.ids = self.project.next_id_gen();
+        self.undo.clear();
+        self.selected_track = self.project.tracks.first().map(|t| t.id);
+        self.selected_clip = self
+            .project
+            .tracks
+            .first()
+            .and_then(|t| t.clips.first())
+            .map(|c| c.id());
+        self.selected_notes.clear();
+        self.piano_isolate_notes = false;
+        self.sync_drafts();
+        self.hydrate_all_devices();
+        self.push_snapshot();
+        self.invalidate_timeline();
+        self.dirty = false;
+        self.notice = "New project created".into();
+    }
+
+    pub(crate) fn open_project_dialog(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Open Anti-Logic Project (.alo or project.json)")
+            .add_filter("Anti-Logic Projects", &["alo", "json"]);
+        if let Some(dir) = self
+            .project_file
+            .as_ref()
+            .and_then(|p| p.parent())
+            .or(self.project_folder.as_deref())
+        {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(file) = dlg.pick_file() {
+            self.load_folder(&file);
+        }
+    }
+
+    pub(crate) fn finish_pending_action(&mut self) -> iced::Task<Message> {
+        match self.pending_action.take() {
+            Some(PendingDiscardAction::Quit) => iced::exit(),
+            Some(PendingDiscardAction::NewProject) => {
+                self.force_new_project();
+                iced::Task::none()
+            }
+            Some(PendingDiscardAction::OpenDialog) => {
+                self.open_project_dialog();
+                iced::Task::none()
+            }
+            Some(PendingDiscardAction::OpenRecent(path)) => {
+                if path.exists() {
+                    self.load_folder(&path);
+                } else {
+                    self.notice = format!("Project not found: {}", path.display());
+                }
+                iced::Task::none()
+            }
+            None => iced::Task::none(),
+        }
+    }
+
+    pub(crate) fn export_theme_json_action(&mut self) {
+        match theme::export_theme_json(self.app_config.theme_preset) {
+            Ok(path) => self.notice = format!("Exported {}", path.display()),
+            Err(e) => self.notice = format!("Theme export failed: {e}"),
+        }
+    }
+}

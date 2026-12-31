@@ -686,10 +686,11 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                         Color::from_rgb(0.82, 0.82, 0.85)
                     },
                 );
-                if p % 12 == 0 {
+                if p % 12 == 0 && y + 10.0 <= vel_top {
+                    let ly = (y + (rh * 0.5 - 5.0).max(0.0)).min((vel_top - 10.5).max(RULER_H));
                     frame.fill_text(Text {
                         content: Self::note_name(p as u8),
-                        position: Point::new(6.0, y + (rh * 0.5 - 5.0).max(-1.0)),
+                        position: Point::new(6.0, ly),
                         color: Color::from_rgb(0.10, 0.10, 0.12),
                         size: 9.0.into(),
                         ..Text::default()
