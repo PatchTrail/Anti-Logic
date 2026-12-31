@@ -456,6 +456,10 @@ impl TaktApp {
             }
             Message::SelectMicDevice(name) => self.select_mic_device(name),
             Message::SetMicGainDb(db) => self.set_mic_gain_db(db),
+            Message::SetMicLatencyOffsetMs(ms) => {
+                self.app_config.mic_latency_offset_ms = ms.clamp(-100.0, 100.0);
+                let _ = config::save_config(&self.app_config);
+            }
             Message::ToggleMicMonitor => self.toggle_mic_monitor(),
             Message::ToggleLoopRecord => {
                 self.looper_open = true;

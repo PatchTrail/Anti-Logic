@@ -66,6 +66,38 @@ pub(crate) fn prepare_and_write_mic_take(
     })
 }
 
+/// Compute `(aligned_start_tick, source_offset_frames, source_length_frames)` for a recorded
+/// mic take after applying user-configured `offset_ms` latency compensation (`-100..=+100 ms`).
+pub(crate) fn align_mic_take_timing(
+    start_tick: Tick,
+    offset_ms: f32,
+    tempo_map: &TempoMap,
+    sample_rate: u32,
+    total_frames: u64,
+) -> (Tick, u64, u64) {
+    if total_frames == 0 || !offset_ms.is_finite() || offset_ms.abs() < 0.05 {
+        return (start_tick, 0, total_frames);
+    }
+    let sr = sample_rate.max(1) as f64;
+    let start_sample = tempo_map.tick_to_samples(start_tick, sample_rate) as i64;
+    let delta_samples = (offset_ms.clamp(-100.0, 100.0) as f64 * 0.001 * sr).round() as i64;
+    let shifted = start_sample + delta_samples;
+    if shifted >= 0 {
+        (
+            tempo_map.samples_to_tick(shifted as u64, sample_rate),
+            0,
+            total_frames,
+        )
+    } else {
+        let trim = (-shifted) as u64;
+        if trim >= total_frames {
+            (Tick::ZERO, total_frames.saturating_sub(1), 1)
+        } else {
+            (Tick::ZERO, trim, total_frames - trim)
+        }
+    }
+}
+
 impl TaktApp {
     pub(crate) fn refresh_mic_devices(&mut self) {
         let mut devs = vec!["System Default".to_string()];
@@ -90,6 +122,10 @@ impl TaktApp {
         let gain_lin = daw_core::db_to_linear(self.app_config.mic_input_gain_db);
         let mon_ring = self.audio.as_ref().map(|a| a.monitor_ring());
         if let Some(mr) = &mon_ring {
+            let target = self
+                .selected_track
+                .filter(|tid| self.project.tracks.iter().any(|t| t.id == *tid && t.instrument.is_none()));
+            mr.set_target_track(target);
             mr.set_enabled(self.mic_monitor_on);
             mr.set_gain_linear(1.0);
         }
@@ -225,6 +261,9 @@ impl TaktApp {
             });
 
         self.mic_rec_target_track = Some(target_tid);
+        if let Some(a) = &self.audio {
+            a.monitor_ring().set_target_track(Some(target_tid));
+        }
         self.mic_rec_start_tick = self.current_tick();
         self.mic_rec_buffer.clear();
         self.mic_live_bins.clear();
@@ -269,6 +308,12 @@ impl TaktApp {
         }
         self.mic_rec_active = false;
         self.mic_live_bins.clear();
+        if let Some(a) = &self.audio {
+            let fallback = self
+                .selected_track
+                .filter(|tid| self.project.tracks.iter().any(|t| t.id == *tid && t.instrument.is_none()));
+            a.monitor_ring().set_target_track(fallback);
+        }
         let dropped_delta = if let Some(rec) = &mut self.mic_input {
             rec.drain_into(Some(&mut self.mic_rec_buffer));
             rec.dropped_samples().saturating_sub(self.mic_rec_dropped)
@@ -349,14 +394,21 @@ impl TaktApp {
         self.audio_assets.insert(aid, prepared.buffer);
         self.peaks.insert(aid, prepared.peaks);
 
+        let (aligned_start, src_off, src_len) = align_mic_take_timing(
+            self.mic_rec_start_tick,
+            self.app_config.mic_latency_offset_ms,
+            &self.tempo_map,
+            self.sample_rate,
+            frames,
+        );
         if let Some(track) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
             track.clips.push(Clip::Audio {
                 id: cid,
                 name: format!("Mic Take {take_num}"),
-                start: self.mic_rec_start_tick,
+                start: aligned_start,
                 asset: aid,
-                source_offset: 0,
-                source_length: frames,
+                source_offset: src_off,
+                source_length: src_len,
                 fade_in_ticks: Tick::ZERO,
                 fade_out_ticks: Tick::ZERO,
                 fade_in_curve: AutomationCurve::Linear,
@@ -538,5 +590,30 @@ mod tests {
         }
         let hz = crossings as f32 * dst_sr as f32 / (end - start) as f32;
         assert!((hz - 440.0).abs() < 4.0, "expected ~440 Hz, got {hz:.2} Hz");
+    }
+
+    #[test]
+    fn align_mic_take_timing_handles_positive_negative_and_bar1_clamp() {
+        let tm = TempoMap::from_events(&[daw_core::TempoEvent {
+            tick: Tick::ZERO,
+            bpm: 120.0,
+        }]); // 1 beat = 0.5 s = 24,000 samples @ 48 kHz = 960 ticks
+        let sr = 48_000u32;
+        let frames = 48_000u64;
+        // Zero offset leaves take untouched.
+        assert_eq!(align_mic_take_timing(Tick(960), 0.0, &tm, sr, frames), (Tick(960), 0, frames));
+        // +50 ms shifts forward by ~96 ticks (0.05s / 0.5s * 960).
+        let (pos_t, pos_off, pos_len) = align_mic_take_timing(Tick(960), 50.0, &tm, sr, frames);
+        assert!((pos_t.0 - 1056).abs() <= 2, "got {}", pos_t.0);
+        assert_eq!((pos_off, pos_len), (0, frames));
+        // -50 ms from bar 1 (Tick 0) trims 2,400 leading samples cleanly.
+        let (clamp_t, clamp_off, clamp_len) = align_mic_take_timing(Tick::ZERO, -50.0, &tm, sr, frames);
+        assert_eq!(clamp_t, Tick::ZERO);
+        assert_eq!(clamp_off, 2_400);
+        assert_eq!(clamp_len, frames - 2_400);
+        // -50 ms from beat 2 shifts backward cleanly without trimming.
+        let (neg_t, neg_off, neg_len) = align_mic_take_timing(Tick(960), -50.0, &tm, sr, frames);
+        assert!((neg_t.0 - 864).abs() <= 2, "got {}", neg_t.0);
+        assert_eq!((neg_off, neg_len), (0, frames));
     }
 }

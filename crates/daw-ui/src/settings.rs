@@ -83,6 +83,20 @@ pub(crate) fn render_settings<'a>(
             .spacing(8)
             .align_y(Alignment::Center),
             row![
+                text(format!("Mic Latency Offset: {:+.1} ms", cfg.mic_latency_offset_ms))
+                    .size(10.5)
+                    .font(iced::Font::MONOSPACE)
+                    .color(theme::TEXT_SECONDARY)
+                    .width(Length::Fixed(215.0)),
+                iced::widget::slider(-100.0..=100.0, cfg.mic_latency_offset_ms, Message::SetMicLatencyOffsetMs)
+                    .step(1.0_f32)
+                    .width(Length::Fixed(180.0))
+                    .style(theme::slider_style(theme::LCD_TEAL)),
+                text("(shifts recorded takes)").size(9.0).color(theme::TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
                 text("Theme Preset:").size(11).color(theme::TEXT_SECONDARY),
                 theme_pick,
                 button(text("Export theme.json").size(9.5))

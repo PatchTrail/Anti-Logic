@@ -19,6 +19,11 @@ pub struct Vst3AudioProc {
     bufs: AudioBuffers,
     is_instrument: bool,
     latency: u32,
+    sample_rate: f64,
+    last_playing: Option<bool>,
+    last_tempo: f64,
+    last_ts_num: i32,
+    last_ts_den: i32,
 }
 
 impl Vst3AudioProc {
@@ -31,6 +36,11 @@ impl Vst3AudioProc {
             bufs,
             is_instrument,
             latency,
+            sample_rate: sample_rate.max(1) as f64,
+            last_playing: None,
+            last_tempo: 0.0,
+            last_ts_num: 4,
+            last_ts_den: 4,
         }
     }
 }
@@ -81,17 +91,46 @@ impl ExternalAudioProcessor for Vst3AudioProc {
         let _ = self.plugin.reset_processing();
     }
 
+    fn set_time_signature(&mut self, num: u16, den: u16) {
+        let n = num.max(1) as i32;
+        let d = match den {
+            1 | 2 | 4 | 8 | 16 | 32 => den as i32,
+            _ => 4,
+        };
+        if n != self.last_ts_num || d != self.last_ts_den {
+            self.last_ts_num = n;
+            self.last_ts_den = d;
+            let _ = self.plugin.set_time_signature(n, d);
+        }
+    }
+
     fn process(
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
-        _is_playing: bool,
-        _sample_pos: u64,
-        _tempo_bpm: f64,
+        is_playing: bool,
+        sample_pos: u64,
+        tempo_bpm: f64,
     ) {
         let n = left.len().min(right.len()).min(MAX_CHUNK_FRAMES);
         if n == 0 {
             return;
+        }
+        if self.last_playing != Some(is_playing) {
+            self.last_playing = Some(is_playing);
+            let _ = self.plugin.set_playing(is_playing);
+        }
+        let bpm = tempo_bpm.max(1.0);
+        if bpm.is_finite() && (bpm - self.last_tempo).abs() > 1e-4 {
+            self.last_tempo = bpm;
+            let _ = self.plugin.set_tempo(bpm);
+        }
+        let quarter_notes = (sample_pos as f64 / self.sample_rate) * bpm / 60.0;
+        if quarter_notes.is_finite() {
+            let _ = self.plugin.set_transport_position(vst3_host::TransportPosition {
+                samples: sample_pos as i64,
+                quarter_notes,
+            });
         }
         self.bufs.block_size = n;
         if !self.is_instrument && self.bufs.inputs.len() >= 2 {
@@ -331,14 +370,16 @@ mod tests {
             Vst3HostedInstance::load_split(hall, "vst3.hall", "Dragonfly Hall Reverb", false, 48_000, &[])
                 .expect("load Dragonfly Hall VST3");
         assert!(!fx.params(16).is_empty(), "Dragonfly Hall VST3 should expose params");
+        fx_proc.set_time_signature(3, 4);
         l[0] = 0.8;
         r[0] = 0.8;
         fx_proc.process(&mut l, &mut r, true, 0, 120.0);
+        fx_proc.set_time_signature(7, 8);
         let mut fx_energy = 0.0f32;
-        for _ in 0..8 {
+        for blk in 0..8u64 {
             l.fill(0.0);
             r.fill(0.0);
-            fx_proc.process(&mut l, &mut r, true, 0, 120.0);
+            fx_proc.process(&mut l, &mut r, true, (blk + 1) * MAX_CHUNK_FRAMES as u64, 140.0);
             fx_energy += l.iter().map(|s| s * s).sum::<f32>();
         }
         assert!(fx_energy > 1e-6, "Dragonfly Hall VST3 should produce reverb tail (energy={fx_energy})");

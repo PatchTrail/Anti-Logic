@@ -31,6 +31,7 @@ const MAX_PDC_FRAMES: usize = 16_384;
 const AUDIO_OVERLAP_FADE_MS: f32 = 4.0;
 const MONITOR_RING_CAP: usize = 8192; // power of two (~170 ms @ 48 kHz mono)
 const MONITOR_RING_MASK: usize = MONITOR_RING_CAP - 1;
+const NO_MONITOR_TRACK: u64 = u64::MAX;
 
 /// Fixed-size lock-free SPSC ring for headphone-safe live microphone monitoring.
 /// Safe across unlimited mic arm/disarm/device-switch cycles with zero mutexes and
@@ -41,6 +42,7 @@ pub struct MonitorRing {
     read: std::sync::atomic::AtomicUsize,
     enabled: AtomicBool,
     gain_bits: std::sync::atomic::AtomicU32,
+    target_track: std::sync::atomic::AtomicU64,
 }
 
 impl Default for MonitorRing {
@@ -61,7 +63,18 @@ impl MonitorRing {
             read: std::sync::atomic::AtomicUsize::new(0),
             enabled: AtomicBool::new(false),
             gain_bits: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            target_track: std::sync::atomic::AtomicU64::new(NO_MONITOR_TRACK),
         }
+    }
+
+    pub fn set_target_track(&self, track: Option<TrackId>) {
+        self.target_track
+            .store(track.map_or(NO_MONITOR_TRACK, |t| t.0), Ordering::Relaxed);
+    }
+
+    pub fn target_track(&self) -> Option<TrackId> {
+        let raw = self.target_track.load(Ordering::Relaxed);
+        (raw != NO_MONITOR_TRACK).then_some(TrackId(raw))
     }
 
     pub fn set_enabled(&self, on: bool) {
@@ -1060,11 +1073,17 @@ impl AudioEngine {
             // Clone Arc cheaply? Avoid atomic refcount bounce only minimally — Arc::clone is wait-free!
             // Even better: borrow via temporary Option::take to eliminate even Arc refcount ops!
             let snap_opt = self.snapshot.take();
+            let mut monitor_consumed_on_track = false;
             if let Some(ref snap) = snap_opt {
                 let tick_now = snap.tempo_map.samples_to_tick(cur_pos, snap.sample_rate);
                 let tempo_bpm = snap.tempo_map.bpm_at_tick(tick_now);
                 let sig_num = snap.time_sig_num.max(1) as u16;
                 let sig_den = snap.time_sig_den.max(1) as u16;
+                let mon_target_tid = self
+                    .monitor_ring
+                    .as_ref()
+                    .filter(|mr| mr.is_enabled())
+                    .and_then(|mr| mr.target_track());
 
                 for track in &snap.tracks {
                     self.track_buf_l[..frames].fill(0.0);
@@ -1214,6 +1233,26 @@ impl AudioEngine {
                         }
                     }
 
+                    // 4b. Route live headphone-safe mic monitor through the armed track's FX chain.
+                    if mon_target_tid == Some(track.id)
+                        && let Some(mring) = &self.monitor_ring
+                    {
+                        monitor_consumed_on_track = true;
+                        while mring.len() > 2048 {
+                            let _ = mring.pop();
+                        }
+                        let mon_gain = mring.gain_linear();
+                        for i in 0..frames {
+                            if let Some(s) = mring.pop() {
+                                let ms = (s * mon_gain).clamp(-1.0, 1.0);
+                                self.track_buf_l[i] += ms;
+                                self.track_buf_r[i] += ms;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+
                     // 5. Run insert effects chain.
                     for fx in &track.effects {
                         if fx.bypassed {
@@ -1348,21 +1387,23 @@ impl AudioEngine {
                 self.metronome_last_beat = -1;
             }
 
-            // 7b. Lock-free headphone-safe live microphone monitor (bounded latency, zero alloc).
+            // 7b. Lock-free headphone-safe live microphone monitor fallback (when no target track matched).
             if let Some(mring) = &self.monitor_ring {
                 if mring.is_enabled() {
-                    // Keep monitor queue latency bounded under clock drift between input and output devices.
-                    while mring.len() > 2048 {
-                        let _ = mring.pop();
-                    }
-                    let mon_gain = mring.gain_linear();
-                    for i in 0..frames {
-                        if let Some(s) = mring.pop() {
-                            let ms = (s * mon_gain).clamp(-1.0, 1.0);
-                            self.mix_buf_l[i] += ms;
-                            self.mix_buf_r[i] += ms;
-                        } else {
-                            break;
+                    if !monitor_consumed_on_track {
+                        // Keep monitor queue latency bounded under clock drift between input and output devices.
+                        while mring.len() > 2048 {
+                            let _ = mring.pop();
+                        }
+                        let mon_gain = mring.gain_linear();
+                        for i in 0..frames {
+                            if let Some(s) = mring.pop() {
+                                let ms = (s * mon_gain).clamp(-1.0, 1.0);
+                                self.mix_buf_l[i] += ms;
+                                self.mix_buf_r[i] += ms;
+                            } else {
+                                break;
+                            }
                         }
                     }
                 } else {
@@ -1524,6 +1565,69 @@ mod tests {
         eng.process_planar(&mut l, &mut r);
         let peak = l.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
         assert!(peak > 0.15, "monitor ON must pass live signal through (got {peak})");
+    }
+
+    #[test]
+    fn monitor_ring_routes_through_armed_track_fx_chain() {
+        let mut proj = Project::new_starter();
+        let tid = proj.tracks[0].id;
+        let fx_id = DeviceId(888);
+        proj.tracks[0].instrument = None;
+        proj.tracks[0].clips.clear();
+        proj.tracks[0].strip.gain_db = 0.0;
+        let fx_params = EffectParams::Drive {
+            amount: 0.0,
+            tone_hz: 18_000.0,
+            mix: 1.0,
+            output_db: 6.0,
+        };
+        proj.tracks[0].strip.effects.push(daw_core::Device {
+            id: fx_id,
+            bypassed: false,
+            kind: DeviceKind::BuiltinEffect(fx_params),
+        });
+        let snap = Arc::new(ArrangementSnapshot::compile(&proj, 48_000, &HashMap::new(), &HashMap::new()));
+
+        // First measure dry fallback (`target_track = None`).
+        let dry_ring = Arc::new(MonitorRing::new());
+        dry_ring.set_gain_linear(0.5);
+        dry_ring.set_target_track(None);
+        dry_ring.set_enabled(true);
+        let mut dry_eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        dry_eng.set_monitor_ring(dry_ring.clone());
+        dry_eng.set_snapshot_direct(snap.clone());
+        for _ in 0..128 {
+            dry_ring.push(0.2);
+        }
+        let mut dl = vec![0.0f32; 128];
+        let mut dr = vec![0.0f32; 128];
+        dry_eng.process_planar(&mut dl, &mut dr);
+        let dry_peak = dl.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+
+        // Now route through the armed track's +6 dB Drive FX chain.
+        let fx_ring = Arc::new(MonitorRing::new());
+        fx_ring.set_gain_linear(0.5);
+        fx_ring.set_target_track(Some(tid));
+        fx_ring.set_enabled(true);
+        let mut fx_eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        fx_eng.set_monitor_ring(fx_ring.clone());
+        fx_eng.set_snapshot_direct(snap);
+        fx_eng.install_processor_direct(
+            fx_id,
+            LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(fx_params, 48_000.0))),
+        );
+        for _ in 0..128 {
+            fx_ring.push(0.2);
+        }
+        let mut fl = vec![0.0f32; 128];
+        let mut fr = vec![0.0f32; 128];
+        fx_eng.process_planar(&mut fl, &mut fr);
+        let fx_peak = fl.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(
+            fx_peak > dry_peak * 1.4,
+            "expected FX-routed monitor peak ({fx_peak}) > 1.4 * dry ({dry_peak})"
+        );
+        assert!(fx_ring.is_empty());
     }
 
     #[test]
