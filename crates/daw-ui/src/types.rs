@@ -122,6 +122,14 @@ impl std::fmt::Display for SfPresetChoice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingDiscardAction {
+    Quit,
+    NewProject,
+    OpenDialog,
+    OpenRecent(std::path::PathBuf),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     // Transport
@@ -261,6 +269,13 @@ pub(crate) enum Message {
     ConfirmSaveAndQuit,
     ConfirmDiscardAndQuit,
     CancelQuit,
+    SetThemePreset(crate::config::ThemePreset),
+    ImportMidiFile,
+    ExportMidiFile,
+    BounceStems,
+    DismissMissingAssets,
+    ResetKeyMap,
+    UpdateKeyBinding(crate::keymap::ShortcutAction, String),
     // Automation
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),

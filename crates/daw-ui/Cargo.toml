@@ -25,6 +25,7 @@ rubato.workspace = true
 hound.workspace = true
 rustysynth.workspace = true
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+midly.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

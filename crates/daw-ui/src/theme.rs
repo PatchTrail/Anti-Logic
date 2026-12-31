@@ -54,19 +54,75 @@ pub fn track_color(index: u8) -> Color {
     TRACK_COLORS[index as usize % TRACK_COLORS.len()]
 }
 
-/// Custom global Iced theme so overlays, focus states, and menus share our dark charcoal palette.
-pub fn takt_theme() -> Theme {
-    Theme::custom(
-        "Anti-Logic Studio".to_string(),
-        iced::theme::Palette {
-            background: BG_ROOT,
-            text: TEXT_PRIMARY,
-            primary: ACCENT_BLUE,
-            success: ACCENT_GREEN,
-            warning: ACCENT_YELLOW,
-            danger: ACCENT_RED,
-        },
-    )
+/// Load an optional `<config_dir>/anti-logic/theme.json` palette override.
+#[derive(serde::Deserialize)]
+struct ThemeFileOverride {
+    name: Option<String>,
+    background: [f32; 3],
+    text: [f32; 3],
+    primary: [f32; 3],
+    success: [f32; 3],
+    warning: [f32; 3],
+    danger: [f32; 3],
+}
+
+fn rgb3(v: [f32; 3]) -> Color {
+    Color::from_rgb(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0))
+}
+
+/// Custom global Iced theme supporting built-in presets and an optional `theme.json` override.
+pub fn takt_theme_for(preset: crate::config::ThemePreset) -> Theme {
+    if let Some(p) = crate::config::config_path().map(|c| c.with_file_name("theme.json"))
+        && let Ok(raw) = std::fs::read_to_string(p)
+        && let Ok(ov) = serde_json::from_str::<ThemeFileOverride>(&raw)
+    {
+        return Theme::custom(
+            ov.name.unwrap_or_else(|| "Custom theme.json".into()),
+            iced::theme::Palette {
+                background: rgb3(ov.background),
+                text: rgb3(ov.text),
+                primary: rgb3(ov.primary),
+                success: rgb3(ov.success),
+                warning: rgb3(ov.warning),
+                danger: rgb3(ov.danger),
+            },
+        );
+    }
+    match preset {
+        crate::config::ThemePreset::LogicGraphite => Theme::custom(
+            "Anti-Logic Graphite".to_string(),
+            iced::theme::Palette {
+                background: BG_ROOT,
+                text: TEXT_PRIMARY,
+                primary: ACCENT_BLUE,
+                success: ACCENT_GREEN,
+                warning: ACCENT_YELLOW,
+                danger: ACCENT_RED,
+            },
+        ),
+        crate::config::ThemePreset::MidnightOled => Theme::custom(
+            "Anti-Logic Midnight OLED".to_string(),
+            iced::theme::Palette {
+                background: Color::from_rgb(0.03, 0.03, 0.04),
+                text: Color::from_rgb(0.95, 0.96, 0.98),
+                primary: Color::from_rgb(0.24, 0.62, 1.0),
+                success: Color::from_rgb(0.20, 0.85, 0.45),
+                warning: Color::from_rgb(0.98, 0.78, 0.18),
+                danger: Color::from_rgb(0.95, 0.28, 0.32),
+            },
+        ),
+        crate::config::ThemePreset::WarmAnalog => Theme::custom(
+            "Anti-Logic Warm Analog".to_string(),
+            iced::theme::Palette {
+                background: Color::from_rgb(0.115, 0.102, 0.094),
+                text: Color::from_rgb(0.945, 0.915, 0.865),
+                primary: Color::from_rgb(0.88, 0.56, 0.22),
+                success: Color::from_rgb(0.35, 0.76, 0.44),
+                warning: Color::from_rgb(0.96, 0.76, 0.24),
+                danger: Color::from_rgb(0.88, 0.31, 0.28),
+            },
+        ),
+    }
 }
 
 fn make_btn(

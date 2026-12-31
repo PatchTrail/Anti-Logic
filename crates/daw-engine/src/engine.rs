@@ -962,6 +962,8 @@ impl AudioEngine {
             if let Some(ref snap) = snap_opt {
                 let tick_now = snap.tempo_map.samples_to_tick(cur_pos, snap.sample_rate);
                 let tempo_bpm = snap.tempo_map.bpm_at_tick(tick_now);
+                let sig_num = snap.time_sig_num.max(1) as u16;
+                let sig_den = snap.time_sig_den.max(1) as u16;
 
                 for track in &snap.tracks {
                     self.track_buf_l[..frames].fill(0.0);
@@ -1051,6 +1053,7 @@ impl AudioEngine {
                                 }
                             }
                             DeviceDsp::External(ext) => {
+                                ext.set_time_signature(sig_num, sig_den);
                                 ext.process(
                                     &mut self.track_buf_l[..frames],
                                     &mut self.track_buf_r[..frames],
@@ -1124,13 +1127,16 @@ impl AudioEngine {
                                     &mut self.track_buf_r[..frames],
                                     sr_f,
                                 ),
-                                DeviceDsp::External(ext) => ext.process(
-                                    &mut self.track_buf_l[..frames],
-                                    &mut self.track_buf_r[..frames],
-                                    is_playing,
-                                    cur_pos,
-                                    tempo_bpm,
-                                ),
+                                DeviceDsp::External(ext) => {
+                                    ext.set_time_signature(sig_num, sig_den);
+                                    ext.process(
+                                        &mut self.track_buf_l[..frames],
+                                        &mut self.track_buf_r[..frames],
+                                        is_playing,
+                                        cur_pos,
+                                        tempo_bpm,
+                                    );
+                                }
                                 _ => {}
                             }
                         }
@@ -1192,13 +1198,16 @@ impl AudioEngine {
                                 &mut self.mix_buf_r[..frames],
                                 sr_f,
                             ),
-                            DeviceDsp::External(ext) => ext.process(
-                                &mut self.mix_buf_l[..frames],
-                                &mut self.mix_buf_r[..frames],
-                                is_playing,
-                                cur_pos,
-                                tempo_bpm,
-                            ),
+                            DeviceDsp::External(ext) => {
+                                ext.set_time_signature(sig_num, sig_den);
+                                ext.process(
+                                    &mut self.mix_buf_l[..frames],
+                                    &mut self.mix_buf_r[..frames],
+                                    is_playing,
+                                    cur_pos,
+                                    tempo_bpm,
+                                );
+                            }
                             _ => {}
                         }
                     }
@@ -1545,5 +1554,62 @@ mod tests {
                 "at {sr} Hz expected ~440 Hz, got {est_hz:.1} Hz"
             );
         }
+    }
+
+    #[test]
+    fn undo_after_track_delete_stays_audible_when_processor_rebuilt() {
+        let (mut cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
+        let (retired_tx, mut retired_rx) = rtrb::RingBuffer::new(32);
+        let p = Project::new_starter();
+        let dev_id = p.tracks[0].instrument.as_ref().unwrap().id;
+        let DeviceKind::BuiltinSynth(params) = p.tracks[0].instrument.as_ref().unwrap().kind else {
+            panic!();
+        };
+        let snap_full = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut p_empty = p.clone();
+        p_empty.tracks.clear();
+        let snap_empty = Arc::new(ArrangementSnapshot::compile(&p_empty, 48_000, &HashMap::new(), &HashMap::new()));
+
+        let mut eng = AudioEngine::new(
+            48_000,
+            Arc::new(AtomicBool::new(false)),
+            Some(cmd_rx),
+            None,
+            Some(retired_tx),
+        );
+        // 1. Delete track -> frees device slot on engine
+        cmd_tx.push(EngineCommand::InstallProcessor {
+            device: dev_id,
+            payload: LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, params))),
+        }).unwrap();
+        cmd_tx.push(EngineCommand::SetSnapshot(snap_full.clone())).unwrap();
+        cmd_tx.push(EngineCommand::SetSnapshot(snap_empty)).unwrap();
+        let mut l = vec![0.0f32; 4_096];
+        let mut r = vec![0.0f32; 4_096];
+        eng.process_planar(&mut l, &mut r);
+        while retired_rx.pop().is_ok() {}
+
+        // 2. Undo sending ONLY snapshot leaves the track silent (proves why UI must rebuild missing processors!)
+        cmd_tx.push(EngineCommand::SetSnapshot(snap_full.clone())).unwrap();
+        eng.seek(0);
+        eng.set_playing(true);
+        l.fill(0.0);
+        r.fill(0.0);
+        eng.process_planar(&mut l, &mut r);
+        let peak_without_rehydrate = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak_without_rehydrate < 1e-4, "without rehydrate, restored track is silent (got {peak_without_rehydrate})");
+
+        // 3. Reinstalling the missing processor before SetSnapshot restores audio cleanly!
+        cmd_tx.push(EngineCommand::InstallProcessor {
+            device: dev_id,
+            payload: LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, params))),
+        }).unwrap();
+        cmd_tx.push(EngineCommand::SetSnapshot(snap_full)).unwrap();
+        eng.seek(0);
+        l.fill(0.0);
+        r.fill(0.0);
+        eng.process_planar(&mut l, &mut r);
+        let peak_with_rehydrate = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak_with_rehydrate > 0.01, "expected restored track to be audible after rebuild (got {peak_with_rehydrate})");
     }
 }

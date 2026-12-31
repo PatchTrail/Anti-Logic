@@ -12,6 +12,7 @@ const BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024];
 
 pub(crate) fn render_settings<'a>(
     cfg: &'a AppConfig,
+    keymap: &'a crate::keymap::KeyMap,
     layout_name_draft: &'a str,
     plugin_path_draft: &'a str,
 ) -> Element<'a, Message> {
@@ -42,15 +43,32 @@ pub(crate) fn render_settings<'a>(
         .text_size(11)
         .width(Length::Fixed(110.0));
 
+    let theme_pick = pick_list(
+        crate::config::ThemePreset::ALL,
+        Some(cfg.theme_preset),
+        Message::SetThemePreset,
+    )
+    .style(theme::pick_list_style)
+    .menu_style(theme::menu_style)
+    .text_size(11)
+    .width(Length::Fixed(150.0));
+
     let audio_card = container(
         column![
-            text("AUDIO ENGINE (restart app to apply rate/buffer)").size(10).color(theme::LCD_TEAL),
+            text("AUDIO ENGINE & THEME (restart app to apply rate/buffer)").size(10).color(theme::LCD_TEAL),
             row![
                 text("Sample Rate (Hz):").size(11).color(theme::TEXT_SECONDARY),
                 sr_pick,
                 space::horizontal().width(Length::Fixed(12.0)),
                 text("Buffer Size (frames):").size(11).color(theme::TEXT_SECONDARY),
                 buf_pick,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text("Theme Preset:").size(11).color(theme::TEXT_SECONDARY),
+                theme_pick,
+                text("(or drop theme.json beside config.json)").size(9.5).color(theme::TEXT_MUTED),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -159,10 +177,43 @@ pub(crate) fn render_settings<'a>(
         .width(Length::Fill)
         .style(theme::card_style);
 
+    let mut keymap_col = column![
+        row![
+            text("KEYBOARD SHORTCUTS (keymap.json)").size(10).color(theme::LCD_TEAL),
+            space::horizontal(),
+            button(text("Reset Defaults").size(9.5))
+                .style(theme::btn_neutral)
+                .padding([3, 7])
+                .on_press(Message::ResetKeyMap),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(4);
+    for &act in crate::keymap::ShortcutAction::ALL {
+        let cur = keymap.binding(act).to_string();
+        keymap_col = keymap_col.push(
+            row![
+                text(act.label()).size(10.5).color(theme::TEXT_SECONDARY).width(Length::Fill),
+                text_input(act.default_binding(), &cur)
+                    .style(theme::text_input_style)
+                    .on_input(move |s| Message::UpdateKeyBinding(act, s))
+                    .size(10.5)
+                    .padding([2, 6])
+                    .width(Length::Fixed(110.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    let keymap_card = container(keymap_col)
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::card_style);
+
     container(
         column![
             header,
-            scrollable(column![audio_card, paths_card, layout_card].spacing(8).width(Length::Fill))
+            scrollable(column![audio_card, paths_card, layout_card, keymap_card].spacing(8).width(Length::Fill))
                 .style(theme::scrollable_style)
                 .height(Length::Fill),
         ]
@@ -171,7 +222,7 @@ pub(crate) fn render_settings<'a>(
     )
     .padding(14)
     .width(Length::Fixed(640.0))
-    .height(Length::Fixed(440.0))
+    .height(Length::Fixed(520.0))
     .style(theme::panel_style)
     .into()
 }

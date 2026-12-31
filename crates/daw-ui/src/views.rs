@@ -96,81 +96,75 @@ impl TaktApp {
         let lcd = container(
             row![
                 column![
-                    text("POSITION").size(8).color(theme::LCD_MUTED),
-                    text(bbt).size(14).font(iced::Font::MONOSPACE).color(theme::LCD_TEXT),
+                    text("POSITION").size(7.5).color(theme::LCD_MUTED),
+                    text(bbt).size(13).font(iced::Font::MONOSPACE).color(theme::LCD_TEXT),
                 ]
-                .width(Length::Fixed(88.0))
+                .width(Length::Fixed(78.0))
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
-                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
+                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
                 column![
-                    text("TEMPO").size(8).color(theme::LCD_MUTED),
+                    text("TEMPO").size(7.5).color(theme::LCD_MUTED),
                     text_input("BPM", &self.bpm_draft)
                         .style(theme::lcd_input_style)
                         .font(iced::Font::MONOSPACE)
                         .on_input(Message::BpmInputChanged)
                         .on_submit(Message::BpmCommit)
-                        .size(12)
-                        .padding([1, 4])
-                        .width(Length::Fixed(48.0)),
+                        .size(11.5)
+                        .padding([1, 3])
+                        .width(Length::Fixed(44.0)),
                 ]
-                .width(Length::Fixed(52.0))
+                .width(Length::Fixed(46.0))
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
                 column![
-                    text("SIG").size(8).color(theme::LCD_MUTED),
+                    text("SIG").size(7.5).color(theme::LCD_MUTED),
                     button(
                         text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
-                            .size(12)
+                            .size(11.5)
                             .font(iced::Font::MONOSPACE)
                             .color(theme::LCD_TEAL),
                     )
                     .style(theme::btn_ghost)
-                    .padding([0, 3])
+                    .padding([0, 2])
                     .on_press(Message::CycleTimeSig),
                 ]
-                .width(Length::Fixed(40.0))
+                .width(Length::Fixed(34.0))
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
-                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
+                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
                 column![
-                    text("CPU / XR").size(8).color(theme::LCD_MUTED),
+                    text("CPU / XR").size(7.5).color(theme::LCD_MUTED),
                     text(format!("{:5.1}% | {:<2}", self.cpu_load * 100.0, self.xruns))
-                        .size(10.5)
+                        .size(10)
                         .font(iced::Font::MONOSPACE)
                         .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::LCD_TEXT }),
                 ]
-                .width(Length::Fixed(86.0))
+                .width(Length::Fixed(74.0))
                 .spacing(2)
                 .align_x(iced::Alignment::Center),
-                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
+                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
                 column![
-                    text("NOTE").size(8).color(theme::LCD_MUTED),
+                    text("NOTE").size(7.5).color(theme::LCD_MUTED),
                     text(&self.last_note_label)
-                        .size(10.5)
+                        .size(10)
                         .font(iced::Font::MONOSPACE)
                         .color(theme::LCD_TEAL),
                 ]
-                .width(Length::Fixed(78.0))
+                .width(Length::Fixed(68.0))
                 .spacing(2)
                 .align_x(iced::Alignment::Center),
             ]
-            .spacing(10)
+            .spacing(6)
             .align_y(iced::Alignment::Center),
         )
-        .padding([4, 12])
+        .padding([3, 8])
         .style(theme::lcd_style);
 
         let right_controls = row![
-            container(text(format!("O{}", self.kb.octave)).size(10).font(iced::Font::MONOSPACE).color(theme::TEXT_MUTED)).width(Length::Fixed(18.0)),
-            button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::OctaveDown),
-            button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::OctaveUp),
-            container(text(format!("V{}", self.kb.velocity)).size(10).font(iced::Font::MONOSPACE).color(theme::TEXT_MUTED)).width(Length::Fixed(30.0)),
-            button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityDown),
-            button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityUp),
             icon_label_btn(
                 IconKind::Cycle,
-                "Looper",
+                "Loop",
                 if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
                 Message::ToggleLooperBar,
                 theme::btn_tab(self.looper_open),
@@ -182,15 +176,14 @@ impl TaktApp {
                 Message::ToggleKeysStrip,
                 theme::btn_tab(self.keys_strip_open),
             ),
-            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
-            icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 7]),
-            button(text("Settings").size(10.5))
+            icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 6]),
+            button(text("Prefs").size(10.5))
                 .style(theme::btn_tab(self.settings_open))
-                .padding([5, 8])
+                .padding([5, 7])
                 .on_press(Message::ToggleSettings),
             icon_label_btn(
                 IconKind::Help,
-                "Guide",
+                "?",
                 if self.manual_open { iced::Color::WHITE } else { theme::LCD_TEAL },
                 Message::ToggleManual,
                 if self.manual_open { theme::btn_blue } else { theme::btn_control },
@@ -204,10 +197,10 @@ impl TaktApp {
                 },
                 Message::ToggleInspector,
                 theme::btn_tab(self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized)),
-                [5, 7],
+                [5, 6],
             ),
         ]
-        .spacing(4)
+        .spacing(3)
         .align_y(iced::Alignment::Center);
 
         let topbar = container(
@@ -219,10 +212,10 @@ impl TaktApp {
                 space::horizontal(),
                 right_controls,
             ]
-            .spacing(10)
+            .spacing(6)
             .align_y(iced::Alignment::Center),
         )
-        .padding([6, 12])
+        .padding([5, 8])
         .width(Length::Fill)
         .style(theme::topbar_style);
 
@@ -486,41 +479,78 @@ impl TaktApp {
         let ed_portion = 1000u16.saturating_sub(tl_portion).max(180);
         let editor_docked = self.drawer_open && matches!(self.editor_mode, PanelMode::Docked);
 
-        let timeline_box = container(
-            column![
-                row![
-                    text(&self.project.name).size(11.5).color(theme::TEXT_PRIMARY),
-                    text("·").size(11).color(theme::TEXT_MUTED),
-                    text("Minimap: drag jump, right-click seek  |  Timeline: click lane = new clip, drag = move, right-click = clip menu")
-                        .size(9.5)
-                        .color(theme::TEXT_MUTED),
-                    space::horizontal(),
-                    button(text("Follow").size(10.0))
-                        .style(theme::btn_tab(self.timeline_follow_playhead))
-                        .padding([3, 7])
-                        .on_press(Message::ToggleTimelineFollow),
-                    button(text("Del Clip").size(10.5))
-                        .style(theme::btn_control)
-                        .padding([3, 8])
-                        .on_press(Message::DeleteSelectedClip),
-                    button(text("Fit").size(10.5)).style(theme::btn_control).padding([3, 8]).on_press(Message::FitTimeline),
-                    icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
-                    icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),
-                    icon_label_btn(
-                        IconKind::Drawer,
-                        if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { "Hide Editor" } else { "Editor" },
-                        if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
-                        Message::ToggleDrawer,
-                        theme::btn_tab(self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized)),
-                    ),
-                ]
-                .spacing(5)
-                .align_y(iced::Alignment::Center),
-                Element::from(overview_canvas).map(Message::Timeline),
-                Element::from(timeline_canvas).map(Message::Timeline),
+        let mut tl_col = column![
+            row![
+                text(&self.project.name).size(11.5).color(theme::TEXT_PRIMARY),
+                text("·").size(11).color(theme::TEXT_MUTED),
+                text("Minimap: drag jump, right-click seek  |  Right-click clip = menu / fades")
+                    .size(9.5)
+                    .color(theme::TEXT_MUTED),
+                space::horizontal(),
+                button(text("+MID").size(9.5))
+                    .style(theme::btn_control)
+                    .padding([3, 6])
+                    .on_press(Message::ImportMidiFile),
+                button(text("MID↗").size(9.5))
+                    .style(theme::btn_control)
+                    .padding([3, 6])
+                    .on_press(Message::ExportMidiFile),
+                button(text("Stems").size(9.5))
+                    .style(theme::btn_control)
+                    .padding([3, 6])
+                    .on_press(Message::BounceStems),
+                button(text("Follow").size(10.0))
+                    .style(theme::btn_tab(self.timeline_follow_playhead))
+                    .padding([3, 7])
+                    .on_press(Message::ToggleTimelineFollow),
+                button(text("Del Clip").size(10.5))
+                    .style(theme::btn_control)
+                    .padding([3, 8])
+                    .on_press(Message::DeleteSelectedClip),
+                button(text("Fit").size(10.5)).style(theme::btn_control).padding([3, 8]).on_press(Message::FitTimeline),
+                icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
+                icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),
+                icon_label_btn(
+                    IconKind::Drawer,
+                    if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { "Hide Editor" } else { "Editor" },
+                    if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    Message::ToggleDrawer,
+                    theme::btn_tab(self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized)),
+                ),
             ]
-            .spacing(5),
-        )
+            .spacing(5)
+            .align_y(iced::Alignment::Center),
+        ]
+        .spacing(5);
+        if !self.missing_assets.is_empty() {
+            tl_col = tl_col.push(
+                container(
+                    row![
+                        text(format!(
+                            "Missing asset(s): {} — project layout & clips preserved safely.",
+                            self.missing_assets.join(", ")
+                        ))
+                        .size(10.0)
+                        .color(theme::ACCENT_YELLOW),
+                        space::horizontal(),
+                        button(text("Dismiss").size(9.5))
+                            .style(theme::btn_neutral)
+                            .padding([2, 7])
+                            .on_press(Message::DismissMissingAssets),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .padding([4, 8])
+                .width(Length::Fill)
+                .style(theme::card_style),
+            );
+        }
+        tl_col = tl_col
+            .push(Element::from(overview_canvas).map(Message::Timeline))
+            .push(Element::from(timeline_canvas).map(Message::Timeline));
+
+        let timeline_box = container(tl_col)
         .padding(7)
         .width(Length::Fill)
         .height(if editor_docked { Length::FillPortion(tl_portion) } else { Length::Fill })
@@ -1039,7 +1069,23 @@ impl TaktApp {
                                 .spacing(5);
                                 if !loaded {
                                     card = card.push(
-                                        text("Plugin missing — saved state preserved safely.").size(10.5).color(theme::ACCENT_YELLOW),
+                                        container(
+                                            row![
+                                                text("Plugin not installed — saved state & parameters are preserved safely.")
+                                                    .size(10.0)
+                                                    .color(theme::ACCENT_YELLOW),
+                                                space::horizontal(),
+                                                button(text("Rescan").size(9.5))
+                                                    .style(theme::btn_control)
+                                                    .padding([3, 8])
+                                                    .on_press(Message::ScanClapPlugins),
+                                            ]
+                                            .spacing(8)
+                                            .align_y(iced::Alignment::Center),
+                                        )
+                                        .padding([6, 8])
+                                        .width(Length::Fill)
+                                        .style(theme::well_style),
                                     );
                                 } else if let Some(params) = self.clap_params.get(&dev_id) {
                                     let q = self.clap_param_filter.trim().to_lowercase();
@@ -1372,7 +1418,17 @@ impl TaktApp {
                                         ]
                                         .spacing(4);
                                         if !loaded {
-                                            card = card.push(text("Missing — state preserved").size(10).color(theme::ACCENT_YELLOW));
+                                            card = card.push(
+                                                row![
+                                                    text("Plugin missing — state preserved").size(10).color(theme::ACCENT_YELLOW),
+                                                    space::horizontal(),
+                                                    button(text("Rescan").size(9.5))
+                                                        .style(theme::btn_control)
+                                                        .padding([2, 7])
+                                                        .on_press(Message::ScanClapPlugins),
+                                                ]
+                                                .align_y(iced::Alignment::Center),
+                                            );
                                         } else if let Some(params) = self.clap_params.get(&fx_id) {
                                             for p in params.iter().take(6) {
                                                 let pid = p.id;
@@ -1585,18 +1641,39 @@ impl TaktApp {
             let held_now = self.kb.held_pitches();
             base_col = base_col.push(
                 container(
-                    Element::from(
-                        Canvas::new(KeysStripCanvas {
-                            octave: self.kb.octave,
-                            velocity: self.kb.velocity,
-                            held_pitches: held_now,
-                            accent: strip_accent,
-                            drum_labels,
-                        })
-                        .width(Length::Fill)
-                        .height(Length::Fixed(62.0)),
-                    )
-                    .map(Message::KeysStrip),
+                    row![
+                        column![
+                            row![
+                                text(format!("O{}", self.kb.octave)).size(9.5).font(iced::Font::MONOSPACE).color(theme::LCD_TEAL).width(Length::Fixed(18.0)),
+                                button(text("-").size(9.5)).style(theme::btn_control).padding([1, 5]).on_press(Message::OctaveDown),
+                                button(text("+").size(9.5)).style(theme::btn_control).padding([1, 5]).on_press(Message::OctaveUp),
+                            ]
+                            .spacing(2)
+                            .align_y(iced::Alignment::Center),
+                            row![
+                                text(format!("V{}", self.kb.velocity)).size(9.5).font(iced::Font::MONOSPACE).color(theme::TEXT_SECONDARY).width(Length::Fixed(28.0)),
+                                button(text("-").size(9.5)).style(theme::btn_control).padding([1, 4]).on_press(Message::VelocityDown),
+                                button(text("+").size(9.5)).style(theme::btn_control).padding([1, 4]).on_press(Message::VelocityUp),
+                            ]
+                            .spacing(2)
+                            .align_y(iced::Alignment::Center),
+                        ]
+                        .spacing(3),
+                        Element::from(
+                            Canvas::new(KeysStripCanvas {
+                                octave: self.kb.octave,
+                                velocity: self.kb.velocity,
+                                held_pitches: held_now,
+                                accent: strip_accent,
+                                drum_labels,
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fixed(62.0)),
+                        )
+                        .map(Message::KeysStrip),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
                 )
                 .padding([2, 8])
                 .width(Length::Fill)
@@ -1945,6 +2022,7 @@ impl TaktApp {
             layers = layers.push(
                 container(settings::render_settings(
                     &self.app_config,
+                    &self.keymap,
                     &self.layout_name_draft,
                     &self.plugin_path_draft,
                 ))
@@ -2018,12 +2096,14 @@ impl TaktApp {
         }
 
         if self.close_confirm_open {
+            let is_quit = matches!(self.pending_action, Some(PendingDiscardAction::Quit) | None);
             let card = container(
                 column![
                     text("UNSAVED CHANGES").size(13.0).color(theme::ACCENT_AMBER),
                     text(format!(
-                        "'{}' has unsaved changes. Save before closing Anti-Logic?",
-                        self.project.name
+                        "'{}' has unsaved changes. Save before {}?",
+                        self.project.name,
+                        if is_quit { "closing Anti-Logic" } else { "replacing the open project" }
                     ))
                     .size(11.5)
                     .color(theme::TEXT_SECONDARY),
@@ -2033,11 +2113,11 @@ impl TaktApp {
                             .padding([6, 12])
                             .on_press(Message::CancelQuit),
                         space::horizontal(),
-                        button(text("Discard & Quit").size(11.5))
+                        button(text(if is_quit { "Discard & Quit" } else { "Discard & Continue" }).size(11.5))
                             .style(theme::btn_red)
                             .padding([6, 12])
                             .on_press(Message::ConfirmDiscardAndQuit),
-                        button(text("Save & Quit").size(11.5))
+                        button(text(if is_quit { "Save & Quit" } else { "Save & Continue" }).size(11.5))
                             .style(theme::btn_blue)
                             .padding([6, 12])
                             .on_press(Message::ConfirmSaveAndQuit),

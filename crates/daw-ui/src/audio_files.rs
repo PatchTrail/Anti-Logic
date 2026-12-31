@@ -439,6 +439,82 @@ pub fn bounce_project_to_path(
     Ok(rep)
 }
 
+/// Bounce each audible track individually into numbered stem files (`01-track-name.<ext>`).
+#[allow(clippy::too_many_arguments)]
+pub fn bounce_project_stems(
+    project: &Project,
+    audio_assets: &HashMap<AssetId, AudioBuffer>,
+    soundfonts: &HashMap<AssetId, Arc<rustysynth::SoundFont>>,
+    device_latencies: &HashMap<DeviceId, u32>,
+    out_dir: &Path,
+    sample_rate: u32,
+    tail_secs: f32,
+    format_ext: &str,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("Create stem dir failed: {e}"))?;
+    let any_solo = project.any_solo();
+    let ext = format_ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = if ext.is_empty() { "wav".to_string() } else { ext };
+    let mut written = Vec::new();
+
+    for (idx, tr) in project.tracks.iter().enumerate() {
+        if tr.strip.muted || (any_solo && !tr.solo) {
+            continue;
+        }
+        let mut isolated = project.clone();
+        for t in &mut isolated.tracks {
+            t.solo = t.id == tr.id;
+            t.strip.muted = t.id != tr.id;
+        }
+        let safe_name: String = tr
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_ascii_lowercase();
+        let slug = if safe_name.is_empty() {
+            format!("track-{}", idx + 1)
+        } else {
+            safe_name
+        };
+        let dest = out_dir.join(format!("{:02}-{slug}.{ext}", idx + 1));
+        if ext == "wav" {
+            bounce_project_to_wav(
+                &isolated,
+                audio_assets,
+                soundfonts,
+                device_latencies,
+                &dest,
+                sample_rate,
+                tail_secs,
+            )?;
+        } else {
+            let tmp_wav = std::env::temp_dir().join(format!(
+                "anti-logic-stem-{}-{idx}.wav",
+                std::process::id()
+            ));
+            let res = bounce_project_to_wav(
+                &isolated,
+                audio_assets,
+                soundfonts,
+                device_latencies,
+                &tmp_wav,
+                sample_rate,
+                tail_secs,
+            )
+            .and_then(|_| transcode_wav_for_export(&tmp_wav, &dest));
+            let _ = std::fs::remove_file(&tmp_wav);
+            res?;
+        }
+        written.push(dest);
+    }
+    if written.is_empty() {
+        return Err("No audible tracks available to bounce as stems".into());
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +635,35 @@ mod tests {
             std::fs::read(&wav2).unwrap(),
             "two bounces of the same project must match byte-for-byte!"
         );
+    }
+
+    #[test]
+    fn bounce_stems_writes_one_file_per_audible_track() {
+        use daw_core::TrackId;
+        let mut proj = Project::new_starter();
+        let mut second = proj.tracks[0].clone();
+        second.id = TrackId(99);
+        second.name = "Muted Track".into();
+        second.strip.muted = true;
+        if let Some(inst) = &mut second.instrument {
+            inst.id = DeviceId(99);
+        }
+        proj.tracks.push(second);
+
+        let dir = tempfile::tempdir().unwrap();
+        let stems = bounce_project_stems(
+            &proj,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            dir.path(),
+            48_000,
+            0.25,
+            "wav",
+        )
+        .unwrap();
+        assert_eq!(stems.len(), 1);
+        assert!(stems[0].file_name().unwrap().to_string_lossy().starts_with("01-synth-lead"));
+        assert!(std::fs::metadata(&stems[0]).unwrap().len() > 1000);
     }
 }

@@ -14,6 +14,17 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub const PROJECT_FILE: &str = "project.json";
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const RECOVERY_FILE: &str = "recovery.json";
+pub const MAX_RECOVERY_BACKUPS: usize = 5;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryEnvelope {
+    pub recovery_version: u32,
+    #[serde(default)]
+    pub project_folder: Option<PathBuf>,
+    #[serde(default)]
+    pub alo_file: Option<PathBuf>,
+    pub project: Project,
+}
 pub const ASSETS_DIR: &str = "assets";
 pub const NEURAL_CACHE_DIR: &str = "neural_cache";
 pub const ALO_EXT: &str = "alo";
@@ -590,11 +601,40 @@ pub fn save_project_folder(folder: &Path, project: &Project) -> Result<(), Strin
 
 /// Autosave to a separate recovery file (always inside Anti-Logic's internal data dir for `.alo`
 /// so no stray recovery files appear next to the user's self-contained `.alo` file).
+#[cfg(test)]
 pub fn autosave_recovery(folder: &Path, project: &Project) -> Result<PathBuf, String> {
-    let json = project
-        .to_json()
+    autosave_recovery_with_context(folder, project, None, None)
+}
+
+/// Autosave a recovery snapshot preserving the active asset working folder and `.alo` path.
+pub fn autosave_recovery_with_context(
+    autosave_dir: &Path,
+    project: &Project,
+    project_folder: Option<&Path>,
+    alo_file: Option<&Path>,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(autosave_dir)
+        .map_err(|e| format!("Failed to create autosave dir: {e}"))?;
+    let env = RecoveryEnvelope {
+        recovery_version: 1,
+        project_folder: project_folder.map(Path::to_path_buf),
+        alo_file: alo_file.map(Path::to_path_buf),
+        project: project.clone(),
+    };
+    let json = serde_json::to_string_pretty(&env)
         .map_err(|e| format!("Failed to serialize autosave: {e}"))?;
-    let path = folder.join(RECOVERY_FILE);
+    let path = autosave_dir.join(RECOVERY_FILE);
+    // Keep up to MAX_RECOVERY_BACKUPS rolling snapshots (`recovery.bak.1`..`recovery.bak.5`).
+    if path.is_file() {
+        for idx in (1..MAX_RECOVERY_BACKUPS).rev() {
+            let src = autosave_dir.join(format!("recovery.bak.{idx}"));
+            let dst = autosave_dir.join(format!("recovery.bak.{}", idx + 1));
+            if src.is_file() {
+                let _ = fs::rename(&src, &dst);
+            }
+        }
+        let _ = fs::copy(&path, autosave_dir.join("recovery.bak.1"));
+    }
     write_file_atomic(&path, json.as_bytes())?;
     Ok(path)
 }
@@ -605,12 +645,28 @@ pub fn find_recovery_file(dir: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Load and validate a previously autosaved `recovery.json` snapshot.
-pub fn load_recovery(path: &Path) -> Result<Project, String> {
+/// Load a recovery envelope (supports both v1 envelopes with folder context and bare legacy `Project` JSON).
+pub fn load_recovery_envelope(path: &Path) -> Result<RecoveryEnvelope, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read recovery file: {e}"))?;
+    if let Ok(env) = serde_json::from_str::<RecoveryEnvelope>(&raw) {
+        env.project.validate()?;
+        validate_asset_paths(&env.project)?;
+        return Ok(env);
+    }
     let project = Project::from_json(&raw)?;
     validate_asset_paths(&project)?;
-    Ok(project)
+    Ok(RecoveryEnvelope {
+        recovery_version: 0,
+        project_folder: None,
+        alo_file: None,
+        project,
+    })
+}
+
+/// Load and validate a previously autosaved `recovery.json` snapshot.
+#[cfg(test)]
+pub fn load_recovery(path: &Path) -> Result<Project, String> {
+    load_recovery_envelope(path).map(|e| e.project)
 }
 
 /// Remove a `recovery.json` file (after recovering, discarding, or saving explicitly).
@@ -956,5 +1012,45 @@ mod tests {
 
         clear_recovery(&rec);
         assert!(find_recovery_file(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn rolling_autosave_keeps_last_five_backups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proj = Project::new_starter();
+        for i in 1..=7u32 {
+            proj.name = format!("Draft {i}");
+            autosave_recovery(tmp.path(), &proj).unwrap();
+        }
+        let cur = load_recovery(&tmp.path().join(RECOVERY_FILE)).unwrap();
+        assert_eq!(cur.name, "Draft 7");
+        assert_eq!(load_recovery(&tmp.path().join("recovery.bak.1")).unwrap().name, "Draft 6");
+        assert_eq!(load_recovery(&tmp.path().join("recovery.bak.5")).unwrap().name, "Draft 2");
+        assert!(!tmp.path().join("recovery.bak.6").exists());
+    }
+
+    #[test]
+    fn recovery_envelope_restores_folder_and_alo_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let asset_dir = tmp.path().join("session");
+        let alo_file = tmp.path().join("song.alo");
+        let mut proj = Project::new_starter();
+        proj.name = "Recovered Song".into();
+        let rec = autosave_recovery_with_context(
+            tmp.path(),
+            &proj,
+            Some(&asset_dir),
+            Some(&alo_file),
+        )
+        .unwrap();
+        let env = load_recovery_envelope(&rec).unwrap();
+        assert_eq!(env.project.name, "Recovered Song");
+        assert_eq!(env.project_folder.as_deref(), Some(asset_dir.as_path()));
+        assert_eq!(env.alo_file.as_deref(), Some(alo_file.as_path()));
+        // Legacy bare JSON recovery still loads cleanly
+        fs::write(&rec, proj.to_json().unwrap()).unwrap();
+        let legacy = load_recovery_envelope(&rec).unwrap();
+        assert_eq!(legacy.project.name, "Recovered Song");
+        assert!(legacy.project_folder.is_none());
     }
 }

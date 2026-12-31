@@ -38,8 +38,19 @@ fn audio_callback_path_is_zero_alloc() {
 fn live_queue_install_processor_is_zero_alloc() {
     use daw_core::{EffectParams, SynthParams};
     use daw_engine::{
-        BuiltinEffectDsp, DrumSampler, EngineCommand, LiveProcessorPayload, SubtractiveSynth,
+        BuiltinEffectDsp, DrumSampler, EngineCommand, ExternalAudioProcessor,
+        LiveProcessorPayload, SubtractiveSynth,
     };
+    struct DummyExt;
+    impl ExternalAudioProcessor for DummyExt {
+        fn note_on(&mut self, _p: u8, _v: u8) {}
+        fn note_off(&mut self, _p: u8) {}
+        fn pitch_bend(&mut self, _v: i16) {}
+        fn set_param(&mut self, _id: u32, _v: f64) {}
+        fn all_notes_off(&mut self) {}
+        fn reset(&mut self) {}
+        fn process(&mut self, _l: &mut [f32], _r: &mut [f32], _p: bool, _s: u64, _bpm: f64) {}
+    }
     let (mut cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
     let (retired_tx, mut retired_rx) = rtrb::RingBuffer::new(32);
     let project = Project::new_starter();
@@ -60,18 +71,20 @@ fn live_queue_install_processor_is_zero_alloc() {
     eng.set_snapshot_direct(snap.clone());
     eng.set_playing(true);
 
-    // Pre-build replacement processors off the RT thread
+    // Pre-build replacement processors off the RT thread (Synth, Drums, Effect, External)
     let s1 = LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, SynthParams::default())));
     let d1 = LiveProcessorPayload::Drums(Box::new(DrumSampler::new(48_000.0)));
     let e1 = LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
         EffectParams::Delay { time_ms: 250.0, feedback: 0.3, mix: 0.3 },
         48_000.0,
     )));
+    let x1 = LiveProcessorPayload::External(Box::new(DummyExt));
     let s2 = LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, SynthParams::default())));
 
     cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: s1 }).unwrap();
     cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: d1 }).unwrap();
     cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: e1 }).unwrap();
+    cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: x1 }).unwrap();
     cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: s2 }).unwrap();
     cmd_tx.push(EngineCommand::SetSnapshot(snap)).unwrap();
 
@@ -85,5 +98,5 @@ fn live_queue_install_processor_is_zero_alloc() {
     while retired_rx.pop().is_ok() {
         reclaimed += 1;
     }
-    assert!(reclaimed >= 4, "expected retired DSP objects on queue, got {reclaimed}");
+    assert!(reclaimed >= 5, "expected 5 retired DSP objects on queue, got {reclaimed}");
 }

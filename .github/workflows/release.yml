@@ -2,8 +2,11 @@ name: Release Builds (Linux & Windows)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -28,19 +31,23 @@ jobs:
           cargo test --workspace --exclude phase0-spikes
           cargo test -p daw-engine --features rt-check --test rt_check
       - name: Build Linux release binaries
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: cargo build --release -p daw-ui -p daw-scan
       - name: Package Linux archive
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p dist/anti-logic-linux-x86_64
           cp target/release/anti-logic target/release/daw-scan README.md docs/USER_MANUAL.md dist/anti-logic-linux-x86_64/
           cp -r scripts dist/anti-logic-linux-x86_64/
           tar -czf dist/anti-logic-${{ github.ref_name }}-linux-x86_64.tar.gz -C dist anti-logic-linux-x86_64
       - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           name: linux-x86_64
           path: dist/*.tar.gz
 
   build-windows:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

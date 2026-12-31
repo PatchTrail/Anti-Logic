@@ -18,11 +18,42 @@ pub struct SavedLayout {
 
 pub const MAX_RECENT_PROJECTS: usize = 10;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    LogicGraphite,
+    MidnightOled,
+    WarmAnalog,
+}
+
+impl ThemePreset {
+    pub const ALL: &'static [Self] = &[
+        Self::LogicGraphite,
+        Self::MidnightOled,
+        Self::WarmAnalog,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LogicGraphite => "Logic Graphite",
+            Self::MidnightOled => "Midnight OLED",
+            Self::WarmAnalog => "Warm Analog",
+        }
+    }
+}
+
+impl std::fmt::Display for ThemePreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub sample_rate: u32,
     pub buffer_size: u32,
+    pub theme_preset: ThemePreset,
     pub custom_clap_paths: Vec<PathBuf>,
     pub custom_vst3_paths: Vec<PathBuf>,
     pub export_dir: Option<PathBuf>,
@@ -49,6 +80,7 @@ impl Default for AppConfig {
         Self {
             sample_rate: 48_000,
             buffer_size: 128,
+            theme_preset: ThemePreset::LogicGraphite,
             custom_clap_paths: Vec::new(),
             custom_vst3_paths: Vec::new(),
             export_dir: None,

@@ -246,6 +246,8 @@ pub struct ClapAudioProc {
     is_instrument: bool,
     latency: u32,
     sample_rate: u32,
+    time_sig_num: u16,
+    time_sig_den: u16,
     steady_time: u64,
 }
 
@@ -300,6 +302,11 @@ impl ExternalAudioProcessor for ClapAudioProc {
         self.in_events.clear();
     }
 
+    fn set_time_signature(&mut self, num: u16, den: u16) {
+        self.time_sig_num = num.max(1);
+        self.time_sig_den = den.max(1);
+    }
+
     fn process(
         &mut self,
         left: &mut [f32],
@@ -352,7 +359,10 @@ impl ExternalAudioProcessor for ClapAudioProc {
         let bpm = tempo_bpm.max(1.0);
         let secs = sample_pos as f64 / sr;
         let beats = secs * bpm / 60.0;
-        let bar_num = (beats / 4.0).floor() as i32;
+        let sig_num = self.time_sig_num.max(1);
+        let sig_den = self.time_sig_den.max(1);
+        let beats_per_bar = (sig_num as f64 * 4.0 / sig_den as f64).max(1.0);
+        let bar_num = (beats / beats_per_bar).floor() as i32;
         let mut flags = TransportFlags::HAS_TEMPO
             | TransportFlags::HAS_BEATS_TIMELINE
             | TransportFlags::HAS_SECONDS_TIMELINE
@@ -371,10 +381,10 @@ impl ExternalAudioProcessor for ClapAudioProc {
             loop_end_beats: BeatTime::from_float(0.0),
             loop_start_seconds: SecondsTime::from_float(0.0),
             loop_end_seconds: SecondsTime::from_float(0.0),
-            bar_start: BeatTime::from_float(bar_num as f64 * 4.0),
+            bar_start: BeatTime::from_float(bar_num as f64 * beats_per_bar),
             bar_number: bar_num,
-            time_signature_numerator: 4,
-            time_signature_denominator: 4,
+            time_signature_numerator: sig_num,
+            time_signature_denominator: sig_den,
         };
         let res = started.process(
             &in_bufs,
@@ -492,6 +502,8 @@ impl ClapHostedInstance {
             is_instrument: self.is_instrument,
             latency,
             sample_rate: sample_rate.max(1),
+            time_sig_num: 4,
+            time_sig_den: 4,
             steady_time: 0,
         })
     }

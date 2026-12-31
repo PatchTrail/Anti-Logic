@@ -10,17 +10,20 @@ mod clap_browser;
 mod config;
 mod icons;
 mod keyboard;
+mod keymap;
 mod keys_strip;
 mod kit_library;
 mod kits;
 mod looper;
 mod manual;
+mod midi_io;
 mod piano_roll;
 mod project_io;
 mod settings;
 mod theme;
 mod timeline;
 mod types;
+mod v2_actions;
 mod views;
 mod widgets;
 
@@ -149,6 +152,8 @@ struct TaktApp {
     recent_menu_open: bool,
     clip_menu: Option<(TrackId, ClipId, f32, f32)>,
     app_config: config::AppConfig,
+    keymap: keymap::KeyMap,
+    missing_assets: Vec<String>,
     layout_name_draft: String,
     plugin_path_draft: String,
     keys_strip_open: bool,
@@ -189,7 +194,7 @@ struct TaktApp {
     sample_rate: u32,
     pending_recovery: Option<PathBuf>,
     close_confirm_open: bool,
-    pending_quit: bool,
+    pending_action: Option<PendingDiscardAction>,
     last_autosave: Instant,
     dirty: bool,
 }
@@ -299,6 +304,8 @@ impl TaktApp {
             metronome_on: false,
             quantize_idx: app_config.default_quantize_idx.min(looper::QUANTIZE_OPTIONS.len().saturating_sub(1)),
             app_config,
+            keymap: keymap::load_keymap(),
+            missing_assets: Vec::new(),
             layout_name_draft: String::new(),
             plugin_path_draft: String::new(),
             prev_melodic_oct: None,
@@ -338,7 +345,7 @@ impl TaktApp {
             sample_rate,
             pending_recovery,
             close_confirm_open: false,
-            pending_quit: false,
+            pending_action: None,
             last_autosave: Instant::now(),
             dirty: false,
         };
@@ -415,32 +422,13 @@ impl TaktApp {
                 self.soundfonts.clear();
                 let folder = self.project_folder.clone().unwrap();
                 let mut load_warnings = loaded.missing_assets;
-                for asset in self.project.assets.clone() {
-                    if let Some(path) = project_io::resolve_asset_path(&folder, &asset.location) {
-                        match asset.kind {
-                            AssetKind::Audio { .. } => {
-                                match audio_files::decode_audio_file(&path, self.sample_rate) {
-                                    Ok(dec) => {
-                                        self.peaks.insert(asset.id, dec.peaks);
-                                        self.audio_assets.insert(asset.id, dec.buffer);
-                                    }
-                                    Err(e) => load_warnings.push(e),
-                                }
-                            }
-                            AssetKind::SoundFont => match audio_files::load_soundfont(&path) {
-                                Ok(sf) => {
-                                    self.soundfonts.insert(asset.id, sf);
-                                }
-                                Err(e) => load_warnings.push(e),
-                            },
-                        }
-                    }
-                }
+                self.reload_assets_from_folder(&folder, &mut load_warnings);
                 self.hydrate_all_devices();
                 self.auto_frame_piano_roll();
                 self.push_snapshot();
                 self.invalidate_timeline();
                 self.dirty = false;
+                self.missing_assets = load_warnings.clone();
                 self.notice = if load_warnings.is_empty() {
                     format!("Opened {}", dir.display())
                 } else {
@@ -448,6 +436,234 @@ impl TaktApp {
                 };
             }
             Err(e) => self.notice = format!("Open error: {e}"),
+        }
+    }
+
+    fn reload_assets_from_folder(&mut self, folder: &std::path::Path, warnings: &mut Vec<String>) {
+        for asset in self.project.assets.clone() {
+            if let Some(path) = project_io::resolve_asset_path(folder, &asset.location) {
+                match asset.kind {
+                    AssetKind::Audio { .. } => {
+                        match audio_files::decode_audio_file(&path, self.sample_rate) {
+                            Ok(dec) => {
+                                self.peaks.insert(asset.id, dec.peaks);
+                                self.audio_assets.insert(asset.id, dec.buffer);
+                            }
+                            Err(e) => warnings.push(e),
+                        }
+                    }
+                    AssetKind::SoundFont => match audio_files::load_soundfont(&path) {
+                        Ok(sf) => {
+                            self.soundfonts.insert(asset.id, sf);
+                        }
+                        Err(e) => warnings.push(e),
+                    },
+                }
+            } else if let AssetLocation::Project { path } = &asset.location {
+                warnings.push(path.clone());
+            }
+        }
+    }
+
+    fn force_new_project(&mut self) {
+        self.project = Project::new_starter();
+        self.project_folder = None;
+        self.project_file = None;
+        self.missing_assets.clear();
+        self.audio_assets.clear();
+        self.peaks.clear();
+        self.soundfonts.clear();
+        self.ids = self.project.next_id_gen();
+        self.undo.clear();
+        self.selected_track = self.project.tracks.first().map(|t| t.id);
+        self.selected_clip = self
+            .project
+            .tracks
+            .first()
+            .and_then(|t| t.clips.first())
+            .map(|c| c.id());
+        self.selected_notes.clear();
+        self.piano_isolate_notes = false;
+        self.sync_drafts();
+        self.hydrate_all_devices();
+        self.push_snapshot();
+        self.invalidate_timeline();
+        self.dirty = false;
+        self.notice = "New project created".into();
+    }
+
+    fn open_project_dialog(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Open Anti-Logic Project (.alo or project.json)")
+            .add_filter("Anti-Logic Projects", &["alo", "json"]);
+        if let Some(dir) = self
+            .project_file
+            .as_ref()
+            .and_then(|p| p.parent())
+            .or(self.project_folder.as_deref())
+        {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(file) = dlg.pick_file() {
+            self.load_folder(&file);
+        }
+    }
+
+    fn finish_pending_action(&mut self) -> iced::Task<Message> {
+        match self.pending_action.take() {
+            Some(PendingDiscardAction::Quit) => iced::exit(),
+            Some(PendingDiscardAction::NewProject) => {
+                self.force_new_project();
+                iced::Task::none()
+            }
+            Some(PendingDiscardAction::OpenDialog) => {
+                self.open_project_dialog();
+                iced::Task::none()
+            }
+            Some(PendingDiscardAction::OpenRecent(path)) => {
+                if path.exists() {
+                    self.load_folder(&path);
+                } else {
+                    self.notice = format!("Project not found: {}", path.display());
+                }
+                iced::Task::none()
+            }
+            None => iced::Task::none(),
+        }
+    }
+
+    fn device_kind_tag(kind: &DeviceKind) -> u8 {
+        match kind {
+            DeviceKind::BuiltinSynth(_) => 0,
+            DeviceKind::DrumSampler { .. } => 1,
+            DeviceKind::SoundFont { .. } => 2,
+            DeviceKind::BuiltinEffect(_) => 3,
+            DeviceKind::Clap { .. } => 4,
+        }
+    }
+
+    fn project_device_kinds(project: &Project) -> HashMap<DeviceId, u8> {
+        let mut map = HashMap::new();
+        for t in &project.tracks {
+            if let Some(inst) = &t.instrument {
+                map.insert(inst.id, Self::device_kind_tag(&inst.kind));
+            }
+            for fx in &t.strip.effects {
+                map.insert(fx.id, Self::device_kind_tag(&fx.kind));
+            }
+        }
+        for fx in &project.master.effects {
+            map.insert(fx.id, Self::device_kind_tag(&fx.kind));
+        }
+        map
+    }
+
+    /// Reinstall live DSP processors ONLY for devices restored by Undo/Redo (or switched kind),
+    /// keeping every untouched track's live voices, delays, and plugin tails completely intact.
+    fn hydrate_missing_devices(&mut self, prev_kinds: &HashMap<DeviceId, u8>) {
+        let needs_rebuild = |dev: &Device| -> bool {
+            prev_kinds.get(&dev.id) != Some(&Self::device_kind_tag(&dev.kind))
+        };
+        let Some(a) = &mut self.audio else {
+            return;
+        };
+        for t in &self.project.tracks {
+            if let Some(inst) = &t.instrument
+                && needs_rebuild(inst)
+            {
+                match &inst.kind {
+                    DeviceKind::BuiltinSynth(p) => {
+                        a.install_processor(
+                            inst.id,
+                            LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
+                                self.sample_rate as f32,
+                                *p,
+                            ))),
+                        );
+                    }
+                    DeviceKind::DrumSampler { pads, pads_b, .. } => {
+                        let mut ds = DrumSampler::new(self.sample_rate as f32);
+                        ds.apply_pad_configs_bank(0, pads);
+                        ds.apply_pad_configs_bank(1, pads_b);
+                        for (bank_offset, bank_pads) in [(0usize, pads), (DRUM_PAD_COUNT, pads_b)] {
+                            for pad in bank_pads {
+                                if let Some(aid) = pad.asset
+                                    && let Some(buf) = self.audio_assets.get(&aid)
+                                {
+                                    ds.swap_pad_buffer(
+                                        bank_offset + pad.index as usize,
+                                        Some(PadBuffer {
+                                            left: buf.left.clone(),
+                                            right: buf.right.clone(),
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                        a.install_processor(inst.id, LiveProcessorPayload::Drums(Box::new(ds)));
+                    }
+                    DeviceKind::SoundFont { asset, bank, program, .. } => {
+                        if let Some(sf) = self.soundfonts.get(asset)
+                            && let Ok(synth) = audio_files::build_soundfont_synth(sf, self.sample_rate, *bank, *program)
+                        {
+                            a.install_processor(inst.id, LiveProcessorPayload::SoundFont(synth));
+                        }
+                    }
+                    DeviceKind::Clap { plugin_id, state, param_values, .. } => {
+                        if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
+                            && let Ok((hosted, params, proc)) =
+                                load_external_plugin(&meta, meta.is_instrument, self.sample_rate, state, param_values)
+                        {
+                            self.device_latencies.insert(inst.id, proc.latency_samples());
+                            a.install_processor(inst.id, LiveProcessorPayload::External(proc));
+                            self.clap_params.insert(inst.id, params);
+                            self.clap_instances.insert(inst.id, hosted);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for fx in &t.strip.effects {
+                if !needs_rebuild(fx) {
+                    continue;
+                }
+                match &fx.kind {
+                    DeviceKind::BuiltinEffect(p) => {
+                        a.install_processor(
+                            fx.id,
+                            LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                                *p,
+                                self.sample_rate as f32,
+                            ))),
+                        );
+                    }
+                    DeviceKind::Clap { plugin_id, state, param_values, .. } => {
+                        if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
+                            && let Ok((hosted, params, proc)) =
+                                load_external_plugin(&meta, false, self.sample_rate, state, param_values)
+                        {
+                            self.device_latencies.insert(fx.id, proc.latency_samples());
+                            a.install_processor(fx.id, LiveProcessorPayload::External(proc));
+                            self.clap_params.insert(fx.id, params);
+                            self.clap_instances.insert(fx.id, hosted);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for fx in &self.project.master.effects {
+            if needs_rebuild(fx)
+                && let DeviceKind::BuiltinEffect(p) = fx.kind
+            {
+                a.install_processor(
+                    fx.id,
+                    LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                        p,
+                        self.sample_rate as f32,
+                    ))),
+                );
+            }
         }
     }
 
@@ -1235,38 +1451,12 @@ impl TaktApp {
                 self.bpm_draft = format!("{:.0}", self.project.build_tempo_map().initial_bpm());
             }
             Message::NewProject => {
-                self.project = Project::new_starter();
-                self.project_folder = None;
-                self.ids = self.project.next_id_gen();
-                self.undo.clear();
-                self.selected_track = self.project.tracks.first().map(|t| t.id);
-                self.selected_clip = self
-                    .project
-                    .tracks
-                    .first()
-                    .and_then(|t| t.clips.first())
-                    .map(|c| c.id());
-                self.selected_notes.clear();
-                self.piano_isolate_notes = false;
-                self.sync_drafts();
-                // Pre-install synth processor off the audio thread before pushing snapshot.
-                if let Some(t) = self.project.tracks.first()
-                    && let Some(inst) = &t.instrument
-                    && let DeviceKind::BuiltinSynth(p) = inst.kind
-                    && let Some(a) = &mut self.audio
-                {
-                    a.install_processor(
-                        inst.id,
-                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
-                            self.sample_rate as f32,
-                            p,
-                        ))),
-                    );
+                if self.dirty {
+                    self.pending_action = Some(PendingDiscardAction::NewProject);
+                    self.close_confirm_open = true;
+                } else {
+                    self.force_new_project();
                 }
-                self.push_snapshot();
-                self.invalidate_timeline();
-                self.dirty = false;
-                self.notice = "New project created".into();
             }
             Message::SaveProject => {
                 self.capture_all_clap_states();
@@ -1286,13 +1476,12 @@ impl TaktApp {
                             }
                             self.dirty = false;
                             self.notice = format!("Saved self-contained {}", saved.display());
-                            if self.pending_quit {
-                                self.pending_quit = false;
-                                return iced::exit();
+                            if self.pending_action.is_some() {
+                                return self.finish_pending_action();
                             }
                         }
                         Err(e) => {
-                            self.pending_quit = false;
+                            self.pending_action = None;
                             self.notice = format!("Save error: {e}");
                         }
                     }
@@ -1306,13 +1495,12 @@ impl TaktApp {
                             }
                             self.dirty = false;
                             self.notice = format!("Saved legacy project {} (click .alo to pack self-contained .alo)", dir.display());
-                            if self.pending_quit {
-                                self.pending_quit = false;
-                                return iced::exit();
+                            if self.pending_action.is_some() {
+                                return self.finish_pending_action();
                             }
                         }
                         Err(e) => {
-                            self.pending_quit = false;
+                            self.pending_action = None;
                             self.notice = format!("Save error: {e}");
                         }
                     }
@@ -1357,34 +1545,25 @@ impl TaktApp {
                             }
                             self.dirty = false;
                             self.notice = format!("Saved self-contained {}", saved.display());
-                            if self.pending_quit {
-                                self.pending_quit = false;
-                                return iced::exit();
+                            if self.pending_action.is_some() {
+                                return self.finish_pending_action();
                             }
                         }
                         Err(e) => {
-                            self.pending_quit = false;
+                            self.pending_action = None;
                             self.notice = format!("Save error: {e}");
                         }
                     }
                 } else {
-                    self.pending_quit = false;
+                    self.pending_action = None;
                 }
             }
             Message::OpenProject => {
-                let mut dlg = rfd::FileDialog::new()
-                    .set_title("Open Anti-Logic Project (.alo or project.json)")
-                    .add_filter("Anti-Logic Projects", &["alo", "json"]);
-                if let Some(dir) = self
-                    .project_file
-                    .as_ref()
-                    .and_then(|p| p.parent())
-                    .or(self.project_folder.as_deref())
-                {
-                    dlg = dlg.set_directory(dir);
-                }
-                if let Some(file) = dlg.pick_file() {
-                    self.load_folder(&file);
+                if self.dirty {
+                    self.pending_action = Some(PendingDiscardAction::OpenDialog);
+                    self.close_confirm_open = true;
+                } else {
+                    self.open_project_dialog();
                 }
             }
             Message::ToggleRecentMenu => {
@@ -1392,7 +1571,10 @@ impl TaktApp {
             }
             Message::OpenRecentProject(path) => {
                 self.recent_menu_open = false;
-                if path.exists() {
+                if self.dirty {
+                    self.pending_action = Some(PendingDiscardAction::OpenRecent(path));
+                    self.close_confirm_open = true;
+                } else if path.exists() {
                     self.load_folder(&path);
                 } else {
                     self.notice = format!("Project not found: {}", path.display());
@@ -1650,7 +1832,9 @@ impl TaktApp {
                 AutomationMsg::EndDrag => self.undo.commit_group(&self.project),
             },
             Message::Undo => {
+                let prev = Self::project_device_kinds(&self.project);
                 if let Some(lbl) = self.undo.undo(&mut self.project) {
+                    self.hydrate_missing_devices(&prev);
                     self.sync_drafts();
                     self.push_snapshot();
                     self.invalidate_timeline();
@@ -1658,7 +1842,9 @@ impl TaktApp {
                 }
             }
             Message::Redo => {
+                let prev = Self::project_device_kinds(&self.project);
                 if let Some(lbl) = self.undo.redo(&mut self.project) {
+                    self.hydrate_missing_devices(&prev);
                     self.sync_drafts();
                     self.push_snapshot();
                     self.invalidate_timeline();
@@ -3012,9 +3198,11 @@ impl TaktApp {
             }
             Message::RecoverAutosave => {
                 if let Some(rec) = self.pending_recovery.take() {
-                    match project_io::load_recovery(&rec) {
-                        Ok(recovered) => {
-                            self.project = recovered;
+                    match project_io::load_recovery_envelope(&rec) {
+                        Ok(env) => {
+                            self.project = env.project;
+                            self.project_folder = env.project_folder;
+                            self.project_file = env.alo_file;
                             self.ids = self.project.next_id_gen();
                             self.undo.clear();
                             self.selected_track = self.project.tracks.first().map(|t| t.id);
@@ -3024,6 +3212,16 @@ impl TaktApp {
                                 .first()
                                 .and_then(|t| t.clips.first())
                                 .map(|c| c.id());
+                            self.audio_assets.clear();
+                            self.peaks.clear();
+                            self.soundfonts.clear();
+                            let mut warnings = Vec::new();
+                            if let Some(folder) = self.project_folder.clone() {
+                                self.reload_assets_from_folder(&folder, &mut warnings);
+                            } else if !self.project.assets.is_empty() {
+                                warnings.push("Original asset folder unknown".into());
+                            }
+                            self.missing_assets = warnings.clone();
                             self.hydrate_all_devices();
                             self.auto_frame_piano_roll();
                             self.sync_drafts();
@@ -3031,7 +3229,11 @@ impl TaktApp {
                             self.invalidate_timeline();
                             self.dirty = true;
                             project_io::clear_recovery(&rec);
-                            self.notice = format!("Recovered '{}'", self.project.name);
+                            self.notice = if warnings.is_empty() {
+                                format!("Recovered '{}'", self.project.name)
+                            } else {
+                                format!("Recovered '{}' (missing: {})", self.project.name, warnings.join(", "))
+                            };
                         }
                         Err(e) => {
                             self.notice = format!("Could not load recovery file: {e}");
@@ -3047,6 +3249,7 @@ impl TaktApp {
             }
             Message::WindowCloseRequested => {
                 if self.dirty {
+                    self.pending_action = Some(PendingDiscardAction::Quit);
                     self.close_confirm_open = true;
                 } else {
                     return iced::exit();
@@ -3054,7 +3257,9 @@ impl TaktApp {
             }
             Message::ConfirmSaveAndQuit => {
                 self.close_confirm_open = false;
-                self.pending_quit = true;
+                if self.pending_action.is_none() {
+                    self.pending_action = Some(PendingDiscardAction::Quit);
+                }
                 return self.update(Message::SaveProject);
             }
             Message::ConfirmDiscardAndQuit => {
@@ -3062,12 +3267,19 @@ impl TaktApp {
                 if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
                     project_io::clear_recovery(&rec);
                 }
-                return iced::exit();
+                return self.finish_pending_action();
             }
             Message::CancelQuit => {
                 self.close_confirm_open = false;
-                self.pending_quit = false;
+                self.pending_action = None;
             }
+            Message::SetThemePreset(preset) => self.set_theme_preset(preset),
+            Message::ImportMidiFile => self.import_midi_dialog(),
+            Message::ExportMidiFile => self.export_midi_dialog(),
+            Message::BounceStems => self.bounce_stems_dialog(),
+            Message::DismissMissingAssets => self.missing_assets.clear(),
+            Message::ResetKeyMap => self.reset_keymap(),
+            Message::UpdateKeyBinding(act, spec) => self.update_key_binding(act, spec),
             Message::DuplicateClip(tid, cid) => {
                 self.clip_menu = None;
                 let before = self.project.clone();
@@ -3705,8 +3917,13 @@ impl TaktApp {
                 Event::Keyboard(KbEvent::ModifiersChanged(m)) => {
                     self.kb_modifiers = m;
                 }
-                Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, modifiers, .. }) => {
+                Event::Keyboard(KbEvent::KeyPressed { key, physical_key, repeat, modifiers, .. }) => {
                     self.kb_modifiers = modifiers;
+                    if self.kb.enabled && !repeat {
+                        if let Some(m) = self.match_keymap_message(&key, modifiers) {
+                            return self.update(m);
+                        }
+                    }
                     if self.kb.enabled && !repeat && modifiers.control() && !modifiers.alt() {
                         if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyI) = physical_key
                             && self.drawer_open
@@ -3946,16 +4163,16 @@ impl TaktApp {
                         }
                     }
                 }
-                // Periodic autosave always goes to internal app data dir for `.alo` so zero stray files appear beside it.
+                // Always autosave into internal app data dir (with folder/file context) so startup
+                // always detects unsaved work — including legacy folder projects — with zero stray files.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {
-                    let dir = if self.project_file.is_some() {
-                        project_io::default_autosave_dir()
-                    } else {
-                        self.project_folder
-                            .clone()
-                            .unwrap_or_else(project_io::default_autosave_dir)
-                    };
-                    let _ = project_io::autosave_recovery(&dir, &self.project);
+                    let dir = project_io::default_autosave_dir();
+                    let _ = project_io::autosave_recovery_with_context(
+                        &dir,
+                        &self.project,
+                        self.project_folder.as_deref(),
+                        self.project_file.as_deref(),
+                    );
                     self.last_autosave = Instant::now();
                 }
             }
@@ -4063,6 +4280,6 @@ fn main() -> iced::Result {
     })
     .subscription(TaktApp::subscription)
     .window(win)
-    .theme(|_: &TaktApp| theme::takt_theme())
+    .theme(|app: &TaktApp| theme::takt_theme_for(app.app_config.theme_preset))
     .run()
 }
