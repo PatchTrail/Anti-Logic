@@ -1,4 +1,4 @@
-# Anti-Logic User Manual (v1.8.0)
+# Anti-Logic User Manual (v1.8.2)
 
 Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW inspired by Logic Pro's dark studio workflow. No expensive MIDI hardware required.
 
@@ -14,7 +14,7 @@ Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW ins
 Anti-Logic is organized into a single dark studio window:
 
 - **Top Control Bar:**
-  - **Left:** Project actions (`New`, `Open`, **`Recent`**, `Save`, **`.alo`**, `Import Audio`, `Bounce WAV`), `Undo`/`Redo`, and **`Plugins (N)`** (CLAP & VST3 browser).
+  - **Left:** Project actions (`New`, `Open`, **`Recent`**, `Save`, **`.alo`**, `Import Audio`, `Bounce WAV`), `Undo`/`Redo`, and **`Plugins (N)`** (CLAP & VST3 browser). Saved `.alo` files are self-contained ZIP archives containing `manifest.json`, `project.json`, embedded `assets/`, and future `neural_cache/` with zero stray files beside your song (legacy v1 plain-JSON `.alo` files and `project.json` folders still open automatically).
   - **Center:** Transport (`Rewind`, `Stop`, `Play/Pause`, `Record`, `Cycle`, **`Click`** metronome) + recessed **LCD** (`POSITION`, `TEMPO`, `SIG`, `CPU / XR`, live `NOTE`).
   - **Right:** Musical Typing Octave (`O-`/`O+`), Velocity (`V-`/`V+`), **`Looper`** strip toggle, **`Keys`** strip toggle, **`!`** Panic (All-Notes-Off), **`Guide`** in-app manual, and Inspector toggle.
 - **Left Inspector:** Track selector, **`+ Add Track...`**, track name, **`Instrument`** switcher, Mute (`M` blue) / Solo (`S` yellow), Volume fader, Pan slider, and 16-segment **Master Output** LED meter.

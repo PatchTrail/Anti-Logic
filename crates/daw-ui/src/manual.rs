@@ -138,7 +138,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             bullet("CLAP Plugin Browser", "Click 'CLAP' in the Control Bar to scan and open the Plugin Browser modal with one-click + New Track, Use on Track, + Track FX, and + Master FX buttons. Use the filter box and All (N) toggle inside Instrument & FX to tune deep plugin parameters."),
             bullet("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to adjust Master Gain/Pan and insert or edit master-bus effects."),
             bullet("Panic (! Button)", "Immediately silences all stuck notes and clears held typing keys. Losing window focus also triggers automatic All-Notes-Off."),
-            bullet("Project Files (.alo & Legacy)", "Save projects as validated single-file .alo files (magic header, version, FNV-64 checksum, path safety checks) via the '.alo' button, or open existing .alo files and legacy project.json folders from Open or Recent."),
+            bullet("Project Files (.alo & Legacy)", "Saved .alo files are self-contained ZIP archives bundling manifest.json, project.json, assets/, and future neural_cache/ with zero stray sidecar files (FNV-64 checksum + path safety checks). Older v1 plain-JSON .alo files and project.json folders still open automatically."),
             bullet("Open a Project (CLI)", "anti-logic --open /path/to/MySong.alo  (or legacy ProjectFolder)"),
             bullet("Headless WAV Bounce", "anti-logic --bounce /path/to/ProjectFolder /path/to/output.wav"),
             bullet("Real-Time Soak Test", "anti-logic --headless-soak 15"),

@@ -6,9 +6,11 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.8.0)
+## Highlights (v1.8.2)
 
-- **Validated `.alo` Project Format**: Single-file `.alo` projects with `"format": "anti-logic-project"`, format version check, canonical FNV-64 integrity checksum, `../` asset path-traversal guards, atomic write, and Linux MIME type (`scripts/anti-logic.xml` / `.desktop`). Click **`.alo`** to Save As `.alo`; **`Open`** and `--open` accept both `.alo` files and legacy `project.json` folders (copying referenced project assets cleanly when migrating).
+- **Self-Contained `.alo` v2 Project Archive**: Every saved `.alo` is now a single portable ZIP archive (`PK\x03\x04`) bundling `manifest.json`, `project.json`, all embedded `assets/`, and future `neural_cache/` renders (lossless `Stored` for compressed audio, `Deflated` for WAV/JSON) — **zero stray folders or recovery files** next to your song! Enforces `../` zip-slip rejection and per-file FNV-64 checksums (raw-byte `project.json` check immune to float drift). Seamlessly opens legacy v1 plain-JSON `.alo` files and `project.json` folders too.
+
+- **Validated `.alo` Project Format & Dual `Follow` (v1.8.0–v1.8.1)**:
 - **Recent Projects Menu**: Up to 10 recent `.alo` files / legacy folders persisted in `config.json`, accessible from **`Recent`** in the topbar with `ALO` / `LEGACY` badges.
 - **Piano Roll Horizontal Scroll + Dual `Follow` Playhead Catch**: Pan left/right across long clips with **`Shift + Wheel`**, horizontal trackpad scroll, or the draggable **bottom scrollbar** beneath Pitch Bend. Toggle **`Follow`** independently in **both** the **Timeline** and **Piano Roll** toolbars to page-turn during playback.
 - **Custom Plugin Folders Wired**: User-configured CLAP and VST3 paths from **`Settings`** now feed directly into `daw-scan` out-of-process discovery.

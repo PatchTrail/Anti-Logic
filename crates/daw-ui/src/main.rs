@@ -1133,12 +1133,16 @@ impl TaktApp {
                 if let Some(alo_path) = self.project_file.clone() {
                     match project_io::save_alo_file(&alo_path, &self.project, self.project_folder.as_deref()) {
                         Ok(saved) => {
-                            self.project_folder = saved.parent().map(PathBuf::from);
+                            // Keep `self.project_folder` as the private session dir so future imports
+                            // and neural cache files never scatter stray folders beside the `.alo`.
+                            if self.project_folder.is_none() {
+                                self.project_folder = project_io::create_session_dir(&saved.display().to_string()).ok();
+                            }
                             self.project_file = Some(saved.clone());
                             self.app_config.push_recent(saved.clone());
                             let _ = config::save_config(&self.app_config);
                             self.dirty = false;
-                            self.notice = format!("Saved {}", saved.display());
+                            self.notice = format!("Saved self-contained {}", saved.display());
                         }
                         Err(e) => self.notice = format!("Save error: {e}"),
                     }
@@ -1148,7 +1152,7 @@ impl TaktApp {
                             self.app_config.push_recent(dir.clone());
                             let _ = config::save_config(&self.app_config);
                             self.dirty = false;
-                            self.notice = format!("Saved legacy project {} (click .alo to save as .alo)", dir.display());
+                            self.notice = format!("Saved legacy project {} (click .alo to pack self-contained .alo)", dir.display());
                         }
                         Err(e) => self.notice = format!("Save error: {e}"),
                     }
@@ -1167,22 +1171,29 @@ impl TaktApp {
                         .trim_matches('-')
                 );
                 let mut dlg = rfd::FileDialog::new()
-                    .set_title("Save Anti-Logic Project (.alo)")
+                    .set_title("Save Self-Contained Project (.alo)")
                     .add_filter("Anti-Logic Project (.alo)", &["alo"])
                     .set_file_name(if default_name == ".alo" { "Untitled.alo".to_string() } else { default_name });
-                if let Some(dir) = &self.project_folder {
+                if let Some(dir) = self
+                    .project_file
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .or(self.project_folder.as_deref())
+                {
                     dlg = dlg.set_directory(dir);
                 }
                 if let Some(path) = dlg.save_file() {
                     self.capture_all_clap_states();
                     match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
                         Ok(saved) => {
-                            self.project_folder = saved.parent().map(PathBuf::from);
+                            if self.project_folder.is_none() {
+                                self.project_folder = project_io::create_session_dir(&saved.display().to_string()).ok();
+                            }
                             self.project_file = Some(saved.clone());
                             self.app_config.push_recent(saved.clone());
                             let _ = config::save_config(&self.app_config);
                             self.dirty = false;
-                            self.notice = format!("Saved {}", saved.display());
+                            self.notice = format!("Saved self-contained {}", saved.display());
                         }
                         Err(e) => self.notice = format!("Save error: {e}"),
                     }
@@ -1192,7 +1203,12 @@ impl TaktApp {
                 let mut dlg = rfd::FileDialog::new()
                     .set_title("Open Anti-Logic Project (.alo or project.json)")
                     .add_filter("Anti-Logic Projects", &["alo", "json"]);
-                if let Some(dir) = &self.project_folder {
+                if let Some(dir) = self
+                    .project_file
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .or(self.project_folder.as_deref())
+                {
                     dlg = dlg.set_directory(dir);
                 }
                 if let Some(file) = dlg.pick_file() {
@@ -1224,6 +1240,9 @@ impl TaktApp {
                         Ok(decoded) => {
                             let before = self.project.clone();
                             let aid = self.ids.asset();
+                            if self.project_folder.is_none() {
+                                self.project_folder = project_io::create_session_dir("unsaved").ok();
+                            }
                             let loc = if let Some(dir) = &self.project_folder {
                                 match project_io::copy_asset_into_project(dir, &src) {
                                     Ok(rel) => AssetLocation::Project { path: rel },
@@ -1753,6 +1772,9 @@ impl TaktApp {
                         Ok(sf) => {
                             let before = self.project.clone();
                             let aid = self.ids.asset();
+                            if self.project_folder.is_none() {
+                                self.project_folder = project_io::create_session_dir("unsaved").ok();
+                            }
                             let loc = if let Some(dir) = &self.project_folder {
                                 match project_io::copy_asset_into_project(dir, &src) {
                                     Ok(rel) => AssetLocation::Project { path: rel },
@@ -3204,12 +3226,15 @@ impl TaktApp {
                         }
                     }
                 }
-                // Periodic autosave to separate recovery file every 20 seconds when dirty.
+                // Periodic autosave always goes to internal app data dir for `.alo` so zero stray files appear beside it.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {
-                    let dir = self
-                        .project_folder
-                        .clone()
-                        .unwrap_or_else(project_io::default_autosave_dir);
+                    let dir = if self.project_file.is_some() {
+                        project_io::default_autosave_dir()
+                    } else {
+                        self.project_folder
+                            .clone()
+                            .unwrap_or_else(project_io::default_autosave_dir)
+                    };
                     let _ = project_io::autosave_recovery(&dir, &self.project);
                     self.last_autosave = Instant::now();
                 }
