@@ -599,6 +599,27 @@ pub fn autosave_recovery(folder: &Path, project: &Project) -> Result<PathBuf, St
     Ok(path)
 }
 
+/// Return the path to an existing `recovery.json` inside `dir`, if present.
+pub fn find_recovery_file(dir: &Path) -> Option<PathBuf> {
+    let p = dir.join(RECOVERY_FILE);
+    p.is_file().then_some(p)
+}
+
+/// Load and validate a previously autosaved `recovery.json` snapshot.
+pub fn load_recovery(path: &Path) -> Result<Project, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read recovery file: {e}"))?;
+    let project = Project::from_json(&raw)?;
+    validate_asset_paths(&project)?;
+    Ok(project)
+}
+
+/// Remove a `recovery.json` file (after recovering, discarding, or saving explicitly).
+pub fn clear_recovery(path: &Path) {
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
 pub fn default_autosave_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         PathBuf::from(xdg).join("anti-logic").join("autosave")
@@ -918,5 +939,22 @@ mod tests {
             },
         });
         assert!(save_alo_file(&tmp.path().join("bad.alo"), &bad_proj, None).unwrap_err().contains("traversal"));
+    }
+
+    #[test]
+    fn recovery_file_found_loaded_and_discarded() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(find_recovery_file(tmp.path()).is_none());
+
+        let mut proj = Project::new_starter();
+        proj.name = "Unsaved Work".into();
+        let rec = autosave_recovery(tmp.path(), &proj).unwrap();
+        assert_eq!(find_recovery_file(tmp.path()).as_deref(), Some(rec.as_path()));
+
+        let loaded = load_recovery(&rec).unwrap();
+        assert_eq!(loaded.name, "Unsaved Work");
+
+        clear_recovery(&rec);
+        assert!(find_recovery_file(tmp.path()).is_none());
     }
 }

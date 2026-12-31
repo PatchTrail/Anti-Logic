@@ -23,6 +23,10 @@ jobs:
             libwayland-dev libgtk-3-dev libvulkan-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Run workspace unit tests & RT zero-alloc checks
+        run: |
+          cargo test --workspace --exclude phase0-spikes
+          cargo test -p daw-engine --features rt-check --test rt_check
       - name: Build Linux release binaries
         run: cargo build --release -p daw-ui -p daw-scan
       - name: Package Linux archive

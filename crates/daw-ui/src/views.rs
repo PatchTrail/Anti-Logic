@@ -6,7 +6,7 @@ use iced::widget::column;
 
 impl TaktApp {
     pub(crate) fn view(&self) -> Element<'_, Message> {
-        let playhead_tick = self.tempo_map.samples_to_tick(self.playhead_samples, DEFAULT_SR);
+        let playhead_tick = self.tempo_map.samples_to_tick(self.playhead_samples, self.sample_rate);
         let bbt = playhead_tick.format_bbt(self.project.time_sig);
         let peak_max = self.peak_l.max(self.peak_r);
 
@@ -447,7 +447,7 @@ impl TaktApp {
         // --- Center Tracks Timeline Area (with Adobe Audition-style Overview Minimap!) ---
         let total_beats = self
             .project
-            .end_tick(&self.tempo_map, DEFAULT_SR)
+            .end_tick(&self.tempo_map, self.sample_rate)
             .as_beats_f64()
             .max(16.0) as f32;
         let vis_beats = self.timeline_visible_beats();
@@ -455,7 +455,7 @@ impl TaktApp {
         let overview_canvas = Canvas::new(TimelineOverviewCanvas {
             project: &self.project,
             tempo_map: &self.tempo_map,
-            sample_rate: DEFAULT_SR,
+            sample_rate: self.sample_rate,
             playhead_tick,
             scroll_x_beats: self.scroll_x_beats,
             visible_beats: vis_beats,
@@ -467,7 +467,7 @@ impl TaktApp {
         let timeline_canvas = Canvas::new(TimelineCanvas {
             project: &self.project,
             tempo_map: &self.tempo_map,
-            sample_rate: DEFAULT_SR,
+            sample_rate: self.sample_rate,
             playhead_tick,
             recording: self.recording,
             selected_track: self.selected_track,
@@ -691,7 +691,7 @@ impl TaktApp {
                             .and_then(|t| t.automation.iter().find(|l| l.target == sel.target));
                         let total_beats = self
                             .project
-                            .end_tick(&self.tempo_map, DEFAULT_SR)
+                            .end_tick(&self.tempo_map, self.sample_rate)
                             .as_beats_f64()
                             .max(16.0) as f32;
                         let curve_opts = vec![
@@ -1680,20 +1680,23 @@ impl TaktApp {
         }
 
         if let Some((tid, cid, mx, my)) = self.clip_menu {
-            let is_audio = self
+            let clip_ref = self
                 .project
                 .tracks
                 .iter()
                 .find(|t| t.id == tid)
-                .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
-                .is_some_and(|c| matches!(c, Clip::Audio { .. }));
+                .and_then(|t| t.clips.iter().find(|c| c.id() == cid));
+            let is_audio = clip_ref.is_some_and(|c| matches!(c, Clip::Audio { .. }));
+            let has_fades = clip_ref.is_some_and(|c| c.fade_in_ticks().0 > 0 || c.fade_out_ticks().0 > 0);
+            let cur_curve = clip_ref.map(|c| c.fade_curve()).unwrap_or(AutomationCurve::Linear);
+            let bar_ticks = Tick(ticks_per_bar(self.project.time_sig));
             let insp_off = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
                 self.inspector_w + 14.0
             } else {
                 8.0
             };
-            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 220.0).max(16.0));
-            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 220.0).max(60.0));
+            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 230.0).max(16.0));
+            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 320.0).max(60.0));
             let mut mcol = column![
                 text(if is_audio { "AUDIO CLIP" } else { "MIDI CLIP" }).size(9.0).color(theme::LCD_TEAL),
             ]
@@ -1739,6 +1742,52 @@ impl TaktApp {
                         .on_press(Message::QuantizeActiveClip),
                 );
             }
+            mcol = mcol
+                .push(text("FADES").size(8.5).color(theme::TEXT_MUTED))
+                .push(
+                    row![
+                        button(text("Fade In 1b").size(10.5))
+                            .style(theme::btn_neutral)
+                            .padding([4, 6])
+                            .width(Length::Fill)
+                            .on_press(Message::ApplyClipFadeIn(tid, cid, bar_ticks)),
+                        button(text("Fade Out 1b").size(10.5))
+                            .style(theme::btn_neutral)
+                            .padding([4, 6])
+                            .width(Length::Fill)
+                            .on_press(Message::ApplyClipFadeOut(tid, cid, bar_ticks)),
+                    ]
+                    .spacing(4),
+                )
+                .push(
+                    row![
+                        button(text("Lin").size(10.0))
+                            .style(if cur_curve == AutomationCurve::Linear { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 5])
+                            .width(Length::Fill)
+                            .on_press(Message::SetClipFadeCurve(tid, cid, AutomationCurve::Linear)),
+                        button(text("EaseIn").size(10.0))
+                            .style(if cur_curve == AutomationCurve::EaseIn { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 5])
+                            .width(Length::Fill)
+                            .on_press(Message::SetClipFadeCurve(tid, cid, AutomationCurve::EaseIn)),
+                        button(text("EaseOut").size(10.0))
+                            .style(if cur_curve == AutomationCurve::EaseOut { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 5])
+                            .width(Length::Fill)
+                            .on_press(Message::SetClipFadeCurve(tid, cid, AutomationCurve::EaseOut)),
+                    ]
+                    .spacing(3),
+                );
+            if has_fades {
+                mcol = mcol.push(
+                    button(text("Clear Fades").size(10.5))
+                        .style(theme::btn_neutral)
+                        .padding([4, 8])
+                        .width(Length::Fill)
+                        .on_press(Message::ClearClipFades(tid, cid)),
+                );
+            }
             mcol = mcol.push(
                 button(text("Delete Clip").size(11.0))
                     .style(theme::btn_red)
@@ -1748,7 +1797,7 @@ impl TaktApp {
             );
             let card = container(mcol)
                 .padding(8)
-                .width(Length::Fixed(196.0))
+                .width(Length::Fixed(214.0))
                 .style(theme::panel_style);
             let backdrop = mouse_area(
                 column![
@@ -1910,6 +1959,92 @@ impl TaktApp {
                     background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
                     ..Default::default()
                 }),
+            );
+        }
+
+        if let Some(rec_path) = &self.pending_recovery {
+            let card = container(
+                column![
+                    text("RECOVER UNSAVED SESSION").size(13.0).color(theme::ACCENT_YELLOW),
+                    text("Anti-Logic found an autosaved recovery snapshot from an earlier session that was not saved or closed cleanly.")
+                        .size(11.5)
+                        .color(theme::TEXT_SECONDARY),
+                    text(rec_path.display().to_string()).size(9.5).color(theme::TEXT_MUTED),
+                    row![
+                        button(text("Discard").size(11.5))
+                            .style(theme::btn_neutral)
+                            .padding([6, 14])
+                            .on_press(Message::DiscardAutosave),
+                        space::horizontal(),
+                        button(text("Recover Project").size(11.5))
+                            .style(theme::btn_blue)
+                            .padding([6, 14])
+                            .on_press(Message::RecoverAutosave),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                ]
+                .spacing(12),
+            )
+            .padding(18)
+            .width(Length::Fixed(460.0))
+            .style(theme::panel_style);
+            layers = layers.push(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
+                        ..Default::default()
+                    }),
+            );
+        }
+
+        if self.close_confirm_open {
+            let card = container(
+                column![
+                    text("UNSAVED CHANGES").size(13.0).color(theme::ACCENT_AMBER),
+                    text(format!(
+                        "'{}' has unsaved changes. Save before closing Anti-Logic?",
+                        self.project.name
+                    ))
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+                    row![
+                        button(text("Cancel").size(11.5))
+                            .style(theme::btn_neutral)
+                            .padding([6, 12])
+                            .on_press(Message::CancelQuit),
+                        space::horizontal(),
+                        button(text("Discard & Quit").size(11.5))
+                            .style(theme::btn_red)
+                            .padding([6, 12])
+                            .on_press(Message::ConfirmDiscardAndQuit),
+                        button(text("Save & Quit").size(11.5))
+                            .style(theme::btn_blue)
+                            .padding([6, 12])
+                            .on_press(Message::ConfirmSaveAndQuit),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                ]
+                .spacing(12),
+            )
+            .padding(18)
+            .width(Length::Fixed(460.0))
+            .style(theme::panel_style);
+            layers = layers.push(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
+                        ..Default::default()
+                    }),
             );
         }
 

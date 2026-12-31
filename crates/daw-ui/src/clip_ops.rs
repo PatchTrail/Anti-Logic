@@ -7,7 +7,18 @@ use daw_engine::{AudioBuffer, PitchDetector, YinPitchDetector};
 /// Clone a MIDI or Audio clip directly after itself using fresh unique IDs.
 pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick) -> Clip {
     match clip {
-        Clip::Midi { name, start, length, notes, pitch_bend, .. } => {
+        Clip::Midi {
+            name,
+            start,
+            length,
+            content_offset_ticks,
+            fade_in_ticks,
+            fade_out_ticks,
+            fade_curve,
+            notes,
+            pitch_bend,
+            ..
+        } => {
             let cloned_notes = notes
                 .iter()
                 .map(|n| MidiNote {
@@ -24,20 +35,35 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
                 name: format!("{name} (copy)"),
                 start: Tick(start.0 + length.0),
                 length: *length,
+                content_offset_ticks: *content_offset_ticks,
+                fade_in_ticks: *fade_in_ticks,
+                fade_out_ticks: *fade_out_ticks,
+                fade_curve: *fade_curve,
                 notes: cloned_notes,
                 pitch_bend: pitch_bend.clone(),
             }
         }
-        Clip::Audio { name, start, asset, source_offset, source_length, .. } => {
-            Clip::Audio {
-                id: ids.clip(),
-                name: format!("{name} (copy)"),
-                start: Tick(start.0 + audio_len_ticks.0.max(240)),
-                asset: *asset,
-                source_offset: *source_offset,
-                source_length: *source_length,
-            }
-        }
+        Clip::Audio {
+            name,
+            start,
+            asset,
+            source_offset,
+            source_length,
+            fade_in_ticks,
+            fade_out_ticks,
+            fade_curve,
+            ..
+        } => Clip::Audio {
+            id: ids.clip(),
+            name: format!("{name} (copy)"),
+            start: Tick(start.0 + audio_len_ticks.0.max(240)),
+            asset: *asset,
+            source_offset: *source_offset,
+            source_length: *source_length,
+            fade_in_ticks: *fade_in_ticks,
+            fade_out_ticks: *fade_out_ticks,
+            fade_curve: *fade_curve,
+        },
     }
 }
 
@@ -50,12 +76,24 @@ pub(crate) fn split_clip_at_tick(
     sample_rate: u32,
 ) -> Option<(Clip, Clip)> {
     match clip {
-        Clip::Midi { name, start, length, notes, pitch_bend, .. } => {
+        Clip::Midi {
+            name,
+            start,
+            length,
+            content_offset_ticks,
+            fade_in_ticks,
+            fade_out_ticks,
+            fade_curve,
+            notes,
+            pitch_bend,
+            ..
+        } => {
             let end = Tick(start.0 + length.0);
             if split_tick.0 <= start.0 + 120 || split_tick.0 >= end.0 - 120 {
                 return None;
             }
-            let rel_cut = split_tick.0 - start.0;
+            let vis_cut = split_tick.0 - start.0;
+            let rel_cut = content_offset_ticks.0 + vis_cut;
             let mut left_notes = Vec::new();
             let mut right_notes = Vec::new();
             for n in notes {
@@ -95,21 +133,40 @@ pub(crate) fn split_clip_at_tick(
                 id: ids.clip(),
                 name: name.clone(),
                 start: *start,
-                length: Tick(rel_cut),
+                length: Tick(vis_cut),
+                content_offset_ticks: *content_offset_ticks,
+                fade_in_ticks: Tick(fade_in_ticks.0.min(vis_cut)),
+                fade_out_ticks: Tick::ZERO,
+                fade_curve: *fade_curve,
                 notes: left_notes,
                 pitch_bend: left_pb,
             };
+            let right_len = end.0 - split_tick.0;
             let right = Clip::Midi {
                 id: ids.clip(),
                 name: name.clone(),
                 start: split_tick,
-                length: Tick(end.0 - split_tick.0),
+                length: Tick(right_len),
+                content_offset_ticks: Tick::ZERO,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick(fade_out_ticks.0.min(right_len)),
+                fade_curve: *fade_curve,
                 notes: right_notes,
                 pitch_bend: right_pb,
             };
             Some((left, right))
         }
-        Clip::Audio { name, start, asset, source_offset, source_length, .. } => {
+        Clip::Audio {
+            name,
+            start,
+            asset,
+            source_offset,
+            source_length,
+            fade_in_ticks,
+            fade_out_ticks,
+            fade_curve,
+            ..
+        } => {
             let start_s = tempo_map.tick_to_samples(*start, sample_rate);
             let cut_s = tempo_map.tick_to_samples(split_tick, sample_rate);
             if cut_s <= start_s + 256 || cut_s >= start_s + source_length.saturating_sub(256) {
@@ -117,6 +174,9 @@ pub(crate) fn split_clip_at_tick(
             }
             let left_len = cut_s - start_s;
             let right_len = *source_length - left_len;
+            let left_ticks = (split_tick.0 - start.0).max(0);
+            let end_tick = tempo_map.samples_to_tick(start_s + *source_length, sample_rate);
+            let right_ticks = (end_tick.0 - split_tick.0).max(0);
             let left = Clip::Audio {
                 id: ids.clip(),
                 name: name.clone(),
@@ -124,6 +184,9 @@ pub(crate) fn split_clip_at_tick(
                 asset: *asset,
                 source_offset: *source_offset,
                 source_length: left_len,
+                fade_in_ticks: Tick(fade_in_ticks.0.min(left_ticks)),
+                fade_out_ticks: Tick::ZERO,
+                fade_curve: *fade_curve,
             };
             let right = Clip::Audio {
                 id: ids.clip(),
@@ -132,6 +195,9 @@ pub(crate) fn split_clip_at_tick(
                 asset: *asset,
                 source_offset: *source_offset + left_len,
                 source_length: right_len,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick(fade_out_ticks.0.min(right_ticks)),
+                fade_curve: *fade_curve,
             };
             Some((left, right))
         }
@@ -225,6 +291,10 @@ pub(crate) fn extract_melody_to_midi(
         name: format!("{clip_name} MIDI"),
         start: clip_start,
         length: Tick((end_tick.0 - clip_start.0).max(960)),
+        content_offset_ticks: Tick::ZERO,
+        fade_in_ticks: Tick::ZERO,
+        fade_out_ticks: Tick::ZERO,
+        fade_curve: daw_core::AutomationCurve::Linear,
         notes,
         pitch_bend: Vec::new(),
     }
@@ -246,6 +316,10 @@ mod tests {
             name: "Lead".into(),
             start: Tick(0),
             length: Tick(3840),
+            content_offset_ticks: Tick::ZERO,
+            fade_in_ticks: Tick::ZERO,
+            fade_out_ticks: Tick::ZERO,
+            fade_curve: daw_core::AutomationCurve::Linear,
             notes: vec![MidiNote {
                 id: ids.note(),
                 pitch: 64,

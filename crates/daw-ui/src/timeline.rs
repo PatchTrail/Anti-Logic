@@ -27,6 +27,9 @@ pub enum TimelineMsg {
     OpenClipMenu { track: TrackId, clip: ClipId, x: f32, y: f32 },
     DeleteClip(TrackId, ClipId),
     DragClipTo { track: TrackId, clip: ClipId, start: Tick },
+    ResizeClipLeft { track: TrackId, clip: ClipId, target_tick: Tick },
+    ResizeClipRight { track: TrackId, clip: ClipId, target_tick: Tick },
+    SetClipFade { track: TrackId, clip: ClipId, fade_in: Tick, fade_out: Tick },
     EndClipDrag,
     CreateMidiClip { track: TrackId, start: Tick },
     ScrollX(f32),
@@ -264,11 +267,92 @@ enum LoopDrag {
     Slide { offset_ticks: i64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipHitZone {
+    Body,
+    LeftEdge,
+    RightEdge,
+    FadeInHandle,
+    FadeOutHandle,
+}
+
+#[derive(Default)]
+enum ClipDragMode {
+    #[default]
+    None,
+    Move { track: TrackId, clip: ClipId, grab_dx: f32 },
+    ResizeLeft { track: TrackId, clip: ClipId },
+    ResizeRight { track: TrackId, clip: ClipId },
+    FadeIn { track: TrackId, clip: ClipId },
+    FadeOut { track: TrackId, clip: ClipId },
+}
+
 #[derive(Default)]
 pub struct TimelineInteraction {
-    dragging_clip: Option<(TrackId, ClipId, f32, Tick)>,
+    clip_drag: ClipDragMode,
     scrubbing_ruler: bool,
     loop_drag: LoopDrag,
+}
+
+/// Non-destructive Adobe Premiere-style trim for a MIDI clip.
+/// Notes remain untouched inside the clip; trimming the left edge slides `content_offset_ticks`
+/// so dragging either corner back out restores hidden notes cleanly.
+pub(crate) fn trim_midi_clip(
+    start: Tick,
+    length: Tick,
+    content_offset: Tick,
+    target_tick: Tick,
+    is_left: bool,
+) -> (Tick, Tick, Tick) {
+    const MIN_LEN: i64 = 240; // 1/16 note
+    if is_left {
+        let min_delta = (-content_offset.0).max(-start.0);
+        let max_delta = (length.0 - MIN_LEN).max(0);
+        let delta = (target_tick.0 - start.0).clamp(min_delta, max_delta);
+        (
+            Tick(start.0 + delta),
+            Tick(length.0 - delta),
+            Tick(content_offset.0 + delta),
+        )
+    } else {
+        let new_len = (target_tick.0 - start.0).max(MIN_LEN);
+        (start, Tick(new_len), content_offset)
+    }
+}
+
+/// Non-destructive trim/restore for an Audio clip clamped to its full source buffer `[0, total_frames]`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trim_audio_clip(
+    start: Tick,
+    source_offset: u64,
+    source_length: u64,
+    total_frames: u64,
+    target_tick: Tick,
+    tempo_map: &TempoMap,
+    sample_rate: u32,
+    is_left: bool,
+) -> (Tick, u64, u64) {
+    const MIN_FRAMES: u64 = 256;
+    if total_frames <= MIN_FRAMES {
+        return (start, source_offset, source_length);
+    }
+    let start_s = tempo_map.tick_to_samples(start, sample_rate);
+    let target_s = tempo_map.tick_to_samples(Tick(target_tick.0.max(0)), sample_rate);
+    if is_left {
+        let min_delta = -(source_offset as i64).min(start_s as i64);
+        let max_delta = (source_length.saturating_sub(MIN_FRAMES)) as i64;
+        let delta = (target_s as i64 - start_s as i64).clamp(min_delta, max_delta);
+        let new_start_s = (start_s as i64 + delta).max(0) as u64;
+        let new_off = (source_offset as i64 + delta).max(0) as u64;
+        let new_len = (source_length as i64 - delta).max(MIN_FRAMES as i64) as u64;
+        let new_tick = tempo_map.samples_to_tick(new_start_s, sample_rate);
+        (new_tick, new_off, new_len.min(total_frames.saturating_sub(new_off)))
+    } else {
+        let avail = total_frames.saturating_sub(source_offset).max(MIN_FRAMES);
+        let desired = target_s.saturating_sub(start_s);
+        let new_len = desired.clamp(MIN_FRAMES, avail);
+        (start, source_offset, new_len)
+    }
 }
 
 /// Snap a resized or slid loop range to bar boundaries, enforcing at least one full bar.
@@ -413,16 +497,45 @@ impl<'a> TimelineCanvas<'a> {
     }
 
     fn hit_clip(&self, pos: Point) -> Option<(TrackId, ClipId, Tick)> {
+        self.hit_clip_zone(pos).map(|(tid, cid, start, _)| (tid, cid, start))
+    }
+
+    fn hit_clip_zone(&self, pos: Point) -> Option<(TrackId, ClipId, Tick, ClipHitZone)> {
         if pos.x < HEADER_WIDTH || pos.y < RULER_HEIGHT {
             return None;
         }
         let track_idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
         let track = self.project.tracks.get(track_idx)?;
+        let y_top = RULER_HEIGHT + track_idx as f32 * TRACK_HEIGHT + 4.0 - self.scroll_y_px;
         for clip in track.clips.iter().rev() {
             let cx = self.tick_to_x(clip.start());
             let cw = (self.clip_len_beats(clip) * self.px_per_beat).max(8.0);
-            if pos.x >= cx && pos.x <= cx + cw {
-                return Some((track.id, clip.id(), clip.start()));
+            if pos.x >= cx - 3.0 && pos.x <= cx + cw + 3.0 {
+                // Fade handles sit just under the top title strip of wide clips
+                if cw >= 36.0 {
+                    let clip_len_ticks = (self.clip_len_beats(clip) * TICKS_PER_QUARTER as f32).max(1.0);
+                    let fi_w = (clip.fade_in_ticks().0 as f32 / clip_len_ticks) * cw;
+                    let fo_w = (clip.fade_out_ticks().0 as f32 / clip_len_ticks) * cw;
+                    let hy = y_top + 18.0;
+                    let fi_hx = cx + fi_w.clamp(4.0, cw - 4.0);
+                    let fo_hx = cx + (cw - fo_w).clamp(4.0, cw - 4.0);
+                    if (pos.x - fi_hx).hypot(pos.y - hy) <= 9.0 {
+                        return Some((track.id, clip.id(), clip.start(), ClipHitZone::FadeInHandle));
+                    }
+                    if (pos.x - fo_hx).hypot(pos.y - hy) <= 9.0 {
+                        return Some((track.id, clip.id(), clip.start(), ClipHitZone::FadeOutHandle));
+                    }
+                }
+                let edge_tol = (cw * 0.25).clamp(4.0, 8.0);
+                if pos.x <= cx + edge_tol {
+                    return Some((track.id, clip.id(), clip.start(), ClipHitZone::LeftEdge));
+                }
+                if pos.x >= cx + cw - edge_tol {
+                    return Some((track.id, clip.id(), clip.start(), ClipHitZone::RightEdge));
+                }
+                if pos.x >= cx && pos.x <= cx + cw {
+                    return Some((track.id, clip.id(), clip.start(), ClipHitZone::Body));
+                }
             }
         }
         None
@@ -531,9 +644,21 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         return Some(Action::publish(TimelineMsg::SelectTrack(t.id)).and_capture());
                     }
                 }
-                if let Some((tid, cid, start)) = self.hit_clip(pos) {
-                    let cx = self.tick_to_x(start);
-                    state.dragging_clip = Some((tid, cid, pos.x - cx, start));
+                if let Some((tid, cid, start, zone)) = self.hit_clip_zone(pos) {
+                    state.clip_drag = match zone {
+                        ClipHitZone::LeftEdge => ClipDragMode::ResizeLeft { track: tid, clip: cid },
+                        ClipHitZone::RightEdge => ClipDragMode::ResizeRight { track: tid, clip: cid },
+                        ClipHitZone::FadeInHandle => ClipDragMode::FadeIn { track: tid, clip: cid },
+                        ClipHitZone::FadeOutHandle => ClipDragMode::FadeOut { track: tid, clip: cid },
+                        ClipHitZone::Body => {
+                            let cx = self.tick_to_x(start);
+                            ClipDragMode::Move {
+                                track: tid,
+                                clip: cid,
+                                grab_dx: pos.x - cx,
+                            }
+                        }
+                    };
                     return Some(Action::publish(TimelineMsg::SelectClip(tid, cid)).and_capture());
                 } else if pos.y >= RULER_HEIGHT && pos.x >= HEADER_WIDTH {
                     let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
@@ -582,13 +707,74 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 if state.scrubbing_ruler {
                     return Some(Action::publish(TimelineMsg::Seek(self.x_to_tick(pos.x.max(HEADER_WIDTH)))));
                 }
-                if let Some((tid, cid, grab_dx, _)) = state.dragging_clip {
-                    let new_start = self.x_to_tick(pos.x - grab_dx);
-                    return Some(Action::publish(TimelineMsg::DragClipTo {
-                        track: tid,
-                        clip: cid,
-                        start: new_start,
-                    }));
+                match state.clip_drag {
+                    ClipDragMode::None => {}
+                    ClipDragMode::Move { track, clip, grab_dx } => {
+                        let new_start = self.x_to_tick(pos.x - grab_dx);
+                        return Some(Action::publish(TimelineMsg::DragClipTo {
+                            track,
+                            clip,
+                            start: new_start,
+                        }));
+                    }
+                    ClipDragMode::ResizeLeft { track, clip } => {
+                        let target_tick = self.x_to_tick(pos.x.max(HEADER_WIDTH));
+                        return Some(Action::publish(TimelineMsg::ResizeClipLeft {
+                            track,
+                            clip,
+                            target_tick,
+                        }));
+                    }
+                    ClipDragMode::ResizeRight { track, clip } => {
+                        let target_tick = self.x_to_tick(pos.x.max(HEADER_WIDTH));
+                        return Some(Action::publish(TimelineMsg::ResizeClipRight {
+                            track,
+                            clip,
+                            target_tick,
+                        }));
+                    }
+                    ClipDragMode::FadeIn { track, clip } => {
+                        if let Some(c) = self
+                            .project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == track)
+                            .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        {
+                            let len_ticks = (self.clip_len_beats(c) * TICKS_PER_QUARTER as f32).round() as i64;
+                            let cx = self.tick_to_x(c.start());
+                            let cw = (self.clip_len_beats(c) * self.px_per_beat).max(8.0);
+                            let frac = ((pos.x - cx) / cw).clamp(0.0, 1.0);
+                            let fi = Tick(((frac * len_ticks as f32).round() as i64).clamp(0, len_ticks));
+                            return Some(Action::publish(TimelineMsg::SetClipFade {
+                                track,
+                                clip,
+                                fade_in: fi,
+                                fade_out: c.fade_out_ticks(),
+                            }));
+                        }
+                    }
+                    ClipDragMode::FadeOut { track, clip } => {
+                        if let Some(c) = self
+                            .project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == track)
+                            .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        {
+                            let len_ticks = (self.clip_len_beats(c) * TICKS_PER_QUARTER as f32).round() as i64;
+                            let cx = self.tick_to_x(c.start());
+                            let cw = (self.clip_len_beats(c) * self.px_per_beat).max(8.0);
+                            let frac = (((cx + cw) - pos.x) / cw).clamp(0.0, 1.0);
+                            let fo = Tick(((frac * len_ticks as f32).round() as i64).clamp(0, len_ticks));
+                            return Some(Action::publish(TimelineMsg::SetClipFade {
+                                track,
+                                clip,
+                                fade_in: c.fade_in_ticks(),
+                                fade_out: fo,
+                            }));
+                        }
+                    }
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -600,7 +786,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     state.scrubbing_ruler = false;
                     return Some(Action::capture());
                 }
-                if state.dragging_clip.take().is_some() {
+                if !matches!(state.clip_drag, ClipDragMode::None) {
+                    state.clip_drag = ClipDragMode::None;
                     return Some(Action::publish(TimelineMsg::EndClipDrag).and_capture());
                 }
             }
@@ -620,20 +807,40 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             LoopDrag::Slide { .. } => return mouse::Interaction::Grabbing,
             LoopDrag::None => {}
         }
-        if let Some(pos) = cursor.position_in(bounds)
-            && pos.y <= 15.0
-            && pos.x >= HEADER_WIDTH
-            && self.project.loop_enabled
-            && self.project.loop_end.0 > self.project.loop_start.0
-        {
-            let ls = self.tick_to_x(self.project.loop_start);
-            let le = self.tick_to_x(self.project.loop_end);
-            let edge_tol = ((le - ls) * 0.25).clamp(4.0, 8.0);
-            if (pos.x - ls).abs() <= edge_tol || (pos.x - le).abs() <= edge_tol {
-                return mouse::Interaction::ResizingHorizontally;
+        match state.clip_drag {
+            ClipDragMode::ResizeLeft { .. }
+            | ClipDragMode::ResizeRight { .. }
+            | ClipDragMode::FadeIn { .. }
+            | ClipDragMode::FadeOut { .. } => return mouse::Interaction::ResizingHorizontally,
+            ClipDragMode::Move { .. } => return mouse::Interaction::Grabbing,
+            ClipDragMode::None => {}
+        }
+        if let Some(pos) = cursor.position_in(bounds) {
+            if pos.y <= 15.0
+                && pos.x >= HEADER_WIDTH
+                && self.project.loop_enabled
+                && self.project.loop_end.0 > self.project.loop_start.0
+            {
+                let ls = self.tick_to_x(self.project.loop_start);
+                let le = self.tick_to_x(self.project.loop_end);
+                let edge_tol = ((le - ls) * 0.25).clamp(4.0, 8.0);
+                if (pos.x - ls).abs() <= edge_tol || (pos.x - le).abs() <= edge_tol {
+                    return mouse::Interaction::ResizingHorizontally;
+                }
+                if pos.x > ls && pos.x < le {
+                    return mouse::Interaction::Grab;
+                }
             }
-            if pos.x > ls && pos.x < le {
-                return mouse::Interaction::Grab;
+            if let Some((_, _, _, zone)) = self.hit_clip_zone(pos) {
+                return match zone {
+                    ClipHitZone::LeftEdge | ClipHitZone::RightEdge => {
+                        mouse::Interaction::ResizingHorizontally
+                    }
+                    ClipHitZone::FadeInHandle | ClipHitZone::FadeOutHandle => {
+                        mouse::Interaction::ResizingHorizontally
+                    }
+                    ClipHitZone::Body => mouse::Interaction::Grab,
+                };
             }
         }
         mouse::Interaction::default()
@@ -958,10 +1165,17 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         });
                     }
 
-                    // Region preview (MIDI bars or mirrored stereo waveform)
+                    // Region preview (MIDI bars clipped to non-destructive trim window, or stereo waveform)
                     match clip {
-                        Clip::Midi { notes, length, .. } => {
+                        Clip::Midi {
+                            notes,
+                            length,
+                            content_offset_ticks,
+                            ..
+                        } => {
                             let clip_len = length.0.max(1) as f32;
+                            let win_lo = content_offset_ticks.0.max(0);
+                            let win_hi = win_lo + length.0.max(0);
                             let mut lo = 127u8;
                             let mut hi = 0u8;
                             for n in notes {
@@ -971,8 +1185,15 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             let lo_f = lo.saturating_sub(2) as f32;
                             let span_f = ((hi.saturating_add(2)) as f32 - lo_f).max(16.0);
                             for n in notes {
-                                let nx = x + (n.start.0 as f32 / clip_len) * w;
-                                let nw = ((n.length.0 as f32 / clip_len) * w).max(2.0);
+                                let n_lo = n.start.0;
+                                let n_hi = n.start.0 + n.length.0.max(1);
+                                if n_hi <= win_lo || n_lo >= win_hi {
+                                    continue;
+                                }
+                                let vis_lo = (n_lo.max(win_lo) - win_lo) as f32;
+                                let vis_hi = (n_hi.min(win_hi) - win_lo) as f32;
+                                let nx = x + (vis_lo / clip_len) * w;
+                                let nw = (((vis_hi - vis_lo) / clip_len) * w).max(2.0);
                                 if nx + nw < HEADER_WIDTH || nx > bounds.width {
                                     continue;
                                 }
@@ -1019,6 +1240,126 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                                 }
                             }
                         }
+                    }
+
+                    // Semi-transparent fade-in / fade-out curve wedges + draggable corner handles
+                    let clip_len_ticks = (len_beats * TICKS_PER_QUARTER as f32).max(1.0);
+                    let mut fi_t = clip.fade_in_ticks().0.max(0) as f32;
+                    let mut fo_t = clip.fade_out_ticks().0.max(0) as f32;
+                    if fi_t + fo_t > clip_len_ticks {
+                        let s = clip_len_ticks / (fi_t + fo_t);
+                        fi_t *= s;
+                        fo_t *= s;
+                    }
+                    let f_top = y + 16.0;
+                    let f_bot = y + h;
+                    let f_h = (f_bot - f_top).max(1.0);
+                    let curve = clip.fade_curve();
+                    if fi_t > 0.0 && w > 6.0 {
+                        let fi_w = (fi_t / clip_len_ticks) * w;
+                        let steps = 20usize;
+                        let mut pts = Vec::with_capacity(steps + 1);
+                        for s in 0..=steps {
+                            let frac = s as f32 / steps as f32;
+                            let px = (x + frac * fi_w).max(HEADER_WIDTH);
+                            let g = daw_engine::clip_fade_gain(frac * fi_t, clip_len_ticks, fi_t, 0.0, curve);
+                            let py = f_bot - g * f_h;
+                            pts.push(Point::new(px, py));
+                        }
+                        let wedge = Path::new(|b| {
+                            b.move_to(Point::new(x.max(HEADER_WIDTH), f_top));
+                            b.line_to(Point::new((x + fi_w).max(HEADER_WIDTH), f_top));
+                            for p in pts.iter().rev() {
+                                b.line_to(*p);
+                            }
+                            b.close();
+                        });
+                        frame.fill(&wedge, Color::from_rgba(0.03, 0.04, 0.06, 0.42));
+                        let line = Path::new(|b| {
+                            if let Some(first) = pts.first() {
+                                b.move_to(*first);
+                                for p in &pts[1..] {
+                                    b.line_to(*p);
+                                }
+                            }
+                        });
+                        frame.stroke(
+                            &line,
+                            Stroke::default()
+                                .with_color(Color::from_rgba(0.96, 0.98, 1.0, 0.85))
+                                .with_width(1.6),
+                        );
+                    }
+                    if fo_t > 0.0 && w > 6.0 {
+                        let fo_w = (fo_t / clip_len_ticks) * w;
+                        let x_start = x + w - fo_w;
+                        let steps = 20usize;
+                        let mut pts = Vec::with_capacity(steps + 1);
+                        for s in 0..=steps {
+                            let frac = s as f32 / steps as f32;
+                            let px = (x_start + frac * fo_w).max(HEADER_WIDTH);
+                            let pos_t = clip_len_ticks - fo_t + frac * fo_t;
+                            let g = daw_engine::clip_fade_gain(pos_t, clip_len_ticks, 0.0, fo_t, curve);
+                            let py = f_bot - g * f_h;
+                            pts.push(Point::new(px, py));
+                        }
+                        let wedge = Path::new(|b| {
+                            b.move_to(Point::new(x_start.max(HEADER_WIDTH), f_top));
+                            b.line_to(Point::new((x + w).max(HEADER_WIDTH), f_top));
+                            for p in pts.iter().rev() {
+                                b.line_to(*p);
+                            }
+                            b.close();
+                        });
+                        frame.fill(&wedge, Color::from_rgba(0.03, 0.04, 0.06, 0.42));
+                        let line = Path::new(|b| {
+                            if let Some(first) = pts.first() {
+                                b.move_to(*first);
+                                for p in &pts[1..] {
+                                    b.line_to(*p);
+                                }
+                            }
+                        });
+                        frame.stroke(
+                            &line,
+                            Stroke::default()
+                                .with_color(Color::from_rgba(0.96, 0.98, 1.0, 0.85))
+                                .with_width(1.6),
+                        );
+                    }
+                    if w >= 36.0 {
+                        let fi_hx = (x + (fi_t / clip_len_ticks) * w).clamp(x + 4.0, x + w - 4.0);
+                        let fo_hx = (x + w - (fo_t / clip_len_ticks) * w).clamp(x + 4.0, x + w - 4.0);
+                        let handle_alpha = if selected { 0.95 } else { 0.55 };
+                        if fi_hx >= HEADER_WIDTH {
+                            frame.fill(
+                                &Path::circle(Point::new(fi_hx, y + 18.0), 3.6),
+                                Color::from_rgba(
+                                    0.98,
+                                    0.98,
+                                    1.0,
+                                    if fi_t > 0.0 { 0.98 } else { handle_alpha },
+                                ),
+                            );
+                        }
+                        if fo_hx >= HEADER_WIDTH {
+                            frame.fill(
+                                &Path::circle(Point::new(fo_hx, y + 18.0), 3.6),
+                                Color::from_rgba(
+                                    0.98,
+                                    0.98,
+                                    1.0,
+                                    if fo_t > 0.0 { 0.98 } else { handle_alpha },
+                                ),
+                            );
+                        }
+                    }
+
+                    // Subtle side edge trim indicators on selected clips
+                    if selected && clipped_w >= 20.0 {
+                        let grip = Color::from_rgba(1.0, 1.0, 1.0, 0.72);
+                        frame.fill_rectangle(Point::new(clipped_x + 1.5, y + h * 0.35), Size::new(2.0, h * 0.3), grip);
+                        frame.fill_rectangle(Point::new(clipped_x + clipped_w - 3.5, y + h * 0.35), Size::new(2.0, h * 0.3), grip);
                     }
 
                     frame.stroke(
@@ -1190,5 +1531,31 @@ mod tests {
         assert_eq!(slide_loop_range(2 * bar, -1000, bar), (Tick(0), Tick(2 * bar)));
         assert_eq!(slide_loop_range(2 * bar, bar + 1900, bar), (Tick(bar), Tick(3 * bar)));
         assert_eq!(slide_loop_range(2 * bar, bar + 2100, bar), (Tick(2 * bar), Tick(4 * bar)));
+    }
+
+    #[test]
+    fn non_destructive_trim_midi_and_audio_restore_cleanly() {
+        // Trim MIDI left edge inward by 960, then drag back out to 0 -> full original length restored!
+        let (s1, l1, o1) = trim_midi_clip(Tick(1920), Tick(3840), Tick(0), Tick(2880), true);
+        assert_eq!((s1, l1, o1), (Tick(2880), Tick(2880), Tick(960)));
+        // Dragging past original start stops cleanly at content_offset=0 (never negative!)
+        let (s2, l2, o2) = trim_midi_clip(s1, l1, o1, Tick(0), true);
+        assert_eq!((s2, l2, o2), (Tick(1920), Tick(3840), Tick(0)));
+        // Right trim shrinks, then extends freely
+        let (_, l3, _) = trim_midi_clip(s2, l2, o2, Tick(3840), false);
+        assert_eq!(l3, Tick(1920));
+        let (_, l4, _) = trim_midi_clip(s2, l3, o2, Tick(7680), false);
+        assert_eq!(l4, Tick(5760));
+
+        // Audio clip trims & restores clamped to [0, total_frames]
+        let tm = TempoMap::from_events(&[daw_core::TempoEvent::new(Tick::ZERO, 120.0)]);
+        let (as1, ao1, al1) = trim_audio_clip(Tick(1920), 0, 96_000, 96_000, Tick(2880), &tm, 48_000, true);
+        assert_eq!(as1, Tick(2880));
+        assert_eq!(ao1, 24_000);
+        assert_eq!(al1, 72_000);
+        let (as2, ao2, al2) = trim_audio_clip(as1, ao1, al1, 96_000, Tick(0), &tm, 48_000, true);
+        assert_eq!((as2, ao2, al2), (Tick(1920), 0, 96_000));
+        let (_, _, al3) = trim_audio_clip(as2, ao2, al2, 96_000, Tick(19200), &tm, 48_000, false);
+        assert_eq!(al3, 96_000);
     }
 }

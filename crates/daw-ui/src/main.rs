@@ -73,6 +73,7 @@ const DEFAULT_BUFFER: u32 = 128;
 fn load_external_plugin(
     meta: &ScannedPlugin,
     is_instrument: bool,
+    sample_rate: u32,
     saved_state: &[u8],
     param_values: &[(u32, f64)],
 ) -> Result<(HostedPlugin, Vec<ClapParamInfo>, Box<dyn ExternalAudioProcessor>), String> {
@@ -81,7 +82,7 @@ fn load_external_plugin(
             let mut inst = ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, is_instrument)?;
             let _ = inst.load_state(saved_state);
             let params = inst.params(usize::MAX);
-            let mut proc = inst.activate_processor(DEFAULT_SR)?;
+            let mut proc = inst.activate_processor(sample_rate)?;
             for &(pid, val) in param_values {
                 proc.set_param(pid, val);
             }
@@ -93,7 +94,7 @@ fn load_external_plugin(
                 &meta.id,
                 &meta.name,
                 is_instrument,
-                DEFAULT_SR,
+                sample_rate,
                 saved_state,
             )?;
             let params = inst.params(usize::MAX);
@@ -185,6 +186,10 @@ struct TaktApp {
     track_name_draft: String,
     logo_handle: image::Handle,
     recording_notes: HashMap<u8, (ClipId, Tick, u8)>, // pitch -> (clip, start_tick, vel)
+    sample_rate: u32,
+    pending_recovery: Option<PathBuf>,
+    close_confirm_open: bool,
+    pending_quit: bool,
     last_autosave: Instant,
     dirty: bool,
 }
@@ -212,22 +217,38 @@ impl TaktApp {
         let tempo_map = project.build_tempo_map();
         let bpm_draft = format!("{:.0}", tempo_map.initial_bpm());
 
+        let req_sr = app_config.sample_rate.max(8_000);
         let snap = Arc::new(ArrangementSnapshot::compile(
             &project,
-            DEFAULT_SR,
+            req_sr,
             &HashMap::new(),
             &HashMap::new(),
         ));
-        let (audio, status_line) = match AudioHost::start(app_config.sample_rate, app_config.buffer_size, snap) {
-            Ok(host) => {
+        let (audio, status_line, sample_rate) = match AudioHost::start(req_sr, app_config.buffer_size, snap) {
+            Ok(mut host) => {
                 let info = host.info();
+                let actual_sr = info.sample_rate.max(8_000);
+                if actual_sr != req_sr {
+                    // Stream negotiated a different rate (e.g. PipeWire forced 48 kHz); recompile immediately.
+                    host.send_snapshot(Arc::new(ArrangementSnapshot::compile(
+                        &project,
+                        actual_sr,
+                        &HashMap::new(),
+                        &HashMap::new(),
+                    )));
+                }
                 let st = format!(
                     "{} {}Hz/{}f",
-                    info.host_name, info.sample_rate, info.requested_buffer
+                    info.host_name, actual_sr, info.requested_buffer
                 );
-                (Some(host), st)
+                (Some(host), st, actual_sr)
             }
-            Err(e) => (None, format!("Audio offline: {e}")),
+            Err(e) => (None, format!("Audio offline: {e}"), req_sr),
+        };
+        let pending_recovery = if open_folder.is_none() {
+            project_io::find_recovery_file(&project_io::default_autosave_dir())
+        } else {
+            None
         };
 
         let mut app = Self {
@@ -314,6 +335,10 @@ impl TaktApp {
                 include_bytes!("../../../assets/branding/emblem-32.rgba").to_vec(),
             ),
             recording_notes: HashMap::new(),
+            sample_rate,
+            pending_recovery,
+            close_confirm_open: false,
+            pending_quit: false,
             last_autosave: Instant::now(),
             dirty: false,
         };
@@ -394,7 +419,7 @@ impl TaktApp {
                     if let Some(path) = project_io::resolve_asset_path(&folder, &asset.location) {
                         match asset.kind {
                             AssetKind::Audio { .. } => {
-                                match audio_files::decode_audio_file(&path, DEFAULT_SR) {
+                                match audio_files::decode_audio_file(&path, self.sample_rate) {
                                     Ok(dec) => {
                                         self.peaks.insert(asset.id, dec.peaks);
                                         self.audio_assets.insert(asset.id, dec.buffer);
@@ -451,7 +476,7 @@ impl TaktApp {
         };
         let snap = Arc::new(ArrangementSnapshot::compile(
             proj_ref,
-            DEFAULT_SR,
+            self.sample_rate,
             &self.audio_assets,
             &self.device_latencies,
         ));
@@ -483,7 +508,7 @@ impl TaktApp {
     fn current_tick(&self) -> Tick {
         self.project
             .build_tempo_map()
-            .samples_to_tick(self.playhead_samples, DEFAULT_SR)
+            .samples_to_tick(self.playhead_samples, self.sample_rate)
     }
 
     fn find_clip_mut(&mut self, track_id: TrackId, clip_id: ClipId) -> Option<&mut Clip> {
@@ -520,6 +545,10 @@ impl TaktApp {
                     name: "Recorded".into(),
                     start: clip_start,
                     length: Tick(bar_ticks * 2),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_curve: AutomationCurve::Linear,
                     notes: Vec::new(),
                     pitch_bend: Vec::new(),
                 });
@@ -737,7 +766,7 @@ impl TaktApp {
                     &mut self.ids,
                     &mut self.audio_assets,
                     &mut self.peaks,
-                    DEFAULT_SR,
+                    self.sample_rate,
                     &ka,
                 )
                 .0
@@ -748,7 +777,7 @@ impl TaktApp {
                     &mut self.ids,
                     &mut self.audio_assets,
                     &mut self.peaks,
-                    DEFAULT_SR,
+                    self.sample_rate,
                     &kb,
                 )
                 .0
@@ -778,13 +807,13 @@ impl TaktApp {
                         a.install_processor(
                             inst.id,
                             LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
-                                DEFAULT_SR as f32,
+                                self.sample_rate as f32,
                                 *p,
                             ))),
                         );
                     }
                     DeviceKind::DrumSampler { pads, pads_b, .. } => {
-                        let mut ds = DrumSampler::new(DEFAULT_SR as f32);
+                        let mut ds = DrumSampler::new(self.sample_rate as f32);
                         ds.apply_pad_configs_bank(0, pads);
                         ds.apply_pad_configs_bank(1, pads_b);
                         for (bank_offset, bank_pads) in [(0usize, pads), (DRUM_PAD_COUNT, pads_b)] {
@@ -806,7 +835,7 @@ impl TaktApp {
                     }
                     DeviceKind::SoundFont { asset, bank, program, .. } => {
                         if let Some(sf) = self.soundfonts.get(asset)
-                            && let Ok(synth) = audio_files::build_soundfont_synth(sf, DEFAULT_SR, *bank, *program)
+                            && let Ok(synth) = audio_files::build_soundfont_synth(sf, self.sample_rate, *bank, *program)
                         {
                             a.install_processor(inst.id, LiveProcessorPayload::SoundFont(synth));
                         }
@@ -814,7 +843,7 @@ impl TaktApp {
                     DeviceKind::Clap { plugin_id, state, param_values, .. } => {
                         if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
                             && let Ok((hosted, params, proc)) =
-                                load_external_plugin(&meta, meta.is_instrument, state, param_values)
+                                load_external_plugin(&meta, meta.is_instrument, self.sample_rate, state, param_values)
                         {
                             self.device_latencies.insert(inst.id, proc.latency_samples());
                             a.install_processor(inst.id, LiveProcessorPayload::External(proc));
@@ -832,14 +861,14 @@ impl TaktApp {
                             fx.id,
                             LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
                                 *p,
-                                DEFAULT_SR as f32,
+                                self.sample_rate as f32,
                             ))),
                         );
                     }
                     DeviceKind::Clap { plugin_id, state, param_values, .. } => {
                         if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
                             && let Ok((hosted, params, proc)) =
-                                load_external_plugin(&meta, false, state, param_values)
+                                load_external_plugin(&meta, false, self.sample_rate, state, param_values)
                         {
                             self.device_latencies.insert(fx.id, proc.latency_samples());
                             a.install_processor(fx.id, LiveProcessorPayload::External(proc));
@@ -857,7 +886,7 @@ impl TaktApp {
                     fx.id,
                     LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
                         p,
-                        DEFAULT_SR as f32,
+                        self.sample_rate as f32,
                     ))),
                 );
             }
@@ -980,6 +1009,10 @@ impl TaktApp {
                                 name: format!("Loop {}b", self.looper_bars),
                                 start: Tick::ZERO,
                                 length: loop_len,
+                                content_offset_ticks: Tick::ZERO,
+                                fade_in_ticks: Tick::ZERO,
+                                fade_out_ticks: Tick::ZERO,
+                                fade_curve: AutomationCurve::Linear,
                                 notes: Vec::new(),
                                 pitch_bend: Vec::new(),
                             });
@@ -1223,7 +1256,7 @@ impl TaktApp {
                     a.install_processor(
                         inst.id,
                         LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
-                            DEFAULT_SR as f32,
+                            self.sample_rate as f32,
                             p,
                         ))),
                     );
@@ -1246,20 +1279,40 @@ impl TaktApp {
                             self.project_file = Some(saved.clone());
                             self.app_config.push_recent(saved.clone());
                             let _ = config::save_config(&self.app_config);
+                            if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
+                                project_io::clear_recovery(&rec);
+                            }
                             self.dirty = false;
                             self.notice = format!("Saved self-contained {}", saved.display());
+                            if self.pending_quit {
+                                self.pending_quit = false;
+                                return iced::exit();
+                            }
                         }
-                        Err(e) => self.notice = format!("Save error: {e}"),
+                        Err(e) => {
+                            self.pending_quit = false;
+                            self.notice = format!("Save error: {e}");
+                        }
                     }
                 } else if let Some(dir) = self.project_folder.clone() {
                     match project_io::save_project_folder(&dir, &self.project) {
                         Ok(()) => {
                             self.app_config.push_recent(dir.clone());
                             let _ = config::save_config(&self.app_config);
+                            if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
+                                project_io::clear_recovery(&rec);
+                            }
                             self.dirty = false;
                             self.notice = format!("Saved legacy project {} (click .alo to pack self-contained .alo)", dir.display());
+                            if self.pending_quit {
+                                self.pending_quit = false;
+                                return iced::exit();
+                            }
                         }
-                        Err(e) => self.notice = format!("Save error: {e}"),
+                        Err(e) => {
+                            self.pending_quit = false;
+                            self.notice = format!("Save error: {e}");
+                        }
                     }
                 } else {
                     return self.update(Message::SaveProjectAs);
@@ -1297,11 +1350,23 @@ impl TaktApp {
                             self.project_file = Some(saved.clone());
                             self.app_config.push_recent(saved.clone());
                             let _ = config::save_config(&self.app_config);
+                            if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
+                                project_io::clear_recovery(&rec);
+                            }
                             self.dirty = false;
                             self.notice = format!("Saved self-contained {}", saved.display());
+                            if self.pending_quit {
+                                self.pending_quit = false;
+                                return iced::exit();
+                            }
                         }
-                        Err(e) => self.notice = format!("Save error: {e}"),
+                        Err(e) => {
+                            self.pending_quit = false;
+                            self.notice = format!("Save error: {e}");
+                        }
                     }
+                } else {
+                    self.pending_quit = false;
                 }
             }
             Message::OpenProject => {
@@ -1341,7 +1406,7 @@ impl TaktApp {
                     .add_filter("Audio", &["wav", "flac", "WAV", "FLAC"])
                     .pick_file()
                 {
-                    match audio_files::decode_audio_file(&src, DEFAULT_SR) {
+                    match audio_files::decode_audio_file(&src, self.sample_rate) {
                         Ok(decoded) => {
                             let before = self.project.clone();
                             let aid = self.ids.asset();
@@ -1366,7 +1431,7 @@ impl TaktApp {
                                 id: aid,
                                 location: loc,
                                 kind: AssetKind::Audio {
-                                    sample_rate: DEFAULT_SR,
+                                    sample_rate: self.sample_rate,
                                     frames: frame_len,
                                 },
                             });
@@ -1394,6 +1459,9 @@ impl TaktApp {
                                     asset: aid,
                                     source_offset: 0,
                                     source_length: frame_len,
+                                    fade_in_ticks: Tick::ZERO,
+                                    fade_out_ticks: Tick::ZERO,
+                                    fade_curve: AutomationCurve::Linear,
                                 }],
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
@@ -1407,7 +1475,7 @@ impl TaktApp {
                                 "Imported {} ({} Hz -> {} Hz)",
                                 src.display(),
                                 decoded.source_sample_rate,
-                                DEFAULT_SR
+                                self.sample_rate
                             );
                         }
                         Err(e) => self.notice = format!("Import failed: {e}"),
@@ -1435,7 +1503,7 @@ impl TaktApp {
                         &self.soundfonts,
                         &self.device_latencies,
                         &out,
-                        DEFAULT_SR,
+                        self.sample_rate,
                         1.5,
                     ) {
                         Ok(rep) => {
@@ -1473,7 +1541,7 @@ impl TaktApp {
                     let max_val = f32::from_bits(sel.max_bits);
                     let total_ticks = self
                         .project
-                        .end_tick(&self.tempo_map, DEFAULT_SR)
+                        .end_tick(&self.tempo_map, self.sample_rate)
                         .0
                         .max(daw_core::ticks_per_bar(self.project.time_sig) * 4);
                     let bar_ticks = daw_core::ticks_per_bar(self.project.time_sig);
@@ -1634,7 +1702,7 @@ impl TaktApp {
                             a.install_processor(
                                 dev_id,
                                 LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
-                                    DEFAULT_SR as f32,
+                                    self.sample_rate as f32,
                                     params,
                                 ))),
                             );
@@ -1652,7 +1720,7 @@ impl TaktApp {
                             &mut self.ids,
                             &mut self.audio_assets,
                             &mut self.peaks,
-                            DEFAULT_SR,
+                            self.sample_rate,
                             elec,
                         );
                         let kit_a = if elec { "electronic" } else { "acoustic" };
@@ -1662,11 +1730,11 @@ impl TaktApp {
                             &mut self.ids,
                             &mut self.audio_assets,
                             &mut self.peaks,
-                            DEFAULT_SR,
+                            self.sample_rate,
                             kit_b,
                         );
                         let dev_id = self.ids.device();
-                        let mut ds = DrumSampler::new(DEFAULT_SR as f32);
+                        let mut ds = DrumSampler::new(self.sample_rate as f32);
                         ds.apply_pad_configs_bank(0, &pads);
                         ds.apply_pad_configs_bank(1, &pads_b);
                         for (bank_offset, bank_pads) in [(0usize, &pads), (DRUM_PAD_COUNT, &pads_b)] {
@@ -1722,7 +1790,7 @@ impl TaktApp {
                                     };
                                     self.soundfonts.insert(aid, sf.clone());
                                     let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
-                                    if let Ok(synth) = audio_files::build_soundfont_synth(&sf, DEFAULT_SR, 0, 0)
+                                    if let Ok(synth) = audio_files::build_soundfont_synth(&sf, self.sample_rate, 0, 0)
                                         && let Some(a) = &mut self.audio
                                     {
                                         a.install_processor(dev.id, LiveProcessorPayload::SoundFont(synth));
@@ -1744,7 +1812,7 @@ impl TaktApp {
                         let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == c.id).cloned() else {
                             return iced::Task::none();
                         };
-                        match load_external_plugin(&meta, true, &[], &[]) {
+                        match load_external_plugin(&meta, true, self.sample_rate, &[], &[]) {
                             Ok((hosted, params, proc)) => {
                                 let dev_id = self.ids.device();
                                 self.device_latencies.insert(dev_id, proc.latency_samples());
@@ -1818,7 +1886,7 @@ impl TaktApp {
                     a.install_processor(
                         dev_id,
                         LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(
-                            DEFAULT_SR as f32,
+                            self.sample_rate as f32,
                             params,
                         ))),
                     );
@@ -1837,7 +1905,7 @@ impl TaktApp {
                     &mut self.ids,
                     &mut self.audio_assets,
                     &mut self.peaks,
-                    DEFAULT_SR,
+                    self.sample_rate,
                     electronic,
                 );
                 let kit_a = if electronic { "electronic" } else { "acoustic" };
@@ -1847,13 +1915,13 @@ impl TaktApp {
                     &mut self.ids,
                     &mut self.audio_assets,
                     &mut self.peaks,
-                    DEFAULT_SR,
+                    self.sample_rate,
                     kit_b,
                 );
                 let tid = self.ids.track();
                 let dev_id = self.ids.device();
                 let idx = self.project.tracks.len();
-                let mut ds = DrumSampler::new(DEFAULT_SR as f32);
+                let mut ds = DrumSampler::new(self.sample_rate as f32);
                 ds.apply_pad_configs_bank(0, &pads);
                 ds.apply_pad_configs_bank(1, &pads_b);
                 for (bank_offset, bank_pads) in [(0usize, &pads), (DRUM_PAD_COUNT, &pads_b)] {
@@ -1917,7 +1985,7 @@ impl TaktApp {
                             });
                             self.soundfonts.insert(aid, sf.clone());
                             let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
-                            if let Ok(synth) = audio_files::build_soundfont_synth(&sf, DEFAULT_SR, 0, 0)
+                            if let Ok(synth) = audio_files::build_soundfont_synth(&sf, self.sample_rate, 0, 0)
                                 && let Some(a) = &mut self.audio
                             {
                                 a.install_processor(dev.id, LiveProcessorPayload::SoundFont(synth));
@@ -1977,7 +2045,7 @@ impl TaktApp {
                             self.project.assets.push(Asset { id: aid, location: loc, kind: AssetKind::SoundFont });
                             self.soundfonts.insert(aid, sf.clone());
                             let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
-                            if let Ok(synth) = audio_files::build_soundfont_synth(&sf, DEFAULT_SR, 0, 0)
+                            if let Ok(synth) = audio_files::build_soundfont_synth(&sf, self.sample_rate, 0, 0)
                                 && let Some(a) = &mut self.audio
                             {
                                 a.install_processor(dev.id, LiveProcessorPayload::SoundFont(synth));
@@ -2022,7 +2090,7 @@ impl TaktApp {
                         &mut self.ids,
                         &mut self.audio_assets,
                         &mut self.peaks,
-                        DEFAULT_SR,
+                        self.sample_rate,
                         &kit_id,
                     );
                     let kit_name = kit_library::find_kit(&kit_id).name;
@@ -2154,7 +2222,7 @@ impl TaktApp {
                             dev_id,
                             LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
                                 params,
-                                DEFAULT_SR as f32,
+                                self.sample_rate as f32,
                             ))),
                         );
                     }
@@ -2392,7 +2460,7 @@ impl TaktApp {
                 if let Some(a) = &mut self.audio {
                     a.send_snapshot(Arc::new(ArrangementSnapshot::compile(
                         &self.project,
-                        DEFAULT_SR,
+                        self.sample_rate,
                         &self.audio_assets,
                         &self.device_latencies,
                     )));
@@ -2411,7 +2479,7 @@ impl TaktApp {
                         dev_id,
                         LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
                             params,
-                            DEFAULT_SR as f32,
+                            self.sample_rate as f32,
                         ))),
                     );
                 }
@@ -2452,7 +2520,7 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
-                match load_external_plugin(&meta, false, &[], &[]) {
+                match load_external_plugin(&meta, false, self.sample_rate, &[], &[]) {
                     Ok((hosted, params, proc)) => {
                         let before = self.project.clone();
                         let dev_id = self.ids.device();
@@ -2511,7 +2579,7 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
-                match load_external_plugin(&meta, true, &[], &[]) {
+                match load_external_plugin(&meta, true, self.sample_rate, &[], &[]) {
                     Ok((hosted, params, proc)) => {
                         let before = self.project.clone();
                         let tid = self.ids.track();
@@ -2562,7 +2630,7 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
-                match load_external_plugin(&meta, false, &[], &[]) {
+                match load_external_plugin(&meta, false, self.sample_rate, &[], &[]) {
                     Ok((hosted, params, proc)) => {
                         let before = self.project.clone();
                         let dev_id = self.ids.device();
@@ -2672,7 +2740,7 @@ impl TaktApp {
             Message::FitTimeline => {
                 let total_beats = self
                     .project
-                    .end_tick(&self.tempo_map, DEFAULT_SR)
+                    .end_tick(&self.tempo_map, self.sample_rate)
                     .as_beats_f64()
                     .max(8.0) as f32;
                 let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
@@ -2869,6 +2937,124 @@ impl TaktApp {
                 self.auto_frame_piano_roll();
                 self.sync_drafts();
             }
+            Message::ApplyClipFadeIn(tid, cid, fade_ticks) => {
+                self.clip_menu = None;
+                let before = self.project.clone();
+                let tm = self.tempo_map.clone();
+                let sr = self.sample_rate;
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    let len_t = match c {
+                        Clip::Midi { length, .. } => *length,
+                        Clip::Audio { start, source_length, .. } => {
+                            let s0 = tm.tick_to_samples(*start, sr);
+                            Tick((tm.samples_to_tick(s0 + *source_length, sr).0 - start.0).max(240))
+                        }
+                    };
+                    let fo = c.fade_out_ticks();
+                    c.set_fades(fade_ticks, fo, len_t);
+                    self.commit_edit("Fade In", before);
+                    self.invalidate_timeline();
+                    self.notice = "Applied Fade In (drag corner dot to fine-tune)".into();
+                }
+            }
+            Message::ApplyClipFadeOut(tid, cid, fade_ticks) => {
+                self.clip_menu = None;
+                let before = self.project.clone();
+                let tm = self.tempo_map.clone();
+                let sr = self.sample_rate;
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    let len_t = match c {
+                        Clip::Midi { length, .. } => *length,
+                        Clip::Audio { start, source_length, .. } => {
+                            let s0 = tm.tick_to_samples(*start, sr);
+                            Tick((tm.samples_to_tick(s0 + *source_length, sr).0 - start.0).max(240))
+                        }
+                    };
+                    let fi = c.fade_in_ticks();
+                    c.set_fades(fi, fade_ticks, len_t);
+                    self.commit_edit("Fade Out", before);
+                    self.invalidate_timeline();
+                    self.notice = "Applied Fade Out (drag corner dot to fine-tune)".into();
+                }
+            }
+            Message::SetClipFadeCurve(tid, cid, curve) => {
+                self.clip_menu = None;
+                let before = self.project.clone();
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    c.set_fade_curve(curve);
+                    self.commit_edit("Fade Curve", before);
+                    self.invalidate_timeline();
+                    self.notice = format!("Fade curve: {curve:?}");
+                }
+            }
+            Message::ClearClipFades(tid, cid) => {
+                self.clip_menu = None;
+                let before = self.project.clone();
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    c.set_fades(Tick::ZERO, Tick::ZERO, Tick(1));
+                    self.commit_edit("Clear Fades", before);
+                    self.invalidate_timeline();
+                    self.notice = "Cleared clip fades".into();
+                }
+            }
+            Message::RecoverAutosave => {
+                if let Some(rec) = self.pending_recovery.take() {
+                    match project_io::load_recovery(&rec) {
+                        Ok(recovered) => {
+                            self.project = recovered;
+                            self.ids = self.project.next_id_gen();
+                            self.undo.clear();
+                            self.selected_track = self.project.tracks.first().map(|t| t.id);
+                            self.selected_clip = self
+                                .project
+                                .tracks
+                                .first()
+                                .and_then(|t| t.clips.first())
+                                .map(|c| c.id());
+                            self.hydrate_all_devices();
+                            self.auto_frame_piano_roll();
+                            self.sync_drafts();
+                            self.compile_and_send_snapshot();
+                            self.invalidate_timeline();
+                            self.dirty = true;
+                            project_io::clear_recovery(&rec);
+                            self.notice = format!("Recovered '{}'", self.project.name);
+                        }
+                        Err(e) => {
+                            self.notice = format!("Could not load recovery file: {e}");
+                        }
+                    }
+                }
+            }
+            Message::DiscardAutosave => {
+                if let Some(rec) = self.pending_recovery.take() {
+                    project_io::clear_recovery(&rec);
+                    self.notice = "Discarded autosaved recovery snapshot".into();
+                }
+            }
+            Message::WindowCloseRequested => {
+                if self.dirty {
+                    self.close_confirm_open = true;
+                } else {
+                    return iced::exit();
+                }
+            }
+            Message::ConfirmSaveAndQuit => {
+                self.close_confirm_open = false;
+                self.pending_quit = true;
+                return self.update(Message::SaveProject);
+            }
+            Message::ConfirmDiscardAndQuit => {
+                self.close_confirm_open = false;
+                if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
+                    project_io::clear_recovery(&rec);
+                }
+                return iced::exit();
+            }
+            Message::CancelQuit => {
+                self.close_confirm_open = false;
+                self.pending_quit = false;
+            }
             Message::DuplicateClip(tid, cid) => {
                 self.clip_menu = None;
                 let before = self.project.clone();
@@ -2887,10 +3073,10 @@ impl TaktApp {
                                     AssetKind::Audio { sample_rate, .. } => Some(sample_rate),
                                     _ => None,
                                 })
-                                .unwrap_or(DEFAULT_SR);
-                            let s0 = tm.tick_to_samples(*start, DEFAULT_SR);
-                            let dur_s = (*source_length as f64 * DEFAULT_SR as f64 / sr_a.max(1) as f64).round() as u64;
-                            Tick((tm.samples_to_tick(s0 + dur_s, DEFAULT_SR).0 - start.0).max(240))
+                                .unwrap_or(self.sample_rate);
+                            let s0 = tm.tick_to_samples(*start, self.sample_rate);
+                            let dur_s = (*source_length as f64 * self.sample_rate as f64 / sr_a.max(1) as f64).round() as u64;
+                            Tick((tm.samples_to_tick(s0 + dur_s, self.sample_rate).0 - start.0).max(240))
                         }
                         Clip::Midi { .. } => Tick::ZERO,
                     };
@@ -2914,7 +3100,7 @@ impl TaktApp {
                 let mut did_split = false;
                 if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(pos) = t.clips.iter().position(|c| c.id() == cid)
-                    && let Some((left, right)) = clip_ops::split_clip_at_tick(&t.clips[pos], ph, &mut self.ids, &tm, DEFAULT_SR)
+                    && let Some((left, right)) = clip_ops::split_clip_at_tick(&t.clips[pos], ph, &mut self.ids, &tm, self.sample_rate)
                 {
                     let rid = right.id();
                     t.clips[pos] = left;
@@ -2962,7 +3148,7 @@ impl TaktApp {
                     cstart,
                     &cname,
                     &tm,
-                    DEFAULT_SR,
+                    self.sample_rate,
                     &mut self.ids,
                 );
                 let note_count = match &midi_clip {
@@ -2976,7 +3162,7 @@ impl TaktApp {
                 if let Some(a) = &mut self.audio {
                     a.install_processor(
                         dev_id,
-                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(DEFAULT_SR as f32, synth_params))),
+                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(self.sample_rate as f32, synth_params))),
                     );
                 }
                 let color_idx = (self.project.tracks.len() % 6) as u8;
@@ -3043,7 +3229,7 @@ impl TaktApp {
                     let s = self
                         .project
                         .build_tempo_map()
-                        .tick_to_samples(tick, DEFAULT_SR);
+                        .tick_to_samples(tick, self.sample_rate);
                     self.playhead_samples = s;
                     if let Some(a) = &mut self.audio {
                         a.send_transport(TransportCmd::Seek(s));
@@ -3069,6 +3255,173 @@ impl TaktApp {
                     }
                     self.push_snapshot();
                 }
+                TimelineMsg::ResizeClipLeft { track, clip, target_tick } => {
+                    self.undo.begin_group("Trim Clip Left", &self.project);
+                    let tm = self.tempo_map.clone();
+                    let sr = self.sample_rate;
+                    let total_frames_opt = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track)
+                        .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        .and_then(|c| match c {
+                            Clip::Audio { asset, .. } => {
+                                self.audio_assets.get(asset).map(|b| b.len() as u64)
+                            }
+                            _ => None,
+                        });
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        match c {
+                            Clip::Midi {
+                                start,
+                                length,
+                                content_offset_ticks,
+                                fade_in_ticks,
+                                fade_out_ticks,
+                                ..
+                            } => {
+                                let (ns, nl, no) = timeline::trim_midi_clip(
+                                    *start,
+                                    *length,
+                                    *content_offset_ticks,
+                                    target_tick,
+                                    true,
+                                );
+                                *start = ns;
+                                *length = nl;
+                                *content_offset_ticks = no;
+                                let (fi, fo) = (fade_in_ticks.0, fade_out_ticks.0);
+                                if fi + fo > nl.0 {
+                                    let scale = nl.0 as f64 / (fi + fo).max(1) as f64;
+                                    *fade_in_ticks = Tick((fi as f64 * scale).round() as i64);
+                                    *fade_out_ticks = Tick(nl.0 - fade_in_ticks.0);
+                                }
+                            }
+                            Clip::Audio {
+                                start,
+                                source_offset,
+                                source_length,
+                                ..
+                            } => {
+                                if let Some(total) = total_frames_opt {
+                                    let (ns, no, nl) = timeline::trim_audio_clip(
+                                        *start,
+                                        *source_offset,
+                                        *source_length,
+                                        total,
+                                        target_tick,
+                                        &tm,
+                                        sr,
+                                        true,
+                                    );
+                                    *start = ns;
+                                    *source_offset = no;
+                                    *source_length = nl;
+                                    let s0 = tm.tick_to_samples(ns, sr);
+                                    let len_t = Tick((tm.samples_to_tick(s0 + nl, sr).0 - ns.0).max(240));
+                                    let fi = c.fade_in_ticks();
+                                    let fo = c.fade_out_ticks();
+                                    c.set_fades(fi, fo, len_t);
+                                }
+                            }
+                        }
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::ResizeClipRight { track, clip, target_tick } => {
+                    self.undo.begin_group("Trim Clip Right", &self.project);
+                    let tm = self.tempo_map.clone();
+                    let sr = self.sample_rate;
+                    let total_frames_opt = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track)
+                        .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        .and_then(|c| match c {
+                            Clip::Audio { asset, .. } => {
+                                self.audio_assets.get(asset).map(|b| b.len() as u64)
+                            }
+                            _ => None,
+                        });
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        match c {
+                            Clip::Midi {
+                                start,
+                                length,
+                                content_offset_ticks,
+                                fade_in_ticks,
+                                fade_out_ticks,
+                                ..
+                            } => {
+                                let (ns, nl, no) = timeline::trim_midi_clip(
+                                    *start,
+                                    *length,
+                                    *content_offset_ticks,
+                                    target_tick,
+                                    false,
+                                );
+                                *start = ns;
+                                *length = nl;
+                                *content_offset_ticks = no;
+                                let (fi, fo) = (fade_in_ticks.0, fade_out_ticks.0);
+                                if fi + fo > nl.0 {
+                                    let scale = nl.0 as f64 / (fi + fo).max(1) as f64;
+                                    *fade_in_ticks = Tick((fi as f64 * scale).round() as i64);
+                                    *fade_out_ticks = Tick(nl.0 - fade_in_ticks.0);
+                                }
+                            }
+                            Clip::Audio {
+                                start,
+                                source_offset,
+                                source_length,
+                                ..
+                            } => {
+                                if let Some(total) = total_frames_opt {
+                                    let (ns, no, nl) = timeline::trim_audio_clip(
+                                        *start,
+                                        *source_offset,
+                                        *source_length,
+                                        total,
+                                        target_tick,
+                                        &tm,
+                                        sr,
+                                        false,
+                                    );
+                                    *start = ns;
+                                    *source_offset = no;
+                                    *source_length = nl;
+                                    let s0 = tm.tick_to_samples(ns, sr);
+                                    let len_t = Tick((tm.samples_to_tick(s0 + nl, sr).0 - ns.0).max(240));
+                                    let fi = c.fade_in_ticks();
+                                    let fo = c.fade_out_ticks();
+                                    c.set_fades(fi, fo, len_t);
+                                }
+                            }
+                        }
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::SetClipFade { track, clip, fade_in, fade_out } => {
+                    self.undo.begin_group("Edit Clip Fade", &self.project);
+                    let tm = self.tempo_map.clone();
+                    let sr = self.sample_rate;
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        let len_t = match c {
+                            Clip::Midi { length, .. } => *length,
+                            Clip::Audio { start, source_length, .. } => {
+                                let s0 = tm.tick_to_samples(*start, sr);
+                                Tick((tm.samples_to_tick(s0 + *source_length, sr).0 - start.0).max(240))
+                            }
+                        };
+                        c.set_fades(fade_in, fade_out, len_t);
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
                 TimelineMsg::EndClipDrag => {
                     self.undo.commit_group(&self.project);
                 }
@@ -3082,6 +3435,10 @@ impl TaktApp {
                             name: "Clip".into(),
                             start,
                             length: len,
+                            content_offset_ticks: Tick::ZERO,
+                            fade_in_ticks: Tick::ZERO,
+                            fade_out_ticks: Tick::ZERO,
+                            fade_curve: AutomationCurve::Linear,
                             notes: Vec::new(),
                             pitch_bend: Vec::new(),
                         });
@@ -3106,7 +3463,7 @@ impl TaktApp {
                     let vis = self.timeline_visible_beats();
                     let total = self
                         .project
-                        .end_tick(&self.tempo_map, DEFAULT_SR)
+                        .end_tick(&self.tempo_map, self.sample_rate)
                         .as_beats_f64()
                         .max(8.0) as f32;
                     let max_scroll = (total - vis * 0.5).max(0.0);
@@ -3538,7 +3895,7 @@ impl TaktApp {
                 }
                 // Auto-follow playhead in Timeline and/or Piano Roll during playback (page-turn catch)
                 if self.playing {
-                    let ph_tick = self.tempo_map.samples_to_tick(self.playhead_samples, DEFAULT_SR);
+                    let ph_tick = self.tempo_map.samples_to_tick(self.playhead_samples, self.sample_rate);
                     let ph_beats = ph_tick.as_beats_f64() as f32;
                     if self.timeline_follow_playhead {
                         let vis_tl = self.timeline_visible_beats();
@@ -3555,10 +3912,10 @@ impl TaktApp {
                         && self.drawer_tab == DrawerTab::PianoRoll
                         && let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
                         && let Some(track) = self.project.tracks.iter().find(|t| t.id == tid)
-                        && let Some(Clip::Midi { start, length, .. }) = track.clips.iter().find(|c| c.id() == cid)
+                        && let Some(Clip::Midi { start, length, content_offset_ticks, .. }) = track.clips.iter().find(|c| c.id() == cid)
                     {
-                        let rel_b = (ph_tick.0 - start.0) as f32 / daw_core::TICKS_PER_QUARTER as f32;
-                        let clip_b = length.as_beats_f64() as f32;
+                        let rel_b = (ph_tick.0 - start.0 + content_offset_ticks.0) as f32 / daw_core::TICKS_PER_QUARTER as f32;
+                        let clip_b = (content_offset_ticks.0 + length.0) as f32 / daw_core::TICKS_PER_QUARTER as f32;
                         if rel_b >= 0.0 && rel_b <= clip_b + 0.5 {
                             let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
                                 self.inspector_w + 14.0
@@ -3596,6 +3953,7 @@ impl TaktApp {
         Subscription::batch([
             event::listen().map(Message::AppEvent),
             iced::window::frames().map(|_| Message::FrameTick),
+            iced::window::close_requests().map(|_| Message::WindowCloseRequested),
         ])
     }
 
@@ -3663,6 +4021,7 @@ fn main() -> iced::Result {
     let _ = TaktApp::new;
     let mut win = iced::window::Settings {
         size: Size::new(1440.0, 860.0),
+        exit_on_close_request: false,
         icon: iced::window::icon::from_rgba(
             include_bytes!("../../../assets/branding/icon-64.rgba").to_vec(),
             64,

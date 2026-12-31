@@ -229,9 +229,10 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<PianoRollMsg>> {
-        let Clip::Midi { id: clip_id, start: clip_start, length: clip_len, notes, .. } = self.clip else {
+        let Clip::Midi { id: clip_id, start: clip_start, length: clip_len, content_offset_ticks, notes, .. } = self.clip else {
             return None;
         };
+        let span_end = Tick(content_offset_ticks.0 + clip_len.0);
         let gh = self.grid_height(bounds);
         let vel_top = RULER_H + gh;
         let pb_top = vel_top + VEL_LANE_H;
@@ -252,7 +253,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                         let step = if dy_raw > 0.0 { -4 } else { 4 };
                         return Some(Action::publish(PianoRollMsg::ZoomRows(step)).and_capture());
                     }
-                    let max_sx = self.max_scroll_beats(*clip_len, bounds);
+                    let max_sx = self.max_scroll_beats(span_end, bounds);
                     if dx_raw.abs() > 0.01 {
                         let next = (self.scroll_x_beats + dx_raw).clamp(0.0, max_sx);
                         return Some(Action::publish(PianoRollMsg::ScrollX(next)).and_capture());
@@ -311,14 +312,17 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 if pos.y < RULER_H {
                     state.mode = DragMode::ScrubRuler;
                     let rel = self.x_to_tick(pos.x);
-                    return Some(Action::publish(PianoRollMsg::Seek(Tick(clip_start.0 + rel.0))).and_capture());
+                    return Some(
+                        Action::publish(PianoRollMsg::Seek(Tick((clip_start.0 + rel.0 - content_offset_ticks.0).max(0))))
+                            .and_capture(),
+                    );
                 }
                 // Horizontal scrollbar beneath Pitch Bend lane
                 if pos.y >= sb_top {
                     state.mode = DragMode::ScrollBarX;
                     let track_w = (bounds.width - KEYS_W).max(1.0);
                     let frac = ((pos.x - KEYS_W) / track_w).clamp(0.0, 1.0);
-                    let max_sx = self.max_scroll_beats(*clip_len, bounds);
+                    let max_sx = self.max_scroll_beats(span_end, bounds);
                     let next = (frac * max_sx).clamp(0.0, max_sx);
                     return Some(Action::publish(PianoRollMsg::ScrollX(next)).and_capture());
                 }
@@ -397,7 +401,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     }
                 } else {
                     let pitch = self.y_to_pitch(pos.y, bounds);
-                    let start = Tick(self.x_to_tick(pos.x).0.min(clip_len.0.saturating_sub(240)));
+                    let start = Tick(self.x_to_tick(pos.x).0.min(span_end.0.saturating_sub(240)));
                     return Some(
                         Action::publish(PianoRollMsg::AddNote {
                             track: self.track_id,
@@ -416,12 +420,14 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     DragMode::None => {}
                     DragMode::ScrubRuler => {
                         let rel = self.x_to_tick(pos.x.max(KEYS_W));
-                        return Some(Action::publish(PianoRollMsg::Seek(Tick(clip_start.0 + rel.0))));
+                        return Some(Action::publish(PianoRollMsg::Seek(Tick(
+                            (clip_start.0 + rel.0 - content_offset_ticks.0).max(0),
+                        ))));
                     }
                     DragMode::ScrollBarX => {
                         let track_w = (bounds.width - KEYS_W).max(1.0);
                         let frac = ((pos.x - KEYS_W) / track_w).clamp(0.0, 1.0);
-                        let max_sx = self.max_scroll_beats(*clip_len, bounds);
+                        let max_sx = self.max_scroll_beats(span_end, bounds);
                         return Some(Action::publish(PianoRollMsg::ScrollX((frac * max_sx).clamp(0.0, max_sx))));
                     }
                     DragMode::MarqueeSelect { current, .. } | DragMode::MarqueeMute { current, .. } => {
@@ -594,9 +600,12 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
 
-        let Clip::Midi { start: clip_start, length: clip_len, notes, pitch_bend, .. } = self.clip else {
+        let Clip::Midi { start: clip_start, length: clip_len, content_offset_ticks, notes, pitch_bend, .. } = self.clip else {
             return vec![frame.into_geometry()];
         };
+        let trim_lo = content_offset_ticks.0.max(0);
+        let trim_hi = trim_lo + clip_len.0.max(0);
+        let span_end = Tick(trim_hi);
         let gh = self.grid_height(bounds);
         let rh = self.row_h(bounds);
         let vel_top = RULER_H + gh;
@@ -698,7 +707,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         );
 
         // Bar & beat gridlines (scrolled horizontally, clipped cleanly at KEYS_W)
-        let start_bar_offset = clip_start.as_beats_f64() / bpb as f64;
+        let start_bar_offset = (clip_start.0 - trim_lo) as f64 / (TICKS_PER_QUARTER as f64 * bpb as f64);
         let first_beat = self.scroll_x_beats.floor() as i32;
         let vis_beats = ((bounds.width - KEYS_W).max(0.0) / self.px_per_beat).ceil() as i32 + 2;
         let last_beat = first_beat + vis_beats;
@@ -736,17 +745,39 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             }
         }
 
-        // Clip end shading
-        let clip_end_x = self.tick_to_x(*clip_len).max(KEYS_W);
+        // Non-destructive trim window shading (left & right hidden regions stay visible & dimmed)
+        if trim_lo > 0 {
+            let left_trim_x = self.tick_to_x(Tick(trim_lo)).clamp(KEYS_W, bounds.width);
+            if left_trim_x > KEYS_W {
+                frame.fill_rectangle(
+                    Point::new(KEYS_W, RULER_H),
+                    Size::new(left_trim_x - KEYS_W, sb_top - RULER_H),
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.36),
+                );
+            }
+            frame.stroke(
+                &Path::line(Point::new(left_trim_x, RULER_H), Point::new(left_trim_x, sb_top)),
+                Stroke::default()
+                    .with_color(Color::from_rgba(0.95, 0.96, 1.0, 0.45))
+                    .with_width(1.2),
+            );
+        }
+        let clip_end_x = self.tick_to_x(span_end).max(KEYS_W);
         if clip_end_x < bounds.width {
             frame.fill_rectangle(
                 Point::new(clip_end_x, RULER_H),
                 Size::new(bounds.width - clip_end_x, sb_top - RULER_H),
-                Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                Color::from_rgba(0.0, 0.0, 0.0, 0.36),
+            );
+            frame.stroke(
+                &Path::line(Point::new(clip_end_x, RULER_H), Point::new(clip_end_x, sb_top)),
+                Stroke::default()
+                    .with_color(Color::from_rgba(0.95, 0.96, 1.0, 0.45))
+                    .with_width(1.2),
             );
         }
 
-        // Notes (track-colored rounded pills modulated by velocity, dimmed if muted or non-isolated)
+        // Notes (track-colored rounded pills modulated by velocity, dimmed if muted, non-isolated, or trimmed out)
         for n in notes {
             if (n.pitch as i32) < self.low_pitch || (n.pitch as i32) > self.high_pitch {
                 continue;
@@ -761,8 +792,14 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             let y = self.pitch_to_y(n.pitch, bounds);
             let sel = self.selected_notes.contains(&n.id);
             let silenced_by_iso = isolating && !sel;
-            let col = if n.muted || silenced_by_iso {
-                Color::from_rgba(0.42, 0.42, 0.46, if n.muted { 0.42 } else { 0.28 })
+            let trimmed_out = n.start.0 + n.length.0 <= trim_lo || n.start.0 >= trim_hi;
+            let col = if n.muted || silenced_by_iso || trimmed_out {
+                Color::from_rgba(
+                    0.42,
+                    0.42,
+                    0.46,
+                    if trimmed_out { 0.32 } else if n.muted { 0.42 } else { 0.28 },
+                )
             } else {
                 let vf = 0.48 + 0.52 * (n.velocity as f32 / 127.0);
                 Color::from_rgb(
@@ -892,7 +929,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         );
         let sb_track_w = (bounds.width - KEYS_W).max(1.0);
         let vis_f = (sb_track_w / self.px_per_beat.max(1.0)).max(0.5);
-        let total_f = (clip_len.as_beats_f64() as f32 + 4.0).max(vis_f);
+        let total_f = (span_end.as_beats_f64() as f32 + 4.0).max(vis_f);
         let thumb_w = (sb_track_w * (vis_f / total_f)).clamp(32.0, sb_track_w);
         let max_sx = (total_f - vis_f).max(0.0);
         let scroll_frac = if max_sx > 0.001 {
@@ -914,7 +951,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         });
 
         // Live moveable Playhead inside Piano Roll
-        let rel_ph = self.playhead_tick.0 - clip_start.0;
+        let rel_ph = self.playhead_tick.0 - clip_start.0 + trim_lo;
         if rel_ph >= 0 {
             let ph_x = self.tick_to_x(Tick(rel_ph));
             if ph_x >= KEYS_W && ph_x <= bounds.width {

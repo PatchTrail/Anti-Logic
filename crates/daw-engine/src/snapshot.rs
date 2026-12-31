@@ -2,11 +2,57 @@
 //! Swapping a snapshot on the audio thread never resets live DSP state.
 
 use daw_core::{
-    AssetId, AutomationLane, ChannelStrip, Clip, ClipId, DeviceId, DeviceKind, DrumPad,
-    NoteId, Project, SynthParams, TempoMap, Tick, TrackId,
+    AssetId, AutomationCurve, AutomationLane, ChannelStrip, Clip, ClipId, DeviceId, DeviceKind,
+    DrumPad, NoteId, Project, SynthParams, TempoMap, Tick, TrackId,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Shape a normalized fade progress `t` in `[0.0, 1.0]` using the chosen `AutomationCurve`.
+#[inline]
+pub fn shape_fade_curve(t: f32, curve: AutomationCurve) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    match curve {
+        AutomationCurve::Step => if c >= 0.5 { 1.0 } else { 0.0 },
+        AutomationCurve::Linear => c,
+        AutomationCurve::EaseIn => c * c,
+        AutomationCurve::EaseOut => 1.0 - (1.0 - c) * (1.0 - c),
+    }
+}
+
+/// Evaluate combined clip fade-in / fade-out gain in `[0.0, 1.0]` at position `pos` within `len`.
+/// Both timeline visualization and audio/MIDI playback share this exact curve math.
+#[inline]
+pub fn clip_fade_gain(
+    pos: f32,
+    len: f32,
+    fade_in: f32,
+    fade_out: f32,
+    curve: AutomationCurve,
+) -> f32 {
+    if len <= 0.0 {
+        return 1.0;
+    }
+    let mut fi = fade_in.clamp(0.0, len);
+    let mut fo = fade_out.clamp(0.0, len);
+    if fi + fo > len {
+        let s = len / (fi + fo);
+        fi *= s;
+        fo *= s;
+    }
+    let p = pos.clamp(0.0, len);
+    let g_in = if fi > 0.0 && p < fi {
+        shape_fade_curve(p / fi, curve)
+    } else {
+        1.0
+    };
+    let g_out = if fo > 0.0 && p > len - fo {
+        shape_fade_curve((len - p) / fo, curve)
+    } else {
+        1.0
+    };
+    g_in * g_out
+}
 
 /// Stereo audio buffer pre-resampled to the engine's sample rate.
 #[derive(Clone)]
@@ -64,6 +110,9 @@ pub struct ScheduledAudioClip {
     /// If a later audio clip starts before this clip finishes, this marks the takeover sample
     /// where the earlier clip performs a rapid smooth fade-out while leaving stored length intact.
     pub overlap_fade_start: Option<u64>,
+    pub fade_in_samples: f32,
+    pub fade_out_samples: f32,
+    pub fade_curve: AutomationCurve,
     pub source_offset_frames: usize,
     pub buffer: AudioBuffer,
 }
@@ -208,37 +257,60 @@ impl ArrangementSnapshot {
                         id,
                         start,
                         length,
+                        content_offset_ticks,
+                        fade_in_ticks,
+                        fade_out_ticks,
+                        fade_curve,
                         notes,
                         pitch_bend,
                         ..
                     } => {
-                        let clip_end = *start + *length;
+                        let win_start = content_offset_ticks.0.max(0);
+                        let win_end = win_start + length.0.max(0);
+                        let clip_len_f = length.0.max(1) as f32;
+                        let fi_f = fade_in_ticks.0.max(0) as f32;
+                        let fo_f = fade_out_ticks.0.max(0) as f32;
+                        let has_fade = fi_f > 0.0 || fo_f > 0.0;
                         for n in notes {
                             if n.muted {
                                 continue;
                             }
-                            let n_start = *start + n.start;
-                            if n_start >= clip_end {
+                            let n_lo = n.start.0;
+                            let n_hi = n.start.0 + n.length.0.max(1);
+                            // Non-destructive trim: skip notes completely outside [win_start, win_end)
+                            if n_hi <= win_start || n_lo >= win_end {
                                 continue;
                             }
-                            let n_end = Tick((n_start.0 + n.length.0.max(1)).min(clip_end.0));
-                            let s_on = tempo_map.tick_to_samples(n_start, sample_rate);
+                            let vis_lo = n_lo.max(win_start);
+                            let vis_hi = n_hi.min(win_end);
+                            let rel_start = vis_lo - win_start;
+                            let abs_start = Tick(start.0 + rel_start);
+                            let abs_end = Tick(start.0 + (vis_hi - win_start));
+                            let vel = if has_fade {
+                                // Sample fade slightly inside the note so a long chord at bar 1 swells gently
+                                let probe = rel_start as f32 + ((vis_hi - vis_lo).min(480) as f32) * 0.5;
+                                let g = clip_fade_gain(probe, clip_len_f, fi_f, fo_f, *fade_curve);
+                                (n.velocity as f32 * g).round().clamp(1.0, 127.0) as u8
+                            } else {
+                                n.velocity.clamp(1, 127)
+                            };
+                            let s_on = tempo_map.tick_to_samples(abs_start, sample_rate);
                             let s_off = tempo_map
-                                .tick_to_samples(n_end, sample_rate)
+                                .tick_to_samples(abs_end, sample_rate)
                                 .max(s_on.saturating_add(1));
                             events.push(ScheduledEvent {
                                 sample: s_on,
-                                tick: n_start,
+                                tick: abs_start,
                                 clip_id: *id,
                                 note_id: Some(n.id),
                                 kind: ScheduledEventKind::NoteOn {
                                     pitch: n.pitch.min(127),
-                                    velocity: n.velocity.clamp(1, 127),
+                                    velocity: vel,
                                 },
                             });
                             events.push(ScheduledEvent {
                                 sample: s_off,
-                                tick: n_end,
+                                tick: abs_end,
                                 clip_id: *id,
                                 note_id: Some(n.id),
                                 kind: ScheduledEventKind::NoteOff {
@@ -247,8 +319,8 @@ impl ArrangementSnapshot {
                             });
                         }
                         for &(rel_tick, val) in pitch_bend {
-                            let abs_tick = *start + rel_tick;
-                            if abs_tick >= *start && abs_tick <= clip_end {
+                            if rel_tick.0 >= win_start && rel_tick.0 <= win_end {
+                                let abs_tick = Tick(start.0 + (rel_tick.0 - win_start));
                                 events.push(ScheduledEvent {
                                     sample: tempo_map.tick_to_samples(abs_tick, sample_rate),
                                     tick: abs_tick,
@@ -265,6 +337,9 @@ impl ArrangementSnapshot {
                         asset,
                         source_offset,
                         source_length,
+                        fade_in_ticks,
+                        fade_out_ticks,
+                        fade_curve,
                         ..
                     } => {
                         let Some(buf) = audio_assets.get(asset) else {
@@ -277,11 +352,33 @@ impl ArrangementSnapshot {
                             continue;
                         }
                         let start_sample = tempo_map.tick_to_samples(*start, sample_rate);
+                        let end_sample = start_sample + len as u64;
+                        let end_tick = tempo_map.samples_to_tick(end_sample, sample_rate);
+                        let fade_in_samples = if fade_in_ticks.0 > 0 {
+                            tempo_map
+                                .tick_to_samples(Tick(start.0 + fade_in_ticks.0), sample_rate)
+                                .saturating_sub(start_sample) as f32
+                        } else {
+                            0.0
+                        };
+                        let fade_out_samples = if fade_out_ticks.0 > 0 {
+                            end_sample.saturating_sub(
+                                tempo_map.tick_to_samples(
+                                    Tick((end_tick.0 - fade_out_ticks.0).max(start.0)),
+                                    sample_rate,
+                                ),
+                            ) as f32
+                        } else {
+                            0.0
+                        };
                         audio_clips.push(ScheduledAudioClip {
                             clip_id: *id,
                             start_sample,
-                            end_sample: start_sample + len as u64,
+                            end_sample,
                             overlap_fade_start: None,
+                            fade_in_samples,
+                            fade_out_samples,
+                            fade_curve: *fade_curve,
                             source_offset_frames: offset,
                             buffer: buf.clone(),
                         });
@@ -352,5 +449,76 @@ impl ArrangementSnapshot {
                 && e.note_id == Some(note_id)
                 && matches!(e.kind, ScheduledEventKind::NoteOn { .. })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::MidiNote;
+
+    #[test]
+    fn clip_fade_gain_shapes_all_curves_symmetrically() {
+        assert!((clip_fade_gain(0.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 0.0).abs() < 1e-6);
+        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 0.5).abs() < 1e-6);
+        assert!((clip_fade_gain(50.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 1.0).abs() < 1e-6);
+        assert!((clip_fade_gain(90.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 0.5).abs() < 1e-6);
+        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::EaseIn) - 0.25).abs() < 1e-6);
+        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::EaseOut) - 0.75).abs() < 1e-6);
+        assert!((clip_fade_gain(9.0, 100.0, 20.0, 0.0, AutomationCurve::Step) - 0.0).abs() < 1e-6);
+        assert!((clip_fade_gain(11.0, 100.0, 20.0, 0.0, AutomationCurve::Step) - 1.0).abs() < 1e-6);
+        // Overlapping fade-in + fade-out rescale proportionally instead of collapsing
+        let mid = clip_fade_gain(50.0, 100.0, 80.0, 80.0, AutomationCurve::Linear);
+        assert!((mid - 1.0).abs() < 1e-5, "expected midpoint gain 1.0, got {mid}");
+    }
+
+    #[test]
+    fn non_destructive_midi_trim_hides_then_restores_notes_and_fades_velocity() {
+        let mut p = Project::new_starter();
+        let n1 = MidiNote { id: NoteId(10), pitch: 60, start: Tick(0), length: Tick(480), velocity: 100, muted: false };
+        let n2 = MidiNote { id: NoteId(11), pitch: 64, start: Tick(960), length: Tick(480), velocity: 100, muted: false };
+        p.tracks[0].clips = vec![Clip::Midi {
+            id: ClipId(20),
+            name: "TrimTest".into(),
+            start: Tick(1920),
+            length: Tick(1920),
+            content_offset_ticks: Tick(960), // left-trimmed past n1
+            fade_in_ticks: Tick(960),
+            fade_out_ticks: Tick(0),
+            fade_curve: AutomationCurve::Linear,
+            notes: vec![n1, n2],
+            pitch_bend: Vec::new(),
+        }];
+        let snap = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
+        let note_ons: Vec<_> = snap.tracks[0]
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                ScheduledEventKind::NoteOn { pitch, velocity } => Some((e.tick, pitch, velocity)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(note_ons.len(), 1, "n1 should be hidden while left-trimmed");
+        assert_eq!(note_ons[0].0, Tick(1920));
+        assert_eq!(note_ons[0].1, 64);
+        assert!(note_ons[0].2 < 50, "fade-in should soften velocity, got {}", note_ons[0].2);
+
+        // Extend left edge back out to content_offset_ticks = 0 -> n1 returns intact!
+        if let Clip::Midi { start, length, content_offset_ticks, fade_in_ticks, .. } = &mut p.tracks[0].clips[0] {
+            *start = Tick(960);
+            *length = Tick(2880);
+            *content_offset_ticks = Tick(0);
+            *fade_in_ticks = Tick(0);
+        }
+        let snap2 = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
+        let note_ons2: Vec<_> = snap2.tracks[0]
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                ScheduledEventKind::NoteOn { pitch, velocity } => Some((e.tick, pitch, velocity)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(note_ons2, vec![(Tick(960), 60, 100), (Tick(1920), 64, 100)]);
     }
 }

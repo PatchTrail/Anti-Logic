@@ -33,3 +33,57 @@ fn audio_callback_path_is_zero_alloc() {
     });
     assert!(l.iter().chain(r.iter()).any(|&x| x.abs() > 0.0001) || eng.playhead_samples() == 128_000);
 }
+
+#[test]
+fn live_queue_install_processor_is_zero_alloc() {
+    use daw_core::{EffectParams, SynthParams};
+    use daw_engine::{
+        BuiltinEffectDsp, DrumSampler, EngineCommand, LiveProcessorPayload, SubtractiveSynth,
+    };
+    let (mut cmd_tx, cmd_rx) = rtrb::RingBuffer::new(32);
+    let (retired_tx, mut retired_rx) = rtrb::RingBuffer::new(32);
+    let project = Project::new_starter();
+    let dev_id = project.tracks[0].instrument.as_ref().unwrap().id;
+    let snap = Arc::new(ArrangementSnapshot::compile(
+        &project,
+        48_000,
+        &HashMap::new(),
+        &HashMap::new(),
+    ));
+    let mut eng = AudioEngine::new(
+        48_000,
+        Arc::new(AtomicBool::new(false)),
+        Some(cmd_rx),
+        None,
+        Some(retired_tx),
+    );
+    eng.set_snapshot_direct(snap.clone());
+    eng.set_playing(true);
+
+    // Pre-build replacement processors off the RT thread
+    let s1 = LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, SynthParams::default())));
+    let d1 = LiveProcessorPayload::Drums(Box::new(DrumSampler::new(48_000.0)));
+    let e1 = LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+        EffectParams::Delay { time_ms: 250.0, feedback: 0.3, mix: 0.3 },
+        48_000.0,
+    )));
+    let s2 = LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, SynthParams::default())));
+
+    cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: s1 }).unwrap();
+    cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: d1 }).unwrap();
+    cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: e1 }).unwrap();
+    cmd_tx.push(EngineCommand::InstallProcessor { device: dev_id, payload: s2 }).unwrap();
+    cmd_tx.push(EngineCommand::SetSnapshot(snap)).unwrap();
+
+    let mut l = [0.0f32; 256];
+    let mut r = [0.0f32; 256];
+    assert_no_alloc(|| {
+        eng.process_planar(&mut l, &mut r);
+    });
+
+    let mut reclaimed = 0usize;
+    while retired_rx.pop().is_ok() {
+        reclaimed += 1;
+    }
+    assert!(reclaimed >= 4, "expected retired DSP objects on queue, got {reclaimed}");
+}

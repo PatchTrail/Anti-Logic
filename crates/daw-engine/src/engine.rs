@@ -66,10 +66,10 @@ struct SoundFontLive {
 }
 
 enum DeviceDsp {
-    Synth(SubtractiveSynth),
-    Drums(DrumSampler),
+    Synth(Box<SubtractiveSynth>),
+    Drums(Box<DrumSampler>),
     SoundFont(SoundFontLive),
-    Effect(BuiltinEffectDsp),
+    Effect(Box<BuiltinEffectDsp>),
     External(Box<dyn ExternalAudioProcessor>),
 }
 
@@ -483,6 +483,40 @@ impl AudioEngine {
         if let Some(old_snap) = old {
             self.retire(RetiredItem::Snapshot(old_snap));
         }
+
+        // Reclaim runtime track slots and DSP device slots no longer referenced by the active snapshot.
+        for rt in &mut self.track_rt {
+            if let Some(tid) = rt.track_id
+                && !self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.tracks.iter().any(|t| t.id == tid))
+            {
+                rt.track_id = None;
+                rt.reset_pdc();
+                rt.peak_l = 0.0;
+                rt.peak_r = 0.0;
+            }
+        }
+        for i in 0..self.device_slots.len() {
+            let Some(did) = self.device_slots[i].device_id else {
+                continue;
+            };
+            let still_used = self.snapshot.as_ref().is_some_and(|s| {
+                s.tracks.iter().any(|t| {
+                    t.instrument.as_ref().is_some_and(|(id, _, _)| *id == did)
+                        || t.effects.iter().any(|fx| fx.id == did)
+                }) || s.master.effects.iter().any(|fx| fx.id == did)
+            });
+            if !still_used {
+                self.device_slots[i].device_id = None;
+                if let Some(prev) = self.device_slots[i].dsp.take()
+                    && let Some(r) = Self::dsp_to_retired(prev)
+                {
+                    self.retire(r);
+                }
+            }
+        }
     }
 
     fn apply_processor_payload(&mut self, device_id: DeviceId, payload: LiveProcessorPayload) {
@@ -490,21 +524,21 @@ impl AudioEngine {
         match payload {
             LiveProcessorPayload::Synth(s) => {
                 if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Synth(*s))
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Synth(s))
                 {
                     old_retired = Self::dsp_to_retired(prev);
                 }
             }
             LiveProcessorPayload::Drums(d) => {
                 if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Drums(*d))
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Drums(d))
                 {
                     old_retired = Self::dsp_to_retired(prev);
                 }
             }
             LiveProcessorPayload::Effect(e) => {
                 if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Effect(*e))
+                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Effect(e))
                 {
                     old_retired = Self::dsp_to_retired(prev);
                 }
@@ -554,9 +588,9 @@ impl AudioEngine {
 
     fn dsp_to_retired(dsp: DeviceDsp) -> Option<RetiredItem> {
         match dsp {
-            DeviceDsp::Synth(s) => Some(RetiredItem::Synth(Box::new(s))),
-            DeviceDsp::Drums(d) => Some(RetiredItem::Drums(Box::new(d))),
-            DeviceDsp::Effect(e) => Some(RetiredItem::Effect(Box::new(e))),
+            DeviceDsp::Synth(s) => Some(RetiredItem::Synth(s)),
+            DeviceDsp::Drums(d) => Some(RetiredItem::Drums(d)),
+            DeviceDsp::Effect(e) => Some(RetiredItem::Effect(e)),
             DeviceDsp::SoundFont(sf) => Some(RetiredItem::SoundFont(sf.synth)),
             DeviceDsp::External(ext) => Some(RetiredItem::External(ext)),
         }
@@ -611,7 +645,7 @@ impl AudioEngine {
         match (&mut slot.dsp, cfg) {
             (Some(DeviceDsp::Synth(s)), InstrumentConfig::Synth(p)) => s.apply_params(*p),
             (None, InstrumentConfig::Synth(p)) => {
-                slot.dsp = Some(DeviceDsp::Synth(SubtractiveSynth::new(sr_f, *p)));
+                slot.dsp = Some(DeviceDsp::Synth(Box::new(SubtractiveSynth::new(sr_f, *p))));
             }
             (Some(DeviceDsp::Drums(d)), InstrumentConfig::DrumSampler { pads, pads_b }) => {
                 d.apply_pad_configs_bank(0, pads);
@@ -621,7 +655,7 @@ impl AudioEngine {
                 let mut d = DrumSampler::new(sr_f);
                 d.apply_pad_configs_bank(0, pads);
                 d.apply_pad_configs_bank(1, pads_b);
-                slot.dsp = Some(DeviceDsp::Drums(d));
+                slot.dsp = Some(DeviceDsp::Drums(Box::new(d)));
             }
             _ => {}
         }
@@ -634,7 +668,11 @@ impl AudioEngine {
         };
         match &mut slot.dsp {
             Some(DeviceDsp::Effect(e)) if e.matches_params(params) => e.apply_params(params),
-            None => slot.dsp = Some(DeviceDsp::Effect(BuiltinEffectDsp::from_params(params, sr_f))),
+            None => {
+                slot.dsp = Some(DeviceDsp::Effect(Box::new(BuiltinEffectDsp::from_params(
+                    params, sr_f,
+                ))))
+            }
             _ => {}
         }
     }
@@ -973,10 +1011,21 @@ impl AudioEngine {
                     }
 
                     // 2. Apply automation at chunk tick (smoothed seamlessly by SmoothedParam).
+                    // Capture TrackGain/TrackPan so step 6 applies automated values instead of overwriting them.
+                    let mut auto_gain_db: Option<f32> = None;
+                    let mut auto_pan: Option<f32> = None;
                     if is_playing {
                         for lane in &track.automation {
                             if let Some(val) = lane.evaluate(tick_now) {
-                                self.apply_param_rt(lane.target.clone(), val);
+                                match lane.target {
+                                    ParamId::TrackGain(tid) if tid == track.id => {
+                                        auto_gain_db = Some(val);
+                                    }
+                                    ParamId::TrackPan(tid) if tid == track.id => {
+                                        auto_pan = Some(val.clamp(-1.0, 1.0));
+                                    }
+                                    _ => self.apply_param_rt(lane.target.clone(), val),
+                                }
                             }
                         }
                     }
@@ -1023,6 +1072,8 @@ impl AudioEngine {
                                 continue;
                             }
                             let buf_len = clip.buffer.len();
+                            let clip_len_f = clip.end_sample.saturating_sub(clip.start_sample) as f32;
+                            let has_fade = clip.fade_in_samples > 0.0 || clip.fade_out_samples > 0.0;
                             for i in 0..frames {
                                 let abs_s = cur_pos + i as u64;
                                 if abs_s < clip.start_sample || abs_s >= clip.end_sample {
@@ -1032,7 +1083,17 @@ impl AudioEngine {
                                 if src_idx >= buf_len {
                                     break;
                                 }
-                                let mut env = 1.0f32;
+                                let mut env = if has_fade {
+                                    crate::snapshot::clip_fade_gain(
+                                        (abs_s - clip.start_sample) as f32,
+                                        clip_len_f,
+                                        clip.fade_in_samples,
+                                        clip.fade_out_samples,
+                                        clip.fade_curve,
+                                    )
+                                } else {
+                                    1.0f32
+                                };
                                 if let Some(fade_start) = clip.overlap_fade_start
                                     && abs_s >= fade_start
                                 {
@@ -1040,7 +1101,7 @@ impl AudioEngine {
                                     if d >= fade_len {
                                         break;
                                     }
-                                    env = 1.0 - (d / fade_len);
+                                    env *= 1.0 - (d / fade_len);
                                 }
                                 self.track_buf_l[i] += clip.buffer.left[src_idx] * env;
                                 self.track_buf_r[i] += clip.buffer.right[src_idx] * env;
@@ -1074,11 +1135,15 @@ impl AudioEngine {
                         }
                     }
 
-                    // 6. Apply channel gain/pan smoothing, mute/solo, and PDC delay compensation.
+                    // 6. Apply channel gain/pan smoothing (respecting automation), mute/solo, and PDC delay compensation.
                     let pdc = track.pdc_delay_samples.min(MAX_PDC_FRAMES - 1);
                     let audible = track.audible;
-                    let target_gain = if audible { db_to_linear(track.gain_db) } else { 0.0 };
-                    let target_pan = track.pan;
+                    let target_gain = if audible {
+                        db_to_linear(auto_gain_db.unwrap_or(track.gain_db))
+                    } else {
+                        0.0
+                    };
+                    let target_pan = auto_pan.unwrap_or(track.pan);
                     if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track.id)) {
                         rt.gain_smooth.set_target(target_gain);
                         rt.pan_smooth.set_target(target_pan);
@@ -1344,5 +1409,140 @@ mod tests {
                 eng.process_planar(&mut l, &mut r);
             }
         });
+    }
+
+    #[test]
+    fn automation_gain_and_pan_override_track_fader() {
+        use daw_core::{AutomationCurve, AutomationLane, AutomationPoint};
+        let mut base = Project::new_starter();
+        let tid = base.tracks[0].id;
+        base.tracks[0].strip.gain_db = 0.0;
+        base.tracks[0].strip.pan = 0.0;
+
+        let render_rms = |p: &Project| -> (f32, f32) {
+            let snap = Arc::new(ArrangementSnapshot::compile(p, 48_000, &HashMap::new(), &HashMap::new()));
+            let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+            eng.set_snapshot_direct(snap);
+            eng.set_playing(true);
+            let mut l = vec![0.0f32; 12_000];
+            let mut r = vec![0.0f32; 12_000];
+            eng.process_planar(&mut l, &mut r);
+            let tail_l = &l[4_000..];
+            let tail_r = &r[4_000..];
+            let rms_l = (tail_l.iter().map(|x| x * x).sum::<f32>() / tail_l.len() as f32).sqrt();
+            let rms_r = (tail_r.iter().map(|x| x * x).sum::<f32>() / tail_r.len() as f32).sqrt();
+            (rms_l, rms_r)
+        };
+
+        let (base_l, base_r) = render_rms(&base);
+        assert!(base_l > 0.02 && base_r > 0.02, "baseline must be audible: {base_l}, {base_r}");
+
+        let mut muted_auto = base.clone();
+        muted_auto.tracks[0].automation.push(AutomationLane {
+            target: ParamId::TrackGain(tid),
+            points: vec![
+                AutomationPoint { tick: Tick::ZERO, value: -90.0, curve: AutomationCurve::Step },
+                AutomationPoint { tick: Tick(3840), value: -90.0, curve: AutomationCurve::Step },
+            ],
+        });
+        let (ml, mr) = render_rms(&muted_auto);
+        assert!(
+            ml < 0.005 && mr < 0.005,
+            "TrackGain automation at -90 dB must silence track (got L={ml:.4} R={mr:.4}, base L={base_l:.4})"
+        );
+
+        let mut pan_right = base.clone();
+        pan_right.tracks[0].automation.push(AutomationLane {
+            target: ParamId::TrackPan(tid),
+            points: vec![
+                AutomationPoint { tick: Tick::ZERO, value: 1.0, curve: AutomationCurve::Step },
+                AutomationPoint { tick: Tick(3840), value: 1.0, curve: AutomationCurve::Step },
+            ],
+        });
+        let (pl, pr) = render_rms(&pan_right);
+        assert!(
+            pr > pl * 5.0,
+            "TrackPan automation at +1.0 must pan hard right (got L={pl:.4} R={pr:.4})"
+        );
+    }
+
+    #[test]
+    fn removed_track_and_device_slots_are_reclaimed() {
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        let base = Project::new_starter();
+        let mut l = vec![0.0f32; 4_096];
+        let mut r = vec![0.0f32; 4_096];
+
+        // Replace track & device 70 times sequentially (exceeds both MAX_TRACK_SLOTS=32 and MAX_LIVE_SLOTS=64)
+        for i in 1..=70u64 {
+            let mut p = base.clone();
+            p.tracks[0].id = TrackId(100 + i);
+            if let Some(inst) = &mut p.tracks[0].instrument {
+                inst.id = DeviceId(500 + i);
+            }
+            let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+            eng.set_snapshot_direct(snap);
+            eng.seek(0);
+            eng.set_playing(true);
+            l.fill(0.0);
+            r.fill(0.0);
+            eng.process_planar(&mut l, &mut r);
+            if i == 33 || i == 70 {
+                let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
+                assert!(peak > 0.01, "iteration {i} went silent because track/device slots leaked (peak={peak})");
+            }
+        }
+    }
+
+    #[test]
+    fn engine_matches_timing_and_pitch_at_44100_and_96000() {
+        use daw_core::SynthParams;
+        for sr in [44_100u32, 48_000u32, 96_000u32] {
+            let mut p = Project::new_starter();
+            p.tempo_map = vec![TempoEvent::new(Tick::ZERO, 120.0)]; // 1 beat = 0.5s
+            p.tracks[0].instrument = Some(daw_core::Device {
+                id: DeviceId(1),
+                bypassed: false,
+                kind: DeviceKind::BuiltinSynth(SynthParams {
+                    waveform: 3, // pure sine
+                    detune_cents: 0.0,
+                    filter_cutoff_hz: 16_000.0,
+                    ..SynthParams::default()
+                }),
+            });
+            if let Clip::Midi { notes, length, .. } = &mut p.tracks[0].clips[0] {
+                *length = Tick::from_beats(2);
+                *notes = vec![MidiNote {
+                    id: NoteId(1),
+                    pitch: 69, // A4 = 440 Hz
+                    start: Tick::ZERO,
+                    length: Tick::from_beats(2),
+                    velocity: 110,
+                    muted: false,
+                }];
+            }
+            let snap = Arc::new(ArrangementSnapshot::compile(&p, sr, &HashMap::new(), &HashMap::new()));
+            let mut eng = AudioEngine::new(sr, Arc::new(AtomicBool::new(false)), None, None, None);
+            eng.set_snapshot_direct(snap);
+            eng.set_playing(true);
+            let mut l = vec![0.0f32; sr as usize];
+            let mut r = vec![0.0f32; sr as usize];
+            eng.process_planar(&mut l, &mut r);
+
+            // Count rising zero-crossings over a steady 0.25s slice to estimate fundamental Hz
+            let s0 = sr as usize / 8;
+            let s1 = s0 + sr as usize / 4;
+            let mut zc = 0usize;
+            for i in (s0 + 1)..s1 {
+                if l[i - 1] <= 0.0 && l[i] > 0.0 {
+                    zc += 1;
+                }
+            }
+            let est_hz = zc as f32 / 0.25;
+            assert!(
+                (est_hz - 440.0).abs() < 15.0,
+                "at {sr} Hz expected ~440 Hz, got {est_hz:.1} Hz"
+            );
+        }
     }
 }

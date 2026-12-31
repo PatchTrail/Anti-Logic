@@ -20,15 +20,17 @@ use clack_extensions::posix_fd::{FdFlags, HostPosixFd, HostPosixFdImpl, PluginPo
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_extensions::timer::{HostTimer, HostTimerImpl, PluginTimer, TimerId};
 use clack_host::entry::PluginEntry;
-use clack_host::events::event_types::{MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent};
+use clack_host::events::event_types::{
+    MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportEvent, TransportFlags,
+};
+use clack_host::events::{EventFlags, EventHeader, Match, Pckn};
 use clack_host::events::io::EventBuffer;
-use clack_host::events::{Match, Pckn};
 use clack_host::prelude::*;
 use clack_host::process::audio_buffers::{
     AudioPortBuffer, AudioPortBufferType, AudioPorts, InputChannel,
 };
 use clack_host::process::StartedPluginAudioProcessor;
-use clack_host::utils::ClapId;
+use clack_host::utils::{BeatTime, ClapId, SecondsTime};
 use daw_engine::{ExternalAudioProcessor, MAX_CHUNK_FRAMES};
 use crate::EditorAction;
 #[cfg(unix)]
@@ -243,6 +245,7 @@ pub struct ClapAudioProc {
     out_events: EventBuffer,
     is_instrument: bool,
     latency: u32,
+    sample_rate: u32,
     steady_time: u64,
 }
 
@@ -301,9 +304,9 @@ impl ExternalAudioProcessor for ClapAudioProc {
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
-        _is_playing: bool,
-        _sample_pos: u64,
-        _tempo_bpm: f64,
+        is_playing: bool,
+        sample_pos: u64,
+        tempo_bpm: f64,
     ) {
         let Some(started) = &mut self.started else {
             return;
@@ -345,13 +348,41 @@ impl ExternalAudioProcessor for ClapAudioProc {
             channels: AudioPortBufferType::f32_output_only([out_l_s, out_r_s]),
         }]);
 
+        let sr = self.sample_rate.max(1) as f64;
+        let bpm = tempo_bpm.max(1.0);
+        let secs = sample_pos as f64 / sr;
+        let beats = secs * bpm / 60.0;
+        let bar_num = (beats / 4.0).floor() as i32;
+        let mut flags = TransportFlags::HAS_TEMPO
+            | TransportFlags::HAS_BEATS_TIMELINE
+            | TransportFlags::HAS_SECONDS_TIMELINE
+            | TransportFlags::HAS_TIME_SIGNATURE;
+        if is_playing {
+            flags |= TransportFlags::IS_PLAYING;
+        }
+        let transport = TransportEvent {
+            header: EventHeader::new_core(0, EventFlags::empty()),
+            flags,
+            song_pos_beats: BeatTime::from_float(beats),
+            song_pos_seconds: SecondsTime::from_float(secs),
+            tempo: bpm,
+            tempo_inc: 0.0,
+            loop_start_beats: BeatTime::from_float(0.0),
+            loop_end_beats: BeatTime::from_float(0.0),
+            loop_start_seconds: SecondsTime::from_float(0.0),
+            loop_end_seconds: SecondsTime::from_float(0.0),
+            bar_start: BeatTime::from_float(bar_num as f64 * 4.0),
+            bar_number: bar_num,
+            time_signature_numerator: 4,
+            time_signature_denominator: 4,
+        };
         let res = started.process(
             &in_bufs,
             &mut out_bufs,
             &self.in_events.as_input(),
             &mut self.out_events.as_output(),
             Some(self.steady_time),
-            None,
+            Some(&transport),
         );
         self.in_events.clear();
         self.steady_time = self.steady_time.wrapping_add(n as u64);
@@ -460,6 +491,7 @@ impl ClapHostedInstance {
             out_events: EventBuffer::with_capacity(128),
             is_instrument: self.is_instrument,
             latency,
+            sample_rate: sample_rate.max(1),
             steady_time: 0,
         })
     }

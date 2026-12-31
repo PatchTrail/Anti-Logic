@@ -84,6 +84,10 @@ impl Project {
                     name: "Intro Motif".into(),
                     start: Tick::ZERO,
                     length: Tick::from_bars(2, 4),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_curve: AutomationCurve::Linear,
                     notes: starter_notes,
                     pitch_bend: Vec::new(),
                 }],
@@ -707,9 +711,18 @@ pub enum Clip {
         name: String,
         start: Tick,
         length: Tick,
+        /// Non-destructive left-trim offset inside the clip's internal note timeline.
+        #[serde(default)]
+        content_offset_ticks: Tick,
+        #[serde(default)]
+        fade_in_ticks: Tick,
+        #[serde(default)]
+        fade_out_ticks: Tick,
+        #[serde(default)]
+        fade_curve: AutomationCurve,
         notes: Vec<MidiNote>,
         #[serde(default)]
-        pitch_bend: Vec<(Tick, i16)>, // -8192..=8191, relative to clip
+        pitch_bend: Vec<(Tick, i16)>, // -8192..=8191, relative to untrimmed clip origin
     },
     Audio {
         id: ClipId,
@@ -719,6 +732,12 @@ pub enum Clip {
         asset: AssetId,
         source_offset: u64, // source frames
         source_length: u64, // source frames
+        #[serde(default)]
+        fade_in_ticks: Tick,
+        #[serde(default)]
+        fade_out_ticks: Tick,
+        #[serde(default)]
+        fade_curve: AutomationCurve,
     },
 }
 
@@ -745,6 +764,56 @@ impl Clip {
         let clamped = Tick(new_start.0.max(0));
         match self {
             Self::Midi { start, .. } | Self::Audio { start, .. } => *start = clamped,
+        }
+    }
+
+    pub fn fade_in_ticks(&self) -> Tick {
+        match self {
+            Self::Midi { fade_in_ticks, .. } | Self::Audio { fade_in_ticks, .. } => *fade_in_ticks,
+        }
+    }
+
+    pub fn fade_out_ticks(&self) -> Tick {
+        match self {
+            Self::Midi { fade_out_ticks, .. } | Self::Audio { fade_out_ticks, .. } => *fade_out_ticks,
+        }
+    }
+
+    pub fn fade_curve(&self) -> AutomationCurve {
+        match self {
+            Self::Midi { fade_curve, .. } | Self::Audio { fade_curve, .. } => *fade_curve,
+        }
+    }
+
+    pub fn set_fades(&mut self, fade_in: Tick, fade_out: Tick, max_len_ticks: Tick) {
+        let max_l = max_len_ticks.0.max(0);
+        let mut fi = fade_in.0.clamp(0, max_l);
+        let mut fo = fade_out.0.clamp(0, max_l);
+        if fi + fo > max_l && max_l > 0 {
+            let scale = max_l as f64 / (fi + fo) as f64;
+            fi = (fi as f64 * scale).round() as i64;
+            fo = max_l - fi;
+        }
+        match self {
+            Self::Midi {
+                fade_in_ticks,
+                fade_out_ticks,
+                ..
+            }
+            | Self::Audio {
+                fade_in_ticks,
+                fade_out_ticks,
+                ..
+            } => {
+                *fade_in_ticks = Tick(fi);
+                *fade_out_ticks = Tick(fo);
+            }
+        }
+    }
+
+    pub fn set_fade_curve(&mut self, curve: AutomationCurve) {
+        match self {
+            Self::Midi { fade_curve, .. } | Self::Audio { fade_curve, .. } => *fade_curve = curve,
         }
     }
 }

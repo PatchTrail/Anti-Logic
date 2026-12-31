@@ -1,11 +1,11 @@
 # Third-Party Licenses & Notices
 
-This file documents third-party software and optional/bundled audio assets used by Takt DAW.
+This file documents third-party software and optional/bundled audio assets used by Anti-Logic (formerly Takt DAW).
 
 ## 1. GeneralUser GS v2.0.3 (SoundFont — Optional Local Bundle)
 
 GeneralUser GS is **not** committed directly to this repository. Users may fetch it locally with
-`scripts/fetch-assets.sh` (into `~/.local/share/takt/bundled/GeneralUser-GS.sf2`) or obtain it
+`scripts/fetch-assets.sh` (into `~/.local/share/anti-logic/bundled/GeneralUser-GS.sf2`) or obtain it
 from S. Christian Collins' website: https://www.schristiancollins.com/generaluser
 
 Note regarding sample origins: As stated in the GeneralUser GS v2.0 license reproduced below,
@@ -36,6 +36,8 @@ https://creativecommons.org/publicdomain/zero/1.0/
 | `rubato` (5.2.0) | MIT | Sample-rate conversion (off-thread) |
 | `rustysynth` (fork `rrgmc/rustysynth` @ `234bd0e63ee6243009e5f25810057f23823cb22c`) | MIT | Pure-Rust SoundFont (`.sf2`) synthesizer with SF2 modulator support |
 | `clack-host` / `clack-extensions` (0.2.0) | MIT | CLAP plugin hosting |
+| `vst3-host` (0.13.1) | MIT | VST3 plugin hosting (`https://github.com/HelgeSverre/rust-vst3-host`) |
+| `zip` (9.10.1, `deflate-flate2-zlib-rs`) | MIT | Self-contained `.alo` v2 archive persistence |
 | `assert_no_alloc` (1.1.2) | MIT / Apache-2.0 | Debug-only real-time allocation detector |
 | `serde` / `serde_json` | MIT / Apache-2.0 | Versioned project file serialization |
 | `rfd` (0.18.0) | MIT | Native file dialogs |
@@ -45,9 +47,9 @@ https://creativecommons.org/publicdomain/zero/1.0/
 | `libc` | MIT / Apache-2.0 | POSIX / Linux syscalls (event loop, RT priority check, fds) |
 | `tempfile` | MIT / Apache-2.0 | Safe atomic writes and test fixtures |
 
-## 4. Companion CLAP Plugins (Not Bundled)
+## 4. Companion CLAP & VST3 Plugins (Not Bundled)
 
-Users may install third-party CLAP plugins separately (for example from CachyOS/Arch Linux's
+Users may install third-party CLAP or VST3 plugins separately (for example from Arch/CachyOS's
 `clap-plugins` group: `surge-xt-clap`, `odin2-synthesizer-clap`, `ob-xf-clap`, `dexed-clap`,
 `dragonfly-reverb-clap`). Plugins retain their own licenses and any authorization checks they
-implement; Takt DAW adds no DRM or allowlist.
+implement; Anti-Logic adds no DRM or allowlist.
