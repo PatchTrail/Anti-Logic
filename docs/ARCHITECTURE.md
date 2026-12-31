@@ -25,7 +25,7 @@ Anti-Logic is a native Rust Digital Audio Workstation split cleanly across six w
 ## Persistence & Recovery
 
 - **Self-contained `.alo` v2 ZIP archives:** bundle `manifest.json`, `project.json`, `assets/`, and future `neural_cache/` with per-file FNV-64 validation and zip-slip rejection; zero stray sidecar folders beside saved files.
-- **Autosave & recovery:** writes `RecoveryEnvelope` (`project`, `project_folder`, `alo_file`) plus 5 rolling `.bak` snapshots strictly under `<data_dir>/anti-logic/autosave/`. Reloads audio assets and SoundFonts on recovery.
+- **Autosave & recovery:** writes `RecoveryEnvelope` (`project`, `project_folder`, `alo_file`) plus 5 rolling `.bak` snapshots strictly under `<data_dir>/anti-logic/autosave/`, and stores runtime session working folders (`assets/`, `neural_cache/`) persistently under `<data_dir>/anti-logic/anti-logic-sessions/` (not `/tmp`) so unsaved recordings and imports survive reboots. Reloads audio assets and SoundFonts on recovery.
 - **Unsaved-changes guards:** `New Project`, `Open`, `Open Recent`, and OS window close share a single modal (`Save & Continue/Quit`, `Discard & Continue/Quit`, `Cancel`).
 
 ## Optional Neural Models Strategy

@@ -244,11 +244,17 @@ impl TaktApp {
             }
         };
         if self.project_folder.is_none() {
-            if let Ok(dir) = project_io::create_session_dir(&self.project.name) {
-                self.project_folder = Some(dir);
+            match project_io::create_session_dir(&self.project.name) {
+                Ok(dir) => self.project_folder = Some(dir),
+                Err(e) => {
+                    self.notice = format!("Stem split unavailable: {e}");
+                    return;
+                }
             }
         }
-        let session_dir = self.project_folder.clone().unwrap();
+        let Some(session_dir) = self.project_folder.clone() else {
+            return;
+        };
         let job_id = format!("stems_c{}_{}", cid.0, start_tick.0);
         let hint = self.find_installed_model_hint("demucs");
         let stems = match run_stem_split_into_cache(&worker, &src_path, &session_dir, &job_id, hint.as_deref()) {
@@ -329,11 +335,17 @@ impl TaktApp {
             }
         };
         if self.project_folder.is_none() {
-            if let Ok(dir) = project_io::create_session_dir(&self.project.name) {
-                self.project_folder = Some(dir);
+            match project_io::create_session_dir(&self.project.name) {
+                Ok(dir) => self.project_folder = Some(dir),
+                Err(e) => {
+                    self.notice = format!("Audio->MIDI unavailable: {e}");
+                    return;
+                }
             }
         }
-        let session_dir = self.project_folder.clone().unwrap();
+        let Some(session_dir) = self.project_folder.clone() else {
+            return;
+        };
         let job_id = format!("midi_c{}_{}", cid.0, start_tick.0);
         let hint = self.find_installed_model_hint("basic-pitch");
         let out_midi = match run_audio_to_midi_into_cache(&worker, &src_path, &session_dir, &job_id, hint.as_deref()) {
@@ -440,6 +452,7 @@ mod tests {
                 let dec = audio_files::decode_audio_file(&resolved, 48_000).unwrap();
                 assert_eq!(dec.buffer.len(), n);
             }
+            let _ = std::fs::remove_dir_all(&loaded.folder);
         }
     }
 }

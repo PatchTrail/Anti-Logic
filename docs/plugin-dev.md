@@ -114,7 +114,7 @@ Security & integrity checks enforced on load:
 - Rejects zip-slip (`..`), absolute paths, backslashes, and drive prefixes.
 - Verifies per-file FNV-64 checksums against raw UTF-8 bytes (immune to float re-parse drift).
 - Remains backwards-compatible with v1 plain-JSON `.alo` files and legacy `project.json` folders.
-- Autosave (`recovery.json` + rolling `recovery.bak.1..5`) stays strictly inside `<data_dir>/anti-logic/autosave/`.
+- Autosave (`recovery.json` + rolling `recovery.bak.1..5`) stays strictly inside `<data_dir>/anti-logic/autosave/`, with persistent session folders under `<data_dir>/anti-logic/anti-logic-sessions/` so unsaved recordings/imports survive a reboot.
 
 ---
 

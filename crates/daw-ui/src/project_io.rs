@@ -38,7 +38,7 @@ const ZIP_MAGIC: &[u8; 4] = b"PK\x03\x04";
 pub struct LoadedProject {
     pub project: Project,
     /// Active working directory holding unpacked `assets/` and `neural_cache/` (for v2 `.alo`,
-    /// a private session temp directory; for legacy folders, the project folder itself).
+    /// a persistent session directory under `sessions_root()`; for legacy folders, the project folder itself).
     pub folder: PathBuf,
     pub alo_file: Option<PathBuf>,
     pub missing_assets: Vec<String>,
@@ -257,17 +257,55 @@ pub fn ensure_alo_extension(path: &Path) -> PathBuf {
     }
 }
 
-/// Create a private runtime working directory for unpacked `.alo` assets / neural cache.
-pub fn create_session_dir(tag: &str) -> Result<PathBuf, String> {
+static SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Persistent home for session folders, next to the autosave folder. Not `/tmp`, so unsaved
+/// recordings and imports referenced by `recovery.json` survive a reboot.
+pub fn sessions_root() -> PathBuf {
+    default_autosave_dir().with_file_name("anti-logic-sessions")
+}
+
+/// Return true if `path` is an internal Anti-Logic session directory (persistent under
+/// `sessions_root()`, or a legacy/test `anti-logic-session-*` directory under `temp_dir()`).
+pub fn is_session_dir(path: &Path) -> bool {
+    let parent = path.parent();
+    let is_named_session = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("anti-logic-session-"));
+    if !is_named_session {
+        return false;
+    }
+    parent == Some(sessions_root().as_path()) || parent == Some(std::env::temp_dir().as_path())
+}
+
+/// Create a unique runtime working directory inside `root` for unpacked `.alo` assets / neural cache.
+fn create_session_dir_in(root: &Path, tag: &str) -> Result<PathBuf, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    // Timestamp + monotonic sequence stop reused PIDs and same-tick calls from colliding.
+    let seq = SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = format!(
-        "anti-logic-session-{}-{}",
+        "anti-logic-session-{}-{}-{nanos}-{seq}",
         std::process::id(),
         fnv64_hex(tag.as_bytes())
     );
-    let dir = std::env::temp_dir().join(id);
+    let dir = root.join(id);
     fs::create_dir_all(dir.join(ASSETS_DIR))
         .map_err(|e| format!("Failed to create session dir: {e}"))?;
     Ok(dir)
+}
+
+/// Create a private runtime working directory for unpacked `.alo` assets / neural cache.
+pub fn create_session_dir(tag: &str) -> Result<PathBuf, String> {
+    // Tests must not write into the developer's real data directory.
+    let root = if cfg!(test) {
+        std::env::temp_dir()
+    } else {
+        sessions_root()
+    };
+    create_session_dir_in(&root, tag)
 }
 
 /// Write a file atomically: write temp file, fsync, then rename over target.
@@ -499,7 +537,7 @@ fn encode_alo_v1_bytes(project: &Project) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Open a self-contained `.alo` v2 ZIP archive into a private session temp directory.
+/// Open a self-contained `.alo` v2 ZIP archive into a persistent session directory.
 fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
     let file = File::open(path)
         .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
@@ -540,37 +578,44 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
     project.validate()?;
 
     let session_dir = create_session_dir(&path.display().to_string())?;
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Failed to inspect .alo archive entry: {e}"))?;
-        let name = entry
-            .name()
-            .map_err(|e| format!("Invalid .alo archive entry name: {e}"))?
-            .to_string();
-        if name == MANIFEST_FILE || name == PROJECT_FILE || entry.is_dir() {
-            continue;
-        }
-        if !is_safe_rel_path(&name) {
-            return Err(format!("Unsafe path inside .alo archive rejected: '{name}'"));
-        }
-        let mut buf = Vec::new();
-        entry
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("Failed to extract '{name}': {e}"))?;
-        if let Some(expected) = manifest.embedded_assets.get(&name) {
-            let got = fnv64_hex(&buf);
-            if !got.eq_ignore_ascii_case(expected) {
-                return Err(format!("Embedded asset '{name}' checksum mismatch — .alo archive may be corrupted"));
+    let extract_res = (|| -> Result<(), String> {
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Failed to inspect .alo archive entry: {e}"))?;
+            let name = entry
+                .name()
+                .map_err(|e| format!("Invalid .alo archive entry name: {e}"))?
+                .to_string();
+            if name == MANIFEST_FILE || name == PROJECT_FILE || entry.is_dir() {
+                continue;
             }
+            if !is_safe_rel_path(&name) {
+                return Err(format!("Unsafe path inside .alo archive rejected: '{name}'"));
+            }
+            let mut buf = Vec::new();
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Failed to extract '{name}': {e}"))?;
+            if let Some(expected) = manifest.embedded_assets.get(&name) {
+                let got = fnv64_hex(&buf);
+                if !got.eq_ignore_ascii_case(expected) {
+                    return Err(format!("Embedded asset '{name}' checksum mismatch — .alo archive may be corrupted"));
+                }
+            }
+            let out_path = session_dir.join(&name);
+            if let Some(p) = out_path.parent() {
+                fs::create_dir_all(p)
+                    .map_err(|e| format!("Failed to create extracted dir: {e}"))?;
+            }
+            fs::write(&out_path, &buf)
+                .map_err(|e| format!("Failed to write extracted asset '{name}': {e}"))?;
         }
-        let out_path = session_dir.join(&name);
-        if let Some(p) = out_path.parent() {
-            fs::create_dir_all(p)
-                .map_err(|e| format!("Failed to create extracted dir: {e}"))?;
-        }
-        fs::write(&out_path, &buf)
-            .map_err(|e| format!("Failed to write extracted asset '{name}': {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = extract_res {
+        let _ = fs::remove_dir_all(&session_dir);
+        return Err(e);
     }
 
     let missing_assets = collect_missing_assets(&session_dir, &project);
@@ -676,14 +721,46 @@ pub fn clear_recovery(path: &Path) {
     }
 }
 
-pub fn default_autosave_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        PathBuf::from(xdg).join("anti-logic").join("autosave")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".local/share/anti-logic/autosave")
+fn autosave_dir_from(
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+    local_appdata: Option<&str>,
+    appdata: Option<&str>,
+    is_windows: bool,
+    temp_dir: &Path,
+) -> PathBuf {
+    if is_windows {
+        if let Some(dir) = local_appdata
+            .filter(|s| !s.is_empty())
+            .or_else(|| appdata.filter(|s| !s.is_empty()))
+        {
+            return PathBuf::from(dir).join("anti-logic").join("autosave");
+        }
     } else {
-        std::env::temp_dir().join("anti-logic-autosave")
+        // Per XDG spec, ignore empty or relative XDG_DATA_HOME values.
+        if let Some(xdg) = xdg_data_home.filter(|s| !s.is_empty() && Path::new(s).is_absolute()) {
+            return PathBuf::from(xdg).join("anti-logic").join("autosave");
+        }
+        if let Some(h) = home.filter(|s| !s.is_empty()) {
+            return PathBuf::from(h).join(".local/share/anti-logic/autosave");
+        }
     }
+    temp_dir.join("anti-logic-autosave")
+}
+
+pub fn default_autosave_dir() -> PathBuf {
+    let xdg = std::env::var("XDG_DATA_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let local_appdata = std::env::var("LOCALAPPDATA").ok();
+    let appdata = std::env::var("APPDATA").ok();
+    autosave_dir_from(
+        xdg.as_deref(),
+        home.as_deref(),
+        local_appdata.as_deref(),
+        appdata.as_deref(),
+        cfg!(windows),
+        &std::env::temp_dir(),
+    )
 }
 
 pub fn bundled_data_dir() -> PathBuf {
@@ -995,6 +1072,173 @@ mod tests {
             },
         });
         assert!(save_alo_file(&tmp.path().join("bad.alo"), &bad_proj, None).unwrap_err().contains("traversal"));
+    }
+
+    #[test]
+    fn session_dirs_are_unique_and_kept_beside_autosave() {
+        assert_eq!(sessions_root().parent(), default_autosave_dir().parent());
+        assert_ne!(sessions_root(), default_autosave_dir());
+        let a = create_session_dir("unsaved").unwrap();
+        let b = create_session_dir("unsaved").unwrap();
+        assert_ne!(a, b, "a new session must never reuse an older folder");
+        assert!(is_session_dir(&a));
+        assert!(is_session_dir(&b));
+        assert!(is_session_dir(&sessions_root().join("anti-logic-session-123-abc-1-0")));
+        assert!(!is_session_dir(&sessions_root().join("unrelated-dir")));
+        assert!(!is_session_dir(Path::new("/tmp/my-legacy-song")));
+        let _ = fs::remove_dir_all(a);
+        let _ = fs::remove_dir_all(b);
+    }
+
+    #[test]
+    fn autosave_and_sessions_root_paths_handle_all_env_branches() {
+        let tmp = Path::new("/fallback-tmp");
+        // Valid absolute XDG_DATA_HOME takes precedence on Unix.
+        let xdg = autosave_dir_from(Some("/xdg/data"), Some("/home/u"), None, None, false, tmp);
+        assert_eq!(xdg, PathBuf::from("/xdg/data/anti-logic/autosave"));
+        assert_eq!(
+            xdg.with_file_name("anti-logic-sessions"),
+            PathBuf::from("/xdg/data/anti-logic/anti-logic-sessions")
+        );
+        // Empty or relative XDG_DATA_HOME falls back to HOME.
+        let empty_xdg = autosave_dir_from(Some(""), Some("/home/u"), None, None, false, tmp);
+        assert_eq!(empty_xdg, PathBuf::from("/home/u/.local/share/anti-logic/autosave"));
+        let rel_xdg = autosave_dir_from(Some("rel/data"), Some("/home/u"), None, None, false, tmp);
+        assert_eq!(rel_xdg, PathBuf::from("/home/u/.local/share/anti-logic/autosave"));
+        // Missing both XDG_DATA_HOME and HOME uses temp_dir without creating /tmp/sessions.
+        let fb = autosave_dir_from(Some(""), Some(""), None, None, false, tmp);
+        assert_eq!(fb, PathBuf::from("/fallback-tmp/anti-logic-autosave"));
+        assert_eq!(
+            fb.with_file_name("anti-logic-sessions"),
+            PathBuf::from("/fallback-tmp/anti-logic-sessions")
+        );
+        // Windows prefers LOCALAPPDATA, falls back to APPDATA (skipping empty LOCALAPPDATA).
+        let win_local = autosave_dir_from(None, None, Some("C:/Local"), Some("C:/Roaming"), true, tmp);
+        assert_eq!(win_local, PathBuf::from("C:/Local").join("anti-logic").join("autosave"));
+        let win_roam = autosave_dir_from(None, None, Some(""), Some("C:/Roaming"), true, tmp);
+        assert_eq!(win_roam, PathBuf::from("C:/Roaming").join("anti-logic").join("autosave"));
+        let win_fb = autosave_dir_from(None, None, Some(""), None, true, tmp);
+        assert_eq!(win_fb, PathBuf::from("/fallback-tmp/anti-logic-autosave"));
+    }
+
+    #[test]
+    fn recovery_roundtrips_persistent_session_assets_and_neural_cache_into_alo_v2() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_data = tmp.path().join("xdg-data/anti-logic");
+        let fake_sessions_root = fake_data.join("anti-logic-sessions");
+        let fake_autosave = fake_data.join("autosave");
+
+        let session_dir = create_session_dir_in(&fake_sessions_root, "unsaved").unwrap();
+        assert!(session_dir.starts_with(&fake_sessions_root));
+        assert!(session_dir.join(ASSETS_DIR).is_dir());
+
+        // Write a mic take WAV and a neural_cache stem WAV inside the persistent session dir.
+        let n = 4_800usize;
+        let samples: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.25)
+            .collect();
+        let mic_wav = session_dir.join("assets/mic-take-1.wav");
+        crate::audio_files::write_stereo_wav_f32(&mic_wav, &samples, &samples, 48_000).unwrap();
+        let stem_dir = session_dir.join("neural_cache/stems_test");
+        fs::create_dir_all(&stem_dir).unwrap();
+        let stem_wav = stem_dir.join("vocals.wav");
+        crate::audio_files::write_stereo_wav_f32(&stem_wav, &samples, &samples, 48_000).unwrap();
+
+        let mut proj = Project::new_starter();
+        proj.name = "Reboot Safe".into();
+        let mut ids = proj.next_id_gen();
+        for rel in ["assets/mic-take-1.wav", "neural_cache/stems_test/vocals.wav"] {
+            proj.assets.push(Asset {
+                id: ids.asset(),
+                location: AssetLocation::Project { path: rel.into() },
+                kind: AssetKind::Audio {
+                    sample_rate: 48_000,
+                    frames: n as u64,
+                },
+            });
+        }
+
+        // Autosave recovery envelope referencing the persistent session folder.
+        let rec = autosave_recovery_with_context(&fake_autosave, &proj, Some(&session_dir), None).unwrap();
+        let env = load_recovery_envelope(&rec).unwrap();
+        assert_eq!(env.project_folder.as_deref(), Some(session_dir.as_path()));
+        let rec_folder = env.project_folder.unwrap();
+        for asset in &env.project.assets {
+            let resolved = resolve_asset_path(&rec_folder, &asset.location).unwrap();
+            let dec = crate::audio_files::decode_audio_file(&resolved, 48_000).unwrap();
+            assert_eq!(dec.buffer.len(), n);
+        }
+
+        // Pack into a self-contained `.alo` v2 archive, delete the session folder, and reopen cleanly.
+        let alo_out = tmp.path().join("export/RebootSafe.alo");
+        let saved = save_alo_file(&alo_out, &env.project, Some(&rec_folder)).unwrap();
+        fs::remove_dir_all(&rec_folder).unwrap();
+        let reopened = load_project_any(&saved).unwrap();
+        assert!(reopened.missing_assets.is_empty());
+        assert_eq!(reopened.project.name, "Reboot Safe");
+        for asset in &reopened.project.assets {
+            let resolved = resolve_asset_path(&reopened.folder, &asset.location).unwrap();
+            let dec = crate::audio_files::decode_audio_file(&resolved, 48_000).unwrap();
+            assert_eq!(dec.buffer.len(), n);
+        }
+        let _ = fs::remove_dir_all(&reopened.folder);
+    }
+
+    #[test]
+    fn corrupt_alo_v2_extraction_cleans_up_session_dir() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(src_dir.path().join(ASSETS_DIR)).unwrap();
+        fs::write(src_dir.path().join("assets/good.wav"), b"ORIGINAL_BYTES").unwrap();
+
+        let mut proj = Project::new_starter();
+        proj.assets.push(Asset {
+            id: AssetId(9),
+            location: AssetLocation::Project {
+                path: "assets/good.wav".into(),
+            },
+            kind: AssetKind::Audio {
+                sample_rate: 48_000,
+                frames: 4,
+            },
+        });
+        let saved = save_alo_file(&out_dir.path().join("Corrupt.alo"), &proj, Some(src_dir.path())).unwrap();
+        // Rebuild the archive with a tampered embedded asset while keeping the original manifest checksum.
+        let orig_bytes = fs::read(&saved).unwrap();
+        let mut reader = ZipArchive::new(std::io::Cursor::new(orig_bytes)).unwrap();
+        let tampered_path = out_dir.path().join("Tampered.alo");
+        {
+            let file = File::create(&tampered_path).unwrap();
+            let mut writer = ZipWriter::new(file);
+            for i in 0..reader.len() {
+                let mut e = reader.by_index(i).unwrap();
+                let name = e.name().unwrap().to_string();
+                let mut data = Vec::new();
+                e.read_to_end(&mut data).unwrap();
+                if name == "assets/good.wav" {
+                    data = b"TAMPERED_BYTES".to_vec();
+                }
+                writer.start_file(name, SimpleFileOptions::default()).unwrap();
+                writer.write_all(&data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        let before: std::collections::BTreeSet<_> = fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().starts_with("anti-logic-session-"))
+            .collect();
+        let err = load_project_any(&tampered_path).unwrap_err();
+        assert!(err.contains("checksum mismatch"), "unexpected error: {err}");
+        let after: std::collections::BTreeSet<_> = fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().starts_with("anti-logic-session-"))
+            .collect();
+        assert_eq!(after, before, "failed extraction must remove its partial session directory");
     }
 
     #[test]

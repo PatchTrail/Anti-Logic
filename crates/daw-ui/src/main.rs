@@ -747,7 +747,11 @@ impl TaktApp {
                             self.notice = format!("Save error: {e}");
                         }
                     }
-                } else if let Some(dir) = self.project_folder.clone() {
+                } else if let Some(dir) = self
+                    .project_folder
+                    .clone()
+                    .filter(|d| !project_io::is_session_dir(d))
+                {
                     match project_io::save_project_folder(&dir, &self.project) {
                         Ok(()) => {
                             self.app_config.push_recent(dir.clone());
