@@ -27,7 +27,7 @@ use daw_engine::{
     ArrangementSnapshot, AudioBuffer, BuiltinEffectDsp, DrumSampler, ExternalAudioProcessor,
     LiveMidiMsg, LiveProcessorPayload, PadBuffer, SubtractiveSynth, TransportCmd,
 };
-use daw_plugins::{ClapHostedInstance, ClapParamInfo, ScannedPlugin};
+use daw_plugins::{ClapHostedInstance, ClapParamInfo, EditorAction, ScannedPlugin};
 use automation_view::{AutomationCanvas, AutomationMsg};
 use icons::{IconKind, icon};
 use iced::event::{self, Event};
@@ -2284,14 +2284,28 @@ impl TaktApp {
                 }
             }
             Message::ToggleClapEditor(dev_id) => {
+                // Find owning track name & Logic accent color for cohesive floating window chrome.
+                let mut meta = ("Master Bus".to_string(), 0x58DAC6u32);
+                for t in &self.project.tracks {
+                    let on_inst = t.instrument.as_ref().is_some_and(|d| d.id == dev_id);
+                    let on_fx = t.strip.effects.iter().any(|d| d.id == dev_id);
+                    if on_inst || on_fx {
+                        let c = theme::track_color(t.color_index);
+                        let rgb = (((c.r * 255.0) as u32) << 16)
+                            | (((c.g * 255.0) as u32) << 8)
+                            | ((c.b * 255.0) as u32);
+                        meta = (t.name.clone(), rgb);
+                        break;
+                    }
+                }
                 if let Some(inst) = self.clap_instances.get_mut(&dev_id) {
                     if inst.is_editor_open() {
                         inst.close_editor();
-                    } else if let Err(e) = inst.open_editor() {
+                    } else if let Err(e) = inst.open_editor_with_meta(&meta.0, meta.1) {
                         self.notice = format!("Editor error: {e}");
                     }
                 } else {
-                    self.notice = "CLAP plugin not loaded (missing or run Scan CLAP first)".into();
+                    self.notice = "CLAP plugin not loaded (missing or open CLAP browser first)".into();
                 }
             }
             Message::ClapParamChanged(dev_id, pid, val) => {
@@ -2818,9 +2832,29 @@ impl TaktApp {
                         info.rt_priority
                     );
                 }
-                // Pump main-thread callbacks, timers, throttled POSIX FDs, and X11 editor windows.
+                // Pump main-thread callbacks, timers, throttled POSIX FDs, and X11 wrapper chrome.
+                let mut need_save = false;
+                let mut show_controls = false;
                 for host in self.clap_instances.values_mut() {
-                    host.poll_editor();
+                    for act in host.poll_editor() {
+                        match act {
+                            EditorAction::SaveState => need_save = true,
+                            EditorAction::ShowControls => show_controls = true,
+                            EditorAction::Closed => {}
+                        }
+                    }
+                }
+                if need_save {
+                    self.capture_all_clap_states();
+                    self.dirty = true;
+                    self.notice = "Captured CLAP plugin state".into();
+                }
+                if show_controls {
+                    self.drawer_open = true;
+                    if matches!(self.editor_mode, PanelMode::Minimized) {
+                        self.editor_mode = PanelMode::Docked;
+                    }
+                    self.drawer_tab = DrawerTab::Instrument;
                 }
                 // Periodic autosave to separate recovery file every 20 seconds when dirty.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {

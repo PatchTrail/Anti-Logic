@@ -41,8 +41,8 @@ use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, PropMode,
-    WindowClass,
+    AtomEnum, ChangeGCAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateGCAux,
+    CreateWindowAux, EventMask, PropMode, Rectangle as XRect, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperExt;
@@ -367,11 +367,129 @@ impl ExternalAudioProcessor for ClapAudioProc {
     }
 }
 
+const WRAPPER_HEADER_H: u16 = 38;
+const WRAPPER_BG: u32 = 0x2C2C30;
+const WRAPPER_BORDER: u32 = 0x111113;
+const WRAPPER_BEVEL: u32 = 0x3C3C42;
+const WRAPPER_BTN_BG: u32 = 0x343438;
+const WRAPPER_BTN_BLUE: u32 = 0x235EC4;
+const WRAPPER_BTN_CLOSE: u32 = 0x7A242B;
+const WRAPPER_TEXT: u32 = 0xE8E8EC;
+
+/// User action triggered from Anti-Logic's floating X11 plugin wrapper header bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorAction {
+    Closed,
+    SaveState,
+    ShowControls,
+}
+
+#[derive(Clone, Copy)]
+struct BtnRect {
+    x: i16,
+    y: i16,
+    w: u16,
+    h: u16,
+}
+
+impl BtnRect {
+    fn contains(self, px: i16, py: i16) -> bool {
+        px >= self.x
+            && px <= self.x + self.w as i16
+            && py >= self.y
+            && py <= self.y + self.h as i16
+    }
+}
+
+fn wrapper_buttons(total_w: u16) -> (BtnRect, BtnRect, BtnRect, BtnRect) {
+    let w = total_w as i16;
+    let close = BtnRect { x: (w - 40).max(8), y: 7, w: 32, h: 24 };
+    let pin = BtnRect { x: close.x - 52, y: 7, w: 46, h: 24 };
+    let save = BtnRect { x: pin.x - 58, y: 7, w: 52, h: 24 };
+    let controls = BtnRect { x: save.x - 78, y: 7, w: 72, h: 24 };
+    (controls, save, pin, close)
+}
+
 struct EditorWindow {
     conn: RustConnection,
+    outer_id: u32,
     win_id: u32,
+    gc: u32,
+    width: u16,
+    height: u16,
     embedded: bool,
+    pinned: bool,
+    track_label: String,
+    accent_rgb: u32,
+    wm_protocols: Option<u32>,
+    wm_delete_window: Option<u32>,
+    net_wm_state: Option<u32>,
+    net_wm_state_above: Option<u32>,
     last_fd_dispatch: Instant,
+}
+
+impl EditorWindow {
+    fn draw_header(&self) {
+        if !self.embedded {
+            return;
+        }
+        let c = &self.conn;
+        let fill = |x: i16, y: i16, w: u16, h: u16, col: u32| {
+            let _ = c.change_gc(self.gc, &ChangeGCAux::new().foreground(col));
+            let _ = c.poly_fill_rectangle(self.outer_id, self.gc, &[XRect { x, y, width: w, height: h }]);
+        };
+        let label = |x: i16, y: i16, fg: u32, bg: u32, txt: &str| {
+            let _ = c.change_gc(self.gc, &ChangeGCAux::new().foreground(fg).background(bg));
+            let bytes: Vec<u8> = txt.bytes().take(200).map(|b| if b.is_ascii() { b } else { b' ' }).collect();
+            let _ = c.image_text8(self.outer_id, self.gc, x, y, &bytes);
+        };
+
+        fill(0, 0, self.width, WRAPPER_HEADER_H, WRAPPER_BG);
+        fill(0, 0, self.width, 1, WRAPPER_BEVEL);
+        fill(0, (WRAPPER_HEADER_H - 1) as i16, self.width, 1, WRAPPER_BORDER);
+        // Track-color accent bar on the left edge
+        fill(0, 0, 5, WRAPPER_HEADER_H, self.accent_rgb);
+
+        let (controls, save, pin, close) = wrapper_buttons(self.width);
+        let max_chars = ((controls.x - 22).max(16) / 6) as usize;
+        let mut title = self.track_label.clone();
+        if title.len() > max_chars && max_chars > 3 {
+            title.truncate(max_chars - 3);
+            title.push_str("...");
+        }
+        label(14, 23, WRAPPER_TEXT, WRAPPER_BG, &title);
+
+        let draw_btn = |r: BtnRect, bg: u32, txt: &str, tx_off: i16| {
+            fill(r.x, r.y, r.w, r.h, WRAPPER_BEVEL);
+            fill(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), bg);
+            label(r.x + tx_off, r.y + 16, WRAPPER_TEXT, bg, txt);
+        };
+        draw_btn(controls, WRAPPER_BTN_BG, "Controls", 11);
+        draw_btn(save, WRAPPER_BTN_BG, "Save", 12);
+        draw_btn(pin, if self.pinned { WRAPPER_BTN_BLUE } else { WRAPPER_BTN_BG }, "Pin", 13);
+        draw_btn(close, WRAPPER_BTN_CLOSE, "X", 13);
+        let _ = c.flush();
+    }
+
+    fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        if let (Some(state_atom), Some(above_atom)) = (self.net_wm_state, self.net_wm_state_above) {
+            let action = if self.pinned { 1u32 } else { 0u32 }; // _NET_WM_STATE_ADD / REMOVE
+            let ev = ClientMessageEvent::new(
+                32,
+                self.outer_id,
+                state_atom,
+                [action, above_atom, 0, 1, 0],
+            );
+            let _ = self.conn.send_event(
+                false,
+                self.conn.setup().roots[0].root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                ev,
+            );
+        }
+        self.draw_header();
+    }
 }
 
 /// Main-thread owner of an instantiated CLAP plugin and its optional X11/XWayland editor window.
@@ -528,8 +646,12 @@ impl ClapHostedInstance {
             .map_err(|e| format!("State load failed for {}: {e}", self.plugin_name))
     }
 
-    /// Open the plugin's X11/XWayland editor window (first choice for Linux compatibility).
+    /// Open the plugin's X11/XWayland editor window wrapped in Anti-Logic's dark header chrome.
     pub fn open_editor(&mut self) -> Result<(), String> {
+        self.open_editor_with_meta("", 0x2F84F5)
+    }
+
+    pub fn open_editor_with_meta(&mut self, track_name: &str, accent_rgb: u32) -> Result<(), String> {
         if self.editor.is_some() {
             return Ok(());
         }
@@ -559,7 +681,9 @@ impl ClapHostedInstance {
         let (conn, screen_num) =
             RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
         let screen = &conn.setup().roots[screen_num];
-        let win_id = conn.generate_id().map_err(|e| format!("X11 id error: {e}"))?;
+        let outer_id = conn.generate_id().map_err(|e| format!("X11 id error: {e}"))?;
+        let win_id = conn.generate_id().map_err(|e| format!("X11 child id error: {e}"))?;
+        let gc = conn.generate_id().map_err(|e| format!("X11 gc id error: {e}"))?;
 
         let cfg = GuiConfiguration {
             api_type: GuiApiType::X11,
@@ -572,30 +696,52 @@ impl ClapHostedInstance {
             width: 800,
             height: 500,
         });
+        let p_w = (size.width as u16).max(320);
+        let p_h = (size.height as u16).max(200);
+        let header_h = if x11_embed { WRAPPER_HEADER_H } else { 0 };
 
         conn.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
-            win_id,
+            outer_id,
             screen.root,
             0,
             0,
-            size.width as u16,
-            size.height as u16,
+            p_w,
+            p_h.saturating_add(header_h),
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &CreateWindowAux::new()
-                .background_pixel(screen.black_pixel)
-                .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY),
+                .background_pixel(WRAPPER_BG)
+                .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY | EventMask::BUTTON_PRESS),
         )
         .map_err(|e| format!("X11 create_window failed: {e}"))?;
-        let title = format!("Anti-Logic - {}", self.plugin_name);
+
+        let _ = conn.create_gc(gc, outer_id, &CreateGCAux::new().foreground(WRAPPER_TEXT).background(WRAPPER_BG));
+
+        let track_label = if track_name.trim().is_empty() {
+            format!("ANTI-LOGIC  |  {}", self.plugin_name)
+        } else {
+            format!("ANTI-LOGIC  |  {}  -  {}", track_name.trim(), self.plugin_name)
+        };
+        let title = if track_name.trim().is_empty() {
+            format!("Anti-Logic - {}", self.plugin_name)
+        } else {
+            format!("Anti-Logic - {} ({})", self.plugin_name, track_name.trim())
+        };
         let _ = conn.change_property8(
             PropMode::REPLACE,
-            win_id,
+            outer_id,
             AtomEnum::WM_NAME,
             AtomEnum::STRING,
             title.as_bytes(),
+        );
+        let _ = conn.change_property8(
+            PropMode::REPLACE,
+            outer_id,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            b"anti-logic\0Anti-Logic\0",
         );
         if let (Some(net_wm_name), Some(utf8_string)) = (
             conn.intern_atom(false, b"_NET_WM_NAME").ok().and_then(|c| c.reply().ok()),
@@ -603,17 +749,51 @@ impl ClapHostedInstance {
         ) {
             let _ = conn.change_property8(
                 PropMode::REPLACE,
-                win_id,
+                outer_id,
                 net_wm_name.atom,
                 utf8_string.atom,
                 title.as_bytes(),
             );
+            if let Some(gtk_dark) = conn.intern_atom(false, b"_GTK_THEME_VARIANT").ok().and_then(|c| c.reply().ok()) {
+                let _ = conn.change_property8(PropMode::REPLACE, outer_id, gtk_dark.atom, utf8_string.atom, b"dark");
+            }
         }
-        let _ = conn.map_window(win_id);
+        let wm_protocols = conn.intern_atom(false, b"WM_PROTOCOLS").ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
+        let wm_delete_window = conn.intern_atom(false, b"WM_DELETE_WINDOW").ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
+        if let (Some(proto), Some(del)) = (wm_protocols, wm_delete_window) {
+            let _ = conn.change_property32(PropMode::REPLACE, outer_id, proto, AtomEnum::ATOM, &[del]);
+        }
+        let net_wm_state = conn.intern_atom(false, b"_NET_WM_STATE").ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
+        let net_wm_state_above = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE").ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
+
+        let child_id = if x11_embed {
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                win_id,
+                outer_id,
+                0,
+                header_h as i16,
+                p_w,
+                p_h,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                screen.root_visual,
+                &CreateWindowAux::new()
+                    .background_pixel(screen.black_pixel)
+                    .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY),
+            )
+            .map_err(|e| format!("X11 create child window failed: {e}"))?;
+            let _ = conn.map_window(win_id);
+            win_id
+        } else {
+            outer_id
+        };
+
+        let _ = conn.map_window(outer_id);
         // Phase 0 critical fix: sync X11 before plugin opens its own Xlib connection for set_parent().
         conn.sync().map_err(|e| format!("X11 sync failed: {e}"))?;
 
-        let clap_win = Window::from_x11_handle(win_id as c_ulong);
+        let clap_win = Window::from_x11_handle(child_id as c_ulong);
         if x11_embed {
             unsafe { gui_ext.set_parent(&handle, clap_win) }
                 .map_err(|e| format!("GUI set_parent failed: {e}"))?;
@@ -624,23 +804,38 @@ impl ClapHostedInstance {
             }
         }
         let _ = gui_ext.show(&handle);
-        self.editor = Some(EditorWindow {
+        let ed = EditorWindow {
             conn,
-            win_id,
+            outer_id,
+            win_id: child_id,
+            gc,
+            width: p_w,
+            height: p_h.saturating_add(header_h),
             embedded: x11_embed,
+            pinned: false,
+            track_label,
+            accent_rgb,
+            wm_protocols,
+            wm_delete_window,
+            net_wm_state,
+            net_wm_state_above,
             last_fd_dispatch: Instant::now(),
-        });
+        };
+        ed.draw_header();
+        self.editor = Some(ed);
         Ok(())
     }
 
-    /// Pump plugin main-thread callbacks, timers, throttled POSIX FDs, and X11 events.
-    pub fn poll_editor(&mut self) {
+    /// Pump plugin main-thread callbacks, timers, throttled POSIX FDs, and wrapper X11 events.
+    pub fn poll_editor(&mut self) -> Vec<EditorAction> {
+        let mut actions = Vec::new();
         if self.instance.access_shared_handler(|s| s.callback_requested.swap(false, Ordering::SeqCst)) {
             self.instance.call_on_main_thread_callback();
         }
         if self.instance.access_shared_handler(|s| s.gui_closed.swap(false, Ordering::SeqCst)) {
             self.close_editor();
-            return;
+            actions.push(EditorAction::Closed);
+            return actions;
         }
         let now = Instant::now();
         let due: Vec<TimerId> = self.instance.access_handler(|h| {
@@ -662,7 +857,7 @@ impl ClapHostedInstance {
         }
 
         let Some(ed) = self.editor.as_mut() else {
-            return;
+            return actions;
         };
         // Phase 0 critical fix: throttle POSIX FD dispatch (~4 ms min interval) so writable-only
         // FDs (e.g. Dexed POLLOUT) never pin a CPU core!
@@ -719,34 +914,78 @@ impl ClapHostedInstance {
                 }
             }
         }
-        // Forward X11 resize events when embedded.
+
         let mut resize_to: Option<GuiSize> = None;
+        let mut need_redraw = false;
+        let mut should_close = false;
         while let Ok(Some(ev)) = ed.conn.poll_for_event() {
-            if let XEvent::ConfigureNotify(cfg) = ev
-                && cfg.window == ed.win_id
-                && ed.embedded
-            {
-                resize_to = Some(GuiSize {
-                    width: cfg.width as u32,
-                    height: cfg.height as u32,
-                });
+            match ev {
+                XEvent::Expose(exp) if exp.window == ed.outer_id => {
+                    need_redraw = true;
+                }
+                XEvent::ButtonPress(bp) if bp.event == ed.outer_id && ed.embedded => {
+                    let (controls, save, pin, close) = wrapper_buttons(ed.width);
+                    if controls.contains(bp.event_x, bp.event_y) {
+                        actions.push(EditorAction::ShowControls);
+                    } else if save.contains(bp.event_x, bp.event_y) {
+                        actions.push(EditorAction::SaveState);
+                    } else if pin.contains(bp.event_x, bp.event_y) {
+                        ed.toggle_pin();
+                    } else if close.contains(bp.event_x, bp.event_y) {
+                        should_close = true;
+                    }
+                }
+                XEvent::ClientMessage(cm)
+                    if cm.window == ed.outer_id
+                        && Some(cm.type_) == ed.wm_protocols
+                        && Some(cm.data.as_data32()[0]) == ed.wm_delete_window =>
+                {
+                    should_close = true;
+                }
+                XEvent::ConfigureNotify(cfg) if cfg.window == ed.outer_id && ed.embedded => {
+                    if cfg.width != ed.width || cfg.height != ed.height {
+                        ed.width = cfg.width;
+                        ed.height = cfg.height;
+                        need_redraw = true;
+                        let child_h = cfg.height.saturating_sub(WRAPPER_HEADER_H).max(120);
+                        resize_to = Some(GuiSize {
+                            width: cfg.width as u32,
+                            height: child_h as u32,
+                        });
+                    }
+                }
+                _ => {}
             }
+        }
+        if need_redraw {
+            ed.draw_header();
         }
         let _ = ed.conn.flush();
-        if let Some(req) = resize_to
-            && let Some(Some(gui_ext)) = self.instance.access_shared_handler(|s| s.gui_ext.get().copied())
-        {
-            let handle = self.instance.plugin_handle();
-            if gui_ext.can_resize(&handle) {
-                let adj = gui_ext.adjust_size(&handle, req).unwrap_or(req);
-                let _ = gui_ext.set_size(&handle, adj);
-                let _ = ed.conn.configure_window(
-                    ed.win_id,
-                    &ConfigureWindowAux::new().width(adj.width).height(adj.height),
-                );
-                let _ = ed.conn.flush();
+        if should_close {
+            self.close_editor();
+            actions.push(EditorAction::Closed);
+            return actions;
+        }
+        if let Some(req) = resize_to {
+            let _ = ed.conn.configure_window(
+                ed.win_id,
+                &ConfigureWindowAux::new().width(req.width).height(req.height),
+            );
+            let _ = ed.conn.flush();
+            if let Some(Some(gui_ext)) = self.instance.access_shared_handler(|s| s.gui_ext.get().copied()) {
+                let handle = self.instance.plugin_handle();
+                if gui_ext.can_resize(&handle) {
+                    let adj = gui_ext.adjust_size(&handle, req).unwrap_or(req);
+                    let _ = gui_ext.set_size(&handle, adj);
+                    let _ = ed.conn.configure_window(
+                        ed.win_id,
+                        &ConfigureWindowAux::new().width(adj.width).height(adj.height),
+                    );
+                    let _ = ed.conn.flush();
+                }
             }
         }
+        actions
     }
 
     pub fn close_editor(&mut self) {
@@ -756,7 +995,11 @@ impl ClapHostedInstance {
                 let _ = gui_ext.hide(&handle);
                 gui_ext.destroy(&handle);
             }
-            let _ = ed.conn.destroy_window(ed.win_id);
+            let _ = ed.conn.free_gc(ed.gc);
+            if ed.win_id != ed.outer_id {
+                let _ = ed.conn.destroy_window(ed.win_id);
+            }
+            let _ = ed.conn.destroy_window(ed.outer_id);
             let _ = ed.conn.flush();
         }
     }

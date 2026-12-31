@@ -6,7 +6,7 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.3.0)
+## Highlights (v1.4.0)
 
 - **Cohesive Logic Pro-inspired dark UI (`daw-ui` / `anti-logic`)**:
   - Neutral pro-audio graphite theme (`theme.rs`) applied uniformly across every widget, slider, fader cap, recessed LCD display, dropdown menu, scrollbar, and popup.
@@ -26,7 +26,8 @@ A native Linux digital audio workstation written in Rust, inspired by Logic Pro'
   - Built-in 8-voice PolyBLEP subtractive synth, 16-pad drum sampler with choke groups, `rustysynth` SoundFont player (calibrated `-6.0 dB` default trim), and 6 built-in effects (Filter, 3-Band EQ, Compressor, Delay, Reverb, Drive).
   - Exact live/offline SoundFont parity during WAV bounce (`--bounce <folder> <output.wav>`).
 - **CLAP Plugin Hosting (`daw-plugins`, `daw-scan`)**:
-  - Out-of-process scanning (`daw-scan --all`), X11/XWayland floating plugin editor windows (`Anti-Logic - {plugin}`) with `conn.sync()` before `set_parent()` and throttled `POLLOUT` FD reactor, state save/restore, latency/PDC reporting.
+  - **Cohesive floating CLAP wrapper chrome**: X11/XWayland plugin windows open inside an Anti-Logic charcoal header bar with track-color accent strip, `Controls` / `Save` / `Pin` (Always on Top) / `X` actions, dark window hints, and clean `WM_DELETE_WINDOW` handling.
+  - Out-of-process scanning (`daw-scan --all`), `conn.sync()` before `set_parent()`, throttled `POLLOUT` FD reactor, state save/restore, latency/PDC reporting.
 - **Clean-room CC0-1.0 Assets**:
   - 32 bundled stereo 48 kHz 24-bit WAV drum samples (`assets/drums/acoustic/`, `assets/drums/electronic/`).
   - Optional GeneralUser GS v2.0.3 SoundFont fetched via `scripts/fetch-assets.sh` (resolves from `~/.local/share/anti-logic/bundled/` or legacy `~/.local/share/takt/bundled/`).
