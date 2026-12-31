@@ -1220,10 +1220,21 @@ impl TaktApp {
                         .spacing(8);
                         if let Some((tid, cid)) = audio_sel {
                             acard = acard.push(
-                                button(text("Convert Melody to MIDI (CPU)").size(10.5))
-                                    .style(theme::btn_blue)
-                                    .padding([5, 10])
-                                    .on_press(Message::ConvertClipToMidi(tid, cid)),
+                                row![
+                                    button(text("Convert Melody to MIDI (CPU)").size(10.5))
+                                        .style(theme::btn_blue)
+                                        .padding([5, 10])
+                                        .on_press(Message::ConvertClipToMidi(tid, cid)),
+                                    button(text("Separate Stems (Demucs)").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([5, 10])
+                                        .on_press(Message::SeparateClipStems(tid, cid)),
+                                    button(text("Poly MIDI (Basic Pitch)").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([5, 10])
+                                        .on_press(Message::ExtractPolyMidi(tid, cid)),
+                                ]
+                                .spacing(6),
                             );
                         }
                         left_col = left_col.push(
@@ -1862,13 +1873,28 @@ impl TaktApp {
             ]
             .spacing(3);
             if is_audio {
-                mcol = mcol.push(
-                    button(text("Convert Melody to MIDI").size(11.0))
-                        .style(theme::btn_blue)
-                        .padding([5, 10])
-                        .width(Length::Fill)
-                        .on_press(Message::ConvertClipToMidi(tid, cid)),
-                );
+                mcol = mcol
+                    .push(
+                        button(text("Convert Melody to MIDI").size(11.0))
+                            .style(theme::btn_blue)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::ConvertClipToMidi(tid, cid)),
+                    )
+                    .push(
+                        button(text("Separate Stems (Demucs)").size(11.0))
+                            .style(theme::btn_control)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::SeparateClipStems(tid, cid)),
+                    )
+                    .push(
+                        button(text("Audio → MIDI (Basic Pitch)").size(11.0))
+                            .style(theme::btn_control)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::ExtractPolyMidi(tid, cid)),
+                    );
             } else {
                 mcol = mcol.push(
                     button(text("Edit in Piano Roll").size(11.0))

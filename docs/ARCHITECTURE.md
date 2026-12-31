@@ -41,6 +41,6 @@ All future GPU-rendered outputs cache inside `neural_cache/` inside the `.alo` v
 
 ## Remaining Future Milestones
 
-- Active ONNX / CUDA / ROCm / DirectML inference worker writing to `neural_cache/`.
+- Optional ready-made ONNX Runtime backend inside the worker bridge (CLI protocol & `neural_cache/` `.alo` v2 integration now shipped in `neural_worker.rs`).
 - LV2 plugin hosting (`lilv`).
 - First-Run interactive Spotlight Tutorial *(intentionally deferred until requested)*.

@@ -25,6 +25,7 @@ mod looper;
 mod manual;
 mod midi_io;
 mod neural_models;
+mod neural_worker;
 mod piano_roll;
 mod project_io;
 mod settings;
@@ -1579,6 +1580,10 @@ impl TaktApp {
                     self.notice = "Move playhead inside the clip to split it".into();
                 }
             }
+            Message::PickWorkerPath => self.pick_neural_worker(),
+            Message::ClearWorkerPath => self.clear_neural_worker(),
+            Message::SeparateClipStems(tid, cid) => self.separate_clip_stems(tid, cid),
+            Message::ExtractPolyMidi(tid, cid) => self.extract_poly_midi(tid, cid),
             Message::ConvertClipToMidi(tid, cid) => {
                 self.clip_menu = None;
                 let found = self

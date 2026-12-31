@@ -254,6 +254,25 @@ pub(crate) fn render_settings<'a>(
         text(format!("Folder: {models_dir_lbl}  ·  Detected local models: {}", installed_models.len()))
             .size(9.5)
             .color(theme::TEXT_SECONDARY),
+        row![
+            text(match crate::neural_worker::resolve_worker(cfg) {
+                Some(p) => format!("Worker: Ready ({})", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                None => "Worker: Not configured (optional — see docs/neural-worker.md)".into(),
+            })
+            .size(9.0)
+            .color(if crate::neural_worker::resolve_worker(cfg).is_some() { theme::ACCENT_GREEN } else { theme::TEXT_MUTED }),
+            space::horizontal(),
+            button(text("Clear").size(9.0))
+                .style(theme::btn_neutral)
+                .padding([2, 6])
+                .on_press(Message::ClearWorkerPath),
+            button(text("Choose Worker...").size(9.0))
+                .style(theme::btn_control)
+                .padding([2, 7])
+                .on_press(Message::PickWorkerPath),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
     ]
     .spacing(4);
     for info in crate::neural_models::COMPATIBLE_MODELS {

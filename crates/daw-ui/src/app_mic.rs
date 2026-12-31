@@ -387,7 +387,7 @@ pub(crate) fn render_mic_bar<'a>(
         .style(theme::pick_list_style)
         .menu_style(theme::menu_style)
         .text_size(10.0)
-        .width(Length::Fixed(185.0));
+        .width(Length::Fixed(222.0));
 
     let meter_color = if mic_peak_hold > 0.95 {
         theme::ACCENT_RED
