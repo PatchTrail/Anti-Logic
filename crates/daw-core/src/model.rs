@@ -516,6 +516,12 @@ pub enum EffectParams {
         mix: f32,
         output_db: f32,
     },
+    PitchCorrect {
+        key: u8,       // 0=C .. 11=B
+        scale: u8,     // 0=Chromatic, 1=Major, 2=Minor, 3=PentMaj, 4=PentMin
+        retune_ms: f32,
+        mix: f32,
+    },
 }
 
 impl EffectParams {
@@ -527,6 +533,7 @@ impl EffectParams {
             Self::Delay { .. } => "Delay",
             Self::Reverb { .. } => "Reverb",
             Self::Drive { .. } => "Drive",
+            Self::PitchCorrect { .. } => "Pitch Correct",
         }
     }
 
@@ -548,6 +555,9 @@ impl EffectParams {
     pub fn default_drive() -> Self {
         Self::Drive { amount: 0.35, tone_hz: 6_500.0, mix: 0.75, output_db: 0.0 }
     }
+    pub fn default_pitch_correct() -> Self {
+        Self::PitchCorrect { key: 0, scale: 0, retune_ms: 18.0, mix: 1.0 }
+    }
 
     pub fn descriptors(&self) -> &'static [ParamDescriptor] {
         match self {
@@ -557,6 +567,7 @@ impl EffectParams {
             Self::Delay { .. } => DELAY_PARAMS,
             Self::Reverb { .. } => REVERB_PARAMS,
             Self::Drive { .. } => DRIVE_PARAMS,
+            Self::PitchCorrect { .. } => PITCH_CORRECT_PARAMS,
         }
     }
 
@@ -601,6 +612,13 @@ impl EffectParams {
                 x if x == DriveParamId::ToneHz as u32 => Some(tone_hz),
                 x if x == DriveParamId::Mix as u32 => Some(mix),
                 x if x == DriveParamId::OutputDb as u32 => Some(output_db),
+                _ => None,
+            },
+            Self::PitchCorrect { key, scale, retune_ms, mix } => match id {
+                x if x == PitchCorrectParamId::Key as u32 => Some(key as f32),
+                x if x == PitchCorrectParamId::Scale as u32 => Some(scale as f32),
+                x if x == PitchCorrectParamId::RetuneMs as u32 => Some(retune_ms),
+                x if x == PitchCorrectParamId::Mix as u32 => Some(mix),
                 _ => None,
             },
         }
@@ -651,6 +669,13 @@ impl EffectParams {
                 x if x == DriveParamId::ToneHz as u32 => *tone_hz = v,
                 x if x == DriveParamId::Mix as u32 => *mix = v,
                 x if x == DriveParamId::OutputDb as u32 => *output_db = v,
+                _ => return false,
+            },
+            Self::PitchCorrect { key, scale, retune_ms, mix } => match id {
+                x if x == PitchCorrectParamId::Key as u32 => *key = v.round().clamp(0.0, 11.0) as u8,
+                x if x == PitchCorrectParamId::Scale as u32 => *scale = v.round().clamp(0.0, 4.0) as u8,
+                x if x == PitchCorrectParamId::RetuneMs as u32 => *retune_ms = v,
+                x if x == PitchCorrectParamId::Mix as u32 => *mix = v,
                 _ => return false,
             },
         }

@@ -1131,6 +1131,7 @@ impl TaktApp {
                                     button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_delay())),
                                     button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_reverb())),
                                     button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_drive())),
+                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_pitch_correct())),
                                 ]
                                 .spacing(3),
                             );
@@ -1158,14 +1159,20 @@ impl TaktApp {
                                     for d in params.descriptors() {
                                         let val = params.get(d.id).unwrap_or(d.default);
                                         let pid = d.id;
+                                        let val_label = if !d.enum_labels.is_empty() {
+                                            let idx = (val.round() as usize).min(d.enum_labels.len() - 1);
+                                            d.enum_labels[idx].to_string()
+                                        } else {
+                                            format!("{val:.1}")
+                                        };
                                         card = card.push(
                                             row![
                                                 text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
                                                 slider(d.min..=d.max, val, move |v| Message::MasterEffectParamChanged(fx_id, pid, v))
                                                     .style(theme::slider_style(theme::ACCENT_YELLOW)),
-                                                container(text(format!("{val:.1}")).size(9.5).color(theme::LCD_TEAL))
+                                                container(text(val_label).size(9.5).color(theme::LCD_TEAL))
                                                     .padding([1, 4])
-                                                    .width(Length::Fixed(46.0))
+                                                    .width(Length::Fixed(58.0))
                                                     .style(theme::well_style),
                                             ]
                                             .spacing(5)
@@ -1229,6 +1236,7 @@ impl TaktApp {
                                 button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
                                 button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
                                 button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
+                                button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_pitch_correct())),
                             ]
                             .spacing(3),
                         );
@@ -1262,14 +1270,20 @@ impl TaktApp {
                                         for d in params.descriptors() {
                                             let val = params.get(d.id).unwrap_or(d.default);
                                             let pid = d.id;
+                                            let val_label = if !d.enum_labels.is_empty() {
+                                                let idx = (val.round() as usize).min(d.enum_labels.len() - 1);
+                                                d.enum_labels[idx].to_string()
+                                            } else {
+                                                format!("{val:.1}")
+                                            };
                                             card = card.push(
                                                 row![
                                                     text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
                                                     slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v))
                                                         .style(theme::slider_style(theme::ACCENT_BLUE)),
-                                                    container(text(format!("{val:.1}")).size(9.5).color(theme::LCD_TEAL))
+                                                    container(text(val_label).size(9.5).color(theme::LCD_TEAL))
                                                         .padding([1, 4])
-                                                        .width(Length::Fixed(46.0))
+                                                        .width(Length::Fixed(58.0))
                                                         .style(theme::well_style),
                                                 ]
                                                 .spacing(5)

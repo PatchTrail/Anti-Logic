@@ -253,6 +253,7 @@ pub enum BuiltinEffectDsp {
         lp_l: BiquadState,
         lp_r: BiquadState,
     },
+    PitchCorrect(Box<crate::dsp_pitch::PitchCorrectDsp>),
 }
 
 impl BuiltinEffectDsp {
@@ -336,6 +337,9 @@ impl BuiltinEffectDsp {
                 lp_l: BiquadState::default(),
                 lp_r: BiquadState::default(),
             },
+            EffectParams::PitchCorrect { key, scale, retune_ms, mix } => Self::PitchCorrect(Box::new(
+                crate::dsp_pitch::PitchCorrectDsp::new(key, scale, retune_ms, mix, sample_rate),
+            )),
         }
     }
 
@@ -348,6 +352,7 @@ impl BuiltinEffectDsp {
                 | (Self::Delay { .. }, EffectParams::Delay { .. })
                 | (Self::Reverb { .. }, EffectParams::Reverb { .. })
                 | (Self::Drive { .. }, EffectParams::Drive { .. })
+                | (Self::PitchCorrect(_), EffectParams::PitchCorrect { .. })
         )
     }
 
@@ -406,6 +411,12 @@ impl BuiltinEffectDsp {
                 mix.set_target(m);
                 out_gain.set_target(db_to_linear(output_db));
             }
+            (
+                Self::PitchCorrect(pc),
+                EffectParams::PitchCorrect { key, scale, retune_ms, mix },
+            ) => {
+                pc.apply_params(key, scale, retune_ms, mix);
+            }
             _ => {}
         }
     }
@@ -454,6 +465,7 @@ impl BuiltinEffectDsp {
                 x if x == DriveParamId::OutputDb as u32 => out_gain.set_target(db_to_linear(val.clamp(-24.0, 12.0))),
                 _ => {}
             },
+            Self::PitchCorrect(pc) => pc.set_param(id, val),
         }
     }
 
@@ -489,6 +501,7 @@ impl BuiltinEffectDsp {
                 *lp_l = BiquadState::default();
                 *lp_r = BiquadState::default();
             }
+            Self::PitchCorrect(pc) => pc.reset(),
         }
     }
 
@@ -604,6 +617,7 @@ impl BuiltinEffectDsp {
                     *r = (*r * (1.0 - mx) + wr * mx) * og;
                 }
             }
+            Self::PitchCorrect(pc) => pc.process(left, right, sample_rate),
         }
     }
 }

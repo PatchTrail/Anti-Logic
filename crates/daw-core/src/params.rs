@@ -595,6 +595,71 @@ pub const DRIVE_PARAMS: &[ParamDescriptor] = &[
     },
 ];
 
+/// Built-in real-time pitch-correction (Auto-Tune) parameter IDs.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PitchCorrectParamId {
+    Key = 1,
+    Scale = 2,
+    RetuneMs = 3,
+    Mix = 4,
+}
+
+pub const PITCH_KEYS: &[&str] = &[
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+pub const PITCH_SCALES: &[&str] = &[
+    "Chromatic",
+    "Major",
+    "Minor",
+    "Pent Maj",
+    "Pent Min",
+];
+
+pub const PITCH_CORRECT_PARAMS: &[ParamDescriptor] = &[
+    ParamDescriptor {
+        id: PitchCorrectParamId::Key as u32,
+        name: "Key",
+        unit: "",
+        min: 0.0,
+        max: 11.0,
+        default: 0.0, // C
+        smoothing_ms: 0.0,
+        enum_labels: PITCH_KEYS,
+    },
+    ParamDescriptor {
+        id: PitchCorrectParamId::Scale as u32,
+        name: "Scale",
+        unit: "",
+        min: 0.0,
+        max: 4.0,
+        default: 0.0, // Chromatic
+        smoothing_ms: 0.0,
+        enum_labels: PITCH_SCALES,
+    },
+    ParamDescriptor {
+        id: PitchCorrectParamId::RetuneMs as u32,
+        name: "Retune",
+        unit: "ms",
+        min: 0.0,
+        max: 200.0,
+        default: 18.0,
+        smoothing_ms: 0.0,
+        enum_labels: &[],
+    },
+    ParamDescriptor {
+        id: PitchCorrectParamId::Mix as u32,
+        name: "Mix",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+        smoothing_ms: 10.0,
+        enum_labels: &[],
+    },
+];
+
 pub fn find_descriptor(table: &'static [ParamDescriptor], id: u32) -> Option<&'static ParamDescriptor> {
     table.iter().find(|d| d.id == id)
 }
