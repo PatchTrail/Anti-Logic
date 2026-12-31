@@ -550,9 +550,29 @@ impl TaktApp {
                         .push(icon_btn(IconKind::ChevronDown, theme::TEXT_SECONDARY, Message::PianoOctDown, theme::btn_control, [4, 6]))
                         .push(icon_btn(IconKind::ChevronUp, theme::TEXT_SECONDARY, Message::PianoOctUp, theme::btn_control, [4, 6]));
                 }
+                let sel_count = self.selected_notes.len();
+                let iso_label = if self.piano_isolate_notes && sel_count > 0 {
+                    format!("Solo Sel ({sel_count})")
+                } else if sel_count > 1 {
+                    format!("Solo Sel ({sel_count})")
+                } else {
+                    "Solo Sel".into()
+                };
+                let mute_label = if sel_count > 1 { format!("Mute ({sel_count})") } else { "Mute Note".into() };
+                let del_label = if sel_count > 1 { format!("Del ({sel_count})") } else { "Del Note".into() };
+                let iso_on = self.piano_isolate_notes && sel_count > 0;
                 tab_bar = tab_bar
-                    .push(button(text("Mute Note").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::ToggleSelectedNoteMute))
-                    .push(button(text("Del Note").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::DeleteSelectedNote));
+                    .push(button(text("-").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomOut))
+                    .push(button(text("+").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomIn))
+                    .push(button(text("Fit").size(10.0)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomFit))
+                    .push(
+                        button(text(iso_label).size(10.5))
+                            .style(theme::btn_cycle(iso_on))
+                            .padding([4, 8])
+                            .on_press(Message::ToggleIsolateNotes),
+                    )
+                    .push(button(text(mute_label).size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::ToggleSelectedNoteMute))
+                    .push(button(text(del_label).size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::DeleteSelectedNote));
             }
             if is_float {
                 tab_bar = tab_bar
@@ -566,7 +586,7 @@ impl TaktApp {
 
             let helper_bar: Element<'_, Message> = row![
                 text(match self.drawer_tab {
-                    DrawerTab::PianoRoll => "Piano Roll: Click empty = add note · Drag = move · Drag right edge = resize · Right-click = delete · Middle-click = mute",
+                    DrawerTab::PianoRoll => "Click empty = add · Drag = move/group · Edge = resize · Shift+drag = select box · Alt+drag = quick mute · Ruler = seek · Ctrl+wheel = zoom · Right-click = del",
                     DrawerTab::Automation => "Automation: Click = add node · Drag = reshape curve · Right-click = delete node",
                     DrawerTab::Instrument => "Smart Controls: Edit active instrument parameters, choose SoundFont presets, or insert/toggle FX on the right",
                 })
@@ -593,15 +613,20 @@ impl TaktApp {
                         let (lo, hi) = if drum_pads.is_some() {
                             (36, 51)
                         } else {
-                            (self.piano_low_pitch, (self.piano_low_pitch + 27).min(108))
+                            let span = self.piano_pitch_span.clamp(12, 60);
+                            (self.piano_low_pitch, (self.piano_low_pitch + span - 1).min(108))
                         };
                         let held_pitches = self.kb.held_pitches();
                         Element::from(
                             Canvas::new(PianoRollCanvas {
                                 track_id: tid,
                                 clip,
-                                selected_note: self.selected_note,
-                                px_per_beat: 74.0,
+                                selected_notes: &self.selected_notes,
+                                isolate_notes: self.piano_isolate_notes,
+                                playhead_tick,
+                                recording: self.recording,
+                                modifiers: self.kb_modifiers,
+                                px_per_beat: self.piano_px_per_beat,
                                 time_sig: self.project.time_sig,
                                 accent: theme::track_color(track.color_index),
                                 low_pitch: lo,

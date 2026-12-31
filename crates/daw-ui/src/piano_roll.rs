@@ -1,28 +1,39 @@
 //! Logic Pro-inspired Piano Roll editor with auto-framed pitch windows, drum-kit key labels
-//! (`36..=51`), vertical mouse-wheel scrolling, velocity lollipop lane, and pitch-bend curve.
+//! (`36..=51`), independent zoom (`Ctrl+Wheel` / `- + Fit`), mini-ruler playhead scrubbing,
+//! `Shift+LMB` marquee selection & group editing, `Alt+LMB` quick mute sweep, non-destructive
+//! note isolation preview, velocity lollipop lane, and pitch-bend curve.
 
 use crate::theme;
 use daw_core::{Clip, ClipId, DrumPad, MidiNote, NoteId, TICKS_PER_QUARTER, Tick, TrackId};
+use iced::keyboard::Modifiers;
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path, Stroke, Text};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+use std::collections::HashSet;
 
 const KEYS_W: f32 = 68.0;
-const RULER_H: f32 = 18.0;
+const RULER_H: f32 = 20.0;
 const VEL_LANE_H: f32 = 46.0;
 const PB_LANE_H: f32 = 34.0;
 
 #[derive(Debug, Clone)]
 pub enum PianoRollMsg {
+    Seek(Tick),
     AddNote { track: TrackId, clip: ClipId, pitch: u8, start: Tick, length: Tick },
     DeleteNote { track: TrackId, clip: ClipId, note: NoteId },
     ToggleMuteNote { track: TrackId, clip: ClipId, note: NoteId },
+    MuteNotesSmart { track: TrackId, clip: ClipId, notes: Vec<NoteId> },
     SelectNote(Option<NoteId>),
+    SetSelectedNotes(Vec<NoteId>),
+    ToggleSelectNote(NoteId),
     MoveNote { track: TrackId, clip: ClipId, note: NoteId, pitch: u8, start: Tick },
+    MoveNotes { track: TrackId, clip: ClipId, moves: Vec<(NoteId, u8, Tick)> },
     ResizeNote { track: TrackId, clip: ClipId, note: NoteId, length: Tick },
     SetVelocity { track: TrackId, clip: ClipId, note: NoteId, velocity: u8 },
     SetPitchBend { track: TrackId, clip: ClipId, rel_tick: Tick, value: i16 },
     ScrollPitch(i32),
+    ZoomX(f32),
+    ZoomRows(i32),
     EndEdit,
 }
 
@@ -35,16 +46,28 @@ pub struct PianoRollState {
 enum DragMode {
     #[default]
     None,
+    ScrubRuler,
     Move { note: NoteId, offset_ticks: i64 },
+    MoveGroup {
+        anchor_tick: i64,
+        anchor_pitch: i32,
+        origins: Vec<(NoteId, u8, Tick)>,
+    },
     Resize { note: NoteId, start_tick: i64 },
     Velocity,
     PitchBend,
+    MarqueeSelect { start: Point, current: Point },
+    MarqueeMute { start: Point, current: Point },
 }
 
 pub struct PianoRollCanvas<'a> {
     pub track_id: TrackId,
     pub clip: &'a Clip,
-    pub selected_note: Option<NoteId>,
+    pub selected_notes: &'a HashSet<NoteId>,
+    pub isolate_notes: bool,
+    pub playhead_tick: Tick,
+    pub recording: bool,
+    pub modifiers: Modifiers,
     pub px_per_beat: f32,
     pub time_sig: (u8, u8),
     pub accent: Color,
@@ -68,6 +91,56 @@ fn note_rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
         b.quadratic_curve_to(Point::new(x, y), Point::new(x + r, y));
         b.close();
     })
+}
+
+fn normalize_rect(a: Point, b: Point) -> Rectangle {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    Rectangle::new(Point::new(x0, y0), Size::new((a.x - b.x).abs(), (a.y - b.y).abs()))
+}
+
+fn rects_intersect(a: Rectangle, b: Rectangle) -> bool {
+    a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
+}
+
+/// Shift every note in `origins` by `(delta_pitch, delta_ticks)` without drift or underflow.
+pub(crate) fn compute_group_moves(
+    origins: &[(NoteId, u8, Tick)],
+    delta_pitch: i32,
+    delta_ticks: i64,
+    min_pitch: u8,
+    max_pitch: u8,
+) -> Vec<(NoteId, u8, Tick)> {
+    origins
+        .iter()
+        .map(|&(id, p, s)| {
+            let np = (p as i32 + delta_pitch).clamp(min_pitch as i32, max_pitch as i32) as u8;
+            let ns = Tick((s.0 + delta_ticks).max(0));
+            (id, np, ns)
+        })
+        .collect()
+}
+
+/// Return IDs of all visible notes intersecting a screen-space marquee rectangle.
+pub(crate) fn notes_in_rect(
+    notes: &[MidiNote],
+    rect: Rectangle,
+    px_per_beat: f32,
+    low_pitch: i32,
+    high_pitch: i32,
+    row_h: f32,
+) -> Vec<NoteId> {
+    notes
+        .iter()
+        .filter(|n| (n.pitch as i32) >= low_pitch && (n.pitch as i32) <= high_pitch)
+        .filter(|n| {
+            let x = KEYS_W + n.start.as_beats_f64() as f32 * px_per_beat;
+            let w = (n.length.as_beats_f64() as f32 * px_per_beat).max(6.0);
+            let y = RULER_H + (high_pitch - n.pitch as i32) as f32 * row_h;
+            rects_intersect(Rectangle::new(Point::new(x, y), Size::new(w, row_h)), rect)
+        })
+        .map(|n| n.id)
+        .collect()
 }
 
 impl<'a> PianoRollCanvas<'a> {
@@ -145,7 +218,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<PianoRollMsg>> {
-        let Clip::Midi { id: clip_id, length: clip_len, notes, .. } = self.clip else {
+        let Clip::Midi { id: clip_id, start: clip_start, length: clip_len, notes, .. } = self.clip else {
             return None;
         };
         let gh = self.grid_height(bounds);
@@ -154,17 +227,27 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
 
         match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                if let Some(pos) = cursor.position_in(bounds)
-                    && pos.y >= RULER_H
-                    && pos.y < vel_top
-                    && self.drum_pads.is_none()
-                {
-                    let dy = match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => (*y * 2.0).round() as i32,
-                        mouse::ScrollDelta::Pixels { y, .. } => (*y / 18.0).round() as i32,
+                if let Some(pos) = cursor.position_in(bounds) {
+                    let dy_raw = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => *y,
+                        mouse::ScrollDelta::Pixels { y, .. } => *y / 24.0,
                     };
-                    if dy != 0 {
-                        return Some(Action::publish(PianoRollMsg::ScrollPitch(dy)).and_capture());
+                    if self.modifiers.control() && dy_raw.abs() > 0.01 {
+                        let factor = if dy_raw > 0.0 { 1.18 } else { 1.0 / 1.18 };
+                        return Some(Action::publish(PianoRollMsg::ZoomX(factor)).and_capture());
+                    }
+                    if self.modifiers.alt() && self.drum_pads.is_none() && dy_raw.abs() > 0.01 {
+                        let step = if dy_raw > 0.0 { -4 } else { 4 };
+                        return Some(Action::publish(PianoRollMsg::ZoomRows(step)).and_capture());
+                    }
+                    if pos.y >= RULER_H && pos.y < vel_top && self.drum_pads.is_none() {
+                        let dy = match delta {
+                            mouse::ScrollDelta::Lines { y, .. } => (*y * 2.0).round() as i32,
+                            mouse::ScrollDelta::Pixels { y, .. } => (*y / 18.0).round() as i32,
+                        };
+                        if dy != 0 {
+                            return Some(Action::publish(PianoRollMsg::ScrollPitch(dy)).and_capture());
+                        }
                     }
                 }
             }
@@ -200,8 +283,14 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pos = cursor.position_in(bounds)?;
-                if pos.x < KEYS_W || pos.y < RULER_H {
+                if pos.x < KEYS_W {
                     return None;
+                }
+                // Mini-ruler scrubbing moves the arrangement playhead straight from the Piano Roll
+                if pos.y < RULER_H {
+                    state.mode = DragMode::ScrubRuler;
+                    let rel = self.x_to_tick(pos.x);
+                    return Some(Action::publish(PianoRollMsg::Seek(Tick(clip_start.0 + rel.0))).and_capture());
                 }
                 if pos.y >= pb_top {
                     state.mode = DragMode::PitchBend;
@@ -236,20 +325,46 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     }
                     return Some(Action::capture());
                 }
+                // Shift + LMB drag: marquee select box (Shift-click on a note toggles it in selection)
+                if self.modifiers.shift() {
+                    if let Some((n, _)) = self.hit_note(pos, bounds, notes) {
+                        return Some(Action::publish(PianoRollMsg::ToggleSelectNote(n.id)).and_capture());
+                    }
+                    state.mode = DragMode::MarqueeSelect { start: pos, current: pos };
+                    return Some(Action::capture());
+                }
+                // Alt + LMB drag: quick mute sweep box
+                if self.modifiers.alt() {
+                    state.mode = DragMode::MarqueeMute { start: pos, current: pos };
+                    return Some(Action::capture());
+                }
                 if let Some((n, is_edge)) = self.hit_note(pos, bounds, notes) {
                     if is_edge {
                         state.mode = DragMode::Resize {
                             note: n.id,
                             start_tick: n.start.0,
                         };
+                        return Some(Action::publish(PianoRollMsg::SelectNote(Some(n.id))).and_capture());
+                    } else if self.selected_notes.contains(&n.id) && self.selected_notes.len() > 1 {
+                        let origins: Vec<(NoteId, u8, Tick)> = notes
+                            .iter()
+                            .filter(|m| self.selected_notes.contains(&m.id))
+                            .map(|m| (m.id, m.pitch, m.start))
+                            .collect();
+                        state.mode = DragMode::MoveGroup {
+                            anchor_tick: self.x_to_tick(pos.x).0,
+                            anchor_pitch: self.y_to_pitch(pos.y, bounds) as i32,
+                            origins,
+                        };
+                        return Some(Action::capture());
                     } else {
                         let cur_tick = self.x_to_tick(pos.x).0;
                         state.mode = DragMode::Move {
                             note: n.id,
                             offset_ticks: cur_tick - n.start.0,
                         };
+                        return Some(Action::publish(PianoRollMsg::SelectNote(Some(n.id))).and_capture());
                     }
-                    return Some(Action::publish(PianoRollMsg::SelectNote(Some(n.id))).and_capture());
                 } else {
                     let pitch = self.y_to_pitch(pos.y, bounds);
                     let start = Tick(self.x_to_tick(pos.x).0.min(clip_len.0.saturating_sub(240)));
@@ -266,32 +381,59 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let pos = cursor.position_in(bounds)?;
-                match state.mode {
+                let pos = cursor.position_from(bounds.position())?;
+                match &mut state.mode {
                     DragMode::None => {}
+                    DragMode::ScrubRuler => {
+                        let rel = self.x_to_tick(pos.x.max(KEYS_W));
+                        return Some(Action::publish(PianoRollMsg::Seek(Tick(clip_start.0 + rel.0))));
+                    }
+                    DragMode::MarqueeSelect { current, .. } | DragMode::MarqueeMute { current, .. } => {
+                        *current = Point::new(
+                            pos.x.clamp(KEYS_W, bounds.width),
+                            pos.y.clamp(RULER_H, vel_top),
+                        );
+                        return Some(Action::request_redraw());
+                    }
                     DragMode::Move { note, offset_ticks } => {
-                        let new_start = Tick((self.x_to_tick(pos.x).0 - offset_ticks).max(0));
+                        let new_start = Tick((self.x_to_tick(pos.x.max(KEYS_W)).0 - *offset_ticks).max(0));
                         let new_pitch = self.y_to_pitch(pos.y.clamp(RULER_H, vel_top - 1.0), bounds);
                         return Some(Action::publish(PianoRollMsg::MoveNote {
                             track: self.track_id,
                             clip: *clip_id,
-                            note,
+                            note: *note,
                             pitch: new_pitch,
                             start: new_start,
                         }));
                     }
+                    DragMode::MoveGroup { anchor_tick, anchor_pitch, origins } => {
+                        let cur_tick = self.x_to_tick(pos.x.max(KEYS_W)).0;
+                        let cur_pitch = self.y_to_pitch(pos.y.clamp(RULER_H, vel_top - 1.0), bounds) as i32;
+                        let moves = compute_group_moves(
+                            origins,
+                            cur_pitch - *anchor_pitch,
+                            cur_tick - *anchor_tick,
+                            self.low_pitch.max(0) as u8,
+                            self.high_pitch.min(127) as u8,
+                        );
+                        return Some(Action::publish(PianoRollMsg::MoveNotes {
+                            track: self.track_id,
+                            clip: *clip_id,
+                            moves,
+                        }));
+                    }
                     DragMode::Resize { note, start_tick } => {
-                        let end = self.x_to_tick(pos.x).0;
-                        let new_len = Tick((end - start_tick).max(240));
+                        let end = self.x_to_tick(pos.x.max(KEYS_W)).0;
+                        let new_len = Tick((end - *start_tick).max(240));
                         return Some(Action::publish(PianoRollMsg::ResizeNote {
                             track: self.track_id,
                             clip: *clip_id,
-                            note,
+                            note: *note,
                             length: new_len,
                         }));
                     }
                     DragMode::Velocity => {
-                        let t = self.x_to_tick(pos.x);
+                        let t = self.x_to_tick(pos.x.max(KEYS_W));
                         if let Some(n) = notes.iter().min_by_key(|n| (n.start.0 - t.0).abs()) {
                             let norm = 1.0 - ((pos.y - vel_top) / VEL_LANE_H).clamp(0.0, 1.0);
                             let vel = (norm * 127.0).round().clamp(1.0, 127.0) as u8;
@@ -304,7 +446,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                         }
                     }
                     DragMode::PitchBend => {
-                        let rel = self.x_to_tick(pos.x);
+                        let rel = self.x_to_tick(pos.x.max(KEYS_W));
                         let norm = 1.0 - ((pos.y - pb_top) / PB_LANE_H).clamp(0.0, 1.0);
                         let val = ((norm * 2.0 - 1.0) * 8191.0).round() as i16;
                         return Some(Action::publish(PianoRollMsg::SetPitchBend {
@@ -317,9 +459,50 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if !matches!(state.mode, DragMode::None) {
-                    state.mode = DragMode::None;
-                    return Some(Action::publish(PianoRollMsg::EndEdit).and_capture());
+                match std::mem::take(&mut state.mode) {
+                    DragMode::None => {}
+                    DragMode::ScrubRuler => return Some(Action::capture()),
+                    DragMode::MarqueeSelect { start, current } => {
+                        let rect = normalize_rect(start, current);
+                        let ids = notes_in_rect(
+                            notes,
+                            rect,
+                            self.px_per_beat,
+                            self.low_pitch,
+                            self.high_pitch,
+                            self.row_h(bounds),
+                        );
+                        return Some(Action::publish(PianoRollMsg::SetSelectedNotes(ids)).and_capture());
+                    }
+                    DragMode::MarqueeMute { start, current } => {
+                        let rect = normalize_rect(start, current);
+                        let ids = notes_in_rect(
+                            notes,
+                            rect,
+                            self.px_per_beat,
+                            self.low_pitch,
+                            self.high_pitch,
+                            self.row_h(bounds),
+                        );
+                        if !ids.is_empty() {
+                            return Some(
+                                Action::publish(PianoRollMsg::MuteNotesSmart {
+                                    track: self.track_id,
+                                    clip: *clip_id,
+                                    notes: ids,
+                                })
+                                .and_capture(),
+                            );
+                        }
+                        return Some(Action::capture());
+                    }
+                    DragMode::Move { .. }
+                    | DragMode::MoveGroup { .. }
+                    | DragMode::Resize { .. }
+                    | DragMode::Velocity
+                    | DragMode::PitchBend => {
+                        return Some(Action::publish(PianoRollMsg::EndEdit).and_capture());
+                    }
                 }
             }
             _ => {}
@@ -327,9 +510,44 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         None
     }
 
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        match state.mode {
+            DragMode::Resize { .. } => return mouse::Interaction::ResizingHorizontally,
+            DragMode::MarqueeSelect { .. } | DragMode::MarqueeMute { .. } => return mouse::Interaction::Crosshair,
+            DragMode::Move { .. } | DragMode::MoveGroup { .. } => return mouse::Interaction::Grabbing,
+            DragMode::ScrubRuler => return mouse::Interaction::Pointer,
+            _ => {}
+        }
+        if let Some(pos) = cursor.position_in(bounds)
+            && pos.x >= KEYS_W
+        {
+            if pos.y < RULER_H {
+                return mouse::Interaction::Pointer;
+            }
+            if self.modifiers.shift() || self.modifiers.alt() {
+                return mouse::Interaction::Crosshair;
+            }
+            if let Clip::Midi { notes, .. } = self.clip
+                && let Some((_, is_edge)) = self.hit_note(pos, bounds, notes)
+            {
+                return if is_edge {
+                    mouse::Interaction::ResizingHorizontally
+                } else {
+                    mouse::Interaction::Grab
+                };
+            }
+        }
+        mouse::Interaction::default()
+    }
+
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -338,7 +556,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
 
-        let Clip::Midi { length: clip_len, notes, pitch_bend, .. } = self.clip else {
+        let Clip::Midi { start: clip_start, length: clip_len, notes, pitch_bend, .. } = self.clip else {
             return vec![frame.into_geometry()];
         };
         let gh = self.grid_height(bounds);
@@ -346,8 +564,9 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         let vel_top = RULER_H + gh;
         let pb_top = vel_top + VEL_LANE_H;
         let bpb = self.qbeats_per_bar();
+        let isolating = self.isolate_notes && !self.selected_notes.is_empty();
 
-        // Top mini ruler
+        // Top mini ruler (clickable/draggable to scrub playhead)
         frame.fill_rectangle(Point::ORIGIN, Size::new(bounds.width, RULER_H), theme::BG_PANEL_ALT);
         frame.stroke(
             &Path::line(Point::new(0.0, RULER_H), Point::new(bounds.width, RULER_H)),
@@ -355,7 +574,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         );
         frame.fill_text(Text {
             content: if self.drum_pads.is_some() { "DRUMS".into() } else { "PITCH".into() },
-            position: Point::new(8.0, 3.0),
+            position: Point::new(8.0, 4.0),
             color: theme::TEXT_MUTED,
             size: 9.5.into(),
             ..Text::default()
@@ -439,9 +658,11 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
         );
 
-        // Bar & beat gridlines
-        let total_beats = (clip_len.as_beats_f64().ceil() as i32).max(8);
-        for b in 0..=total_beats {
+        // Bar & beat gridlines (label with clip-relative bar numbers matching arrangement ruler)
+        let start_bar_offset = clip_start.as_beats_f64() / bpb as f64;
+        let total_beats = ((bounds.width - KEYS_W) / self.px_per_beat).ceil() as i32;
+        let max_beat = total_beats.max(clip_len.as_beats_f64().ceil() as i32);
+        for b in 0..=max_beat {
             let x = KEYS_W + b as f32 * self.px_per_beat;
             if x > bounds.width {
                 break;
@@ -458,9 +679,10 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     .with_width(1.0),
             );
             if is_bar {
+                let bar_num = (start_bar_offset + b as f64 / bpb as f64).round() as i32 + 1;
                 frame.fill_text(Text {
-                    content: format!("{}", b / bpb + 1),
-                    position: Point::new(x + 4.0, 3.0),
+                    content: format!("{bar_num}"),
+                    position: Point::new(x + 4.0, 4.0),
                     color: theme::TEXT_SECONDARY,
                     size: 10.0.into(),
                     ..Text::default()
@@ -468,7 +690,17 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             }
         }
 
-        // Notes (track-colored rounded pills modulated by velocity)
+        // Clip end shading
+        let clip_end_x = self.tick_to_x(*clip_len);
+        if clip_end_x < bounds.width && clip_end_x >= KEYS_W {
+            frame.fill_rectangle(
+                Point::new(clip_end_x, RULER_H),
+                Size::new(bounds.width - clip_end_x, bounds.height - RULER_H),
+                Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+            );
+        }
+
+        // Notes (track-colored rounded pills modulated by velocity, dimmed if muted or non-isolated)
         for n in notes {
             if (n.pitch as i32) < self.low_pitch || (n.pitch as i32) > self.high_pitch {
                 continue;
@@ -476,9 +708,10 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             let x = self.tick_to_x(n.start);
             let w = (n.length.as_beats_f64() as f32 * self.px_per_beat).max(6.0);
             let y = self.pitch_to_y(n.pitch, bounds);
-            let sel = self.selected_note == Some(n.id);
-            let col = if n.muted {
-                Color::from_rgba(0.42, 0.42, 0.46, 0.55)
+            let sel = self.selected_notes.contains(&n.id);
+            let silenced_by_iso = isolating && !sel;
+            let col = if n.muted || silenced_by_iso {
+                Color::from_rgba(0.42, 0.42, 0.46, if n.muted { 0.42 } else { 0.28 })
             } else {
                 let vf = 0.48 + 0.52 * (n.velocity as f32 / 127.0);
                 Color::from_rgb(
@@ -492,8 +725,12 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             frame.stroke(
                 &pill,
                 Stroke::default()
-                    .with_color(if sel { Color::WHITE } else { Color::from_rgba(0.0, 0.0, 0.0, 0.55) })
-                    .with_width(if sel { 1.6 } else { 0.9 }),
+                    .with_color(if sel {
+                        if self.isolate_notes { theme::ACCENT_YELLOW } else { Color::WHITE }
+                    } else {
+                        Color::from_rgba(0.0, 0.0, 0.0, 0.55)
+                    })
+                    .with_width(if sel { 1.8 } else { 0.9 }),
             );
         }
 
@@ -512,10 +749,13 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         });
         for n in notes {
             let x = self.tick_to_x(n.start) + 2.5;
+            if x > bounds.width {
+                continue;
+            }
             let frac = n.velocity as f32 / 127.0;
             let bar_h = frac * (VEL_LANE_H - 10.0);
             let top_y = vel_top + VEL_LANE_H - bar_h - 3.0;
-            let vc = if n.muted {
+            let vc = if n.muted || (isolating && !self.selected_notes.contains(&n.id)) {
                 theme::TEXT_MUTED
             } else if frac > 0.82 {
                 theme::ACCENT_RED
@@ -564,6 +804,87 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             }
         }
 
+        // Active marquee overlay (Shift = blue select box, Alt = amber quick-mute sweep)
+        match state.mode {
+            DragMode::MarqueeSelect { start, current } => {
+                let r = normalize_rect(start, current);
+                frame.fill_rectangle(
+                    r.position(),
+                    r.size(),
+                    Color { a: 0.16, ..theme::ACCENT_BLUE },
+                );
+                frame.stroke(
+                    &Path::rectangle(r.position(), r.size()),
+                    Stroke::default().with_color(theme::ACCENT_BLUE).with_width(1.4),
+                );
+            }
+            DragMode::MarqueeMute { start, current } => {
+                let r = normalize_rect(start, current);
+                frame.fill_rectangle(
+                    r.position(),
+                    r.size(),
+                    Color { a: 0.18, ..theme::ACCENT_AMBER },
+                );
+                frame.stroke(
+                    &Path::rectangle(r.position(), r.size()),
+                    Stroke::default().with_color(theme::ACCENT_AMBER).with_width(1.6),
+                );
+            }
+            _ => {}
+        }
+
+        // Live moveable Playhead inside Piano Roll
+        let rel_ph = self.playhead_tick.0 - clip_start.0;
+        if rel_ph >= 0 {
+            let ph_x = self.tick_to_x(Tick(rel_ph));
+            if ph_x >= KEYS_W && ph_x <= bounds.width {
+                let ph_col = if self.recording {
+                    theme::ACCENT_RED
+                } else {
+                    Color::from_rgb(0.92, 0.94, 0.96)
+                };
+                frame.stroke(
+                    &Path::line(Point::new(ph_x, 12.0), Point::new(ph_x, bounds.height)),
+                    Stroke::default().with_color(ph_col).with_width(1.5),
+                );
+                let head = Path::new(|b| {
+                    b.move_to(Point::new(ph_x - 5.5, 1.5));
+                    b.line_to(Point::new(ph_x + 5.5, 1.5));
+                    b.line_to(Point::new(ph_x + 5.5, 9.0));
+                    b.line_to(Point::new(ph_x, 15.0));
+                    b.line_to(Point::new(ph_x - 5.5, 9.0));
+                    b.close();
+                });
+                frame.fill(&head, ph_col);
+            }
+        }
+
         vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_in_rect_selects_only_intersecting_notes() {
+        let notes = vec![
+            MidiNote { id: NoteId(1), pitch: 60, start: Tick(0), length: Tick(960), velocity: 100, muted: false },
+            MidiNote { id: NoteId(2), pitch: 64, start: Tick(960), length: Tick(960), velocity: 100, muted: false },
+            MidiNote { id: NoteId(3), pitch: 72, start: Tick(0), length: Tick(960), velocity: 100, muted: false },
+        ];
+        // px_per_beat = 100, high = 72, low = 48, row_h = 10
+        let rect = Rectangle::new(Point::new(KEYS_W + 20.0, RULER_H + 75.0), Size::new(150.0, 60.0));
+        let hit = notes_in_rect(&notes, rect, 100.0, 48, 72, 10.0);
+        // Pitch 64 -> y = RULER_H + 80; Pitch 60 -> y = RULER_H + 120; Pitch 72 -> y = RULER_H (excluded)
+        assert_eq!(hit, vec![NoteId(1), NoteId(2)]);
+    }
+
+    #[test]
+    fn compute_group_moves_clamps_without_losing_spacing() {
+        let origins = vec![(NoteId(1), 60, Tick(480)), (NoteId(2), 64, Tick(960))];
+        let moved = compute_group_moves(&origins, 3, -600, 36, 84);
+        assert_eq!(moved, vec![(NoteId(1), 63, Tick(0)), (NoteId(2), 67, Tick(360))]);
     }
 }

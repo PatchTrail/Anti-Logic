@@ -196,6 +196,12 @@ pub(crate) fn render_looper_bar<'a>(
                 .style(theme::btn_control)
                 .padding([3, 7])
                 .on_press(Message::ClearActiveLoopClip),
+        )
+        .push(
+            button(text("Free Loop").size(10))
+                .style(theme::btn_control)
+                .padding([3, 7])
+                .on_press(Message::ClearLoop),
         );
 
     let mut pads = row![text("MUTE:").size(9.5).color(theme::TEXT_MUTED)]

@@ -6,9 +6,17 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.7.1)
+## Highlights (v1.7.2)
 
-- **Multi-Format Audio Export**: Export directly to **WAV** (float32), **MP3** (`320 kbps`), **AAC** (`.m4a` / `.aac`, `256 kbps`), or **FLAC** from the Export dialog (requires `ffmpeg` on `PATH` for compressed formats); respects Default Export Folder in `Settings`.
+- **Free & Resizable Loop Range**: Drag the Timeline yellow Cycle bar's **edges** to resize (bar-snapped, min 1 bar), drag its **body** to slide, **right-click** it (or click **`Free Loop`** in the Looper bar) to disable & clear the loop range; toggling `Cycle` back on auto-seeds a clean range.
+- **Piano Roll Pro Editing**:
+  - **Independent Zoom**: `-` / `+` / `Fit` buttons + **`Ctrl + Wheel`** horizontal zoom & **`Alt + Wheel`** pitch-span zoom (independent of Timeline zoom).
+  - **In-Editor Playhead Scrubbing**: Live vertical playhead drawn inside the Piano Roll; click/drag its top mini-ruler to seek directly.
+  - **`Shift + LMB Drag` Marquee Selection**: Select multiple notes for group drag, **`Mute (N)`**, **`Del (N)`** / `Delete`, or `Esc` to clear.
+  - **Non-Destructive Note Isolation (`Solo Sel` / `Ctrl + I`)**: Preview *only* highlighted notes without mutating saved mute flags or bounces.
+  - **`Alt + LMB Drag` Quick Mute Sweep**: Amber sweep box toggles mute across enclosed notes in one undoable edit.
+
+- **Multi-Format Audio Export (v1.7.1)**: Export directly to **WAV** (float32), **MP3** (`320 kbps`), **AAC** (`.m4a` / `.aac`, `256 kbps`), or **FLAC** from the Export dialog (requires `ffmpeg` on `PATH` for compressed formats); respects Default Export Folder in `Settings`.
 - **Windows CI Fix**: Guarded Linux-only `window.platform_specific.application_id` for `windows-latest` release builds *(still marked Experimental / Untested on Windows)*.
 
 - **De-hardcoding & Data-Driven Studio**:

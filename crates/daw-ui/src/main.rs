@@ -58,7 +58,7 @@ use types::*;
 use widgets::*;
 use keys_strip::{KeysStripCanvas, KeysStripMsg};
 use piano_roll::{PianoRollCanvas, PianoRollMsg};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -121,7 +121,11 @@ struct TaktApp {
     notice: String,
     selected_track: Option<TrackId>,
     selected_clip: Option<ClipId>,
-    selected_note: Option<NoteId>,
+    selected_notes: HashSet<NoteId>,
+    piano_isolate_notes: bool,
+    piano_px_per_beat: f32,
+    piano_pitch_span: i32,
+    kb_modifiers: iced::keyboard::Modifiers,
     selected_drum_pad: u8,
     inspector_open: bool,
     drawer_open: bool,
@@ -235,7 +239,11 @@ impl TaktApp {
             notice: String::new(),
             selected_track,
             selected_clip,
-            selected_note: None,
+            selected_notes: HashSet::new(),
+            piano_isolate_notes: false,
+            piano_px_per_beat: 74.0,
+            piano_pitch_span: 28,
+            kb_modifiers: iced::keyboard::Modifiers::empty(),
             selected_drum_pad: 0,
             inspector_open: true,
             drawer_open: true,
@@ -351,7 +359,8 @@ impl TaktApp {
                     .first()
                     .and_then(|t| t.clips.first())
                     .map(|c| c.id());
-                self.selected_note = None;
+                self.selected_notes.clear();
+                self.piano_isolate_notes = false;
                 self.sync_drafts();
                 self.audio_assets.clear();
                 self.peaks.clear();
@@ -399,10 +408,26 @@ impl TaktApp {
         self.clips_cache.clear();
     }
 
-    fn push_snapshot(&mut self) {
+    fn compile_and_send_snapshot(&mut self) {
         self.tempo_map = self.project.build_tempo_map();
+        let preview_proj;
+        let proj_ref = if self.piano_isolate_notes
+            && !self.selected_notes.is_empty()
+            && let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+        {
+            let mut p = self.project.clone();
+            if let Some(t) = p.tracks.iter_mut().find(|t| t.id == tid)
+                && let Some(Clip::Midi { notes, .. }) = t.clips.iter_mut().find(|c| c.id() == cid)
+            {
+                notes.retain(|n| self.selected_notes.contains(&n.id));
+            }
+            preview_proj = p;
+            &preview_proj
+        } else {
+            &self.project
+        };
         let snap = Arc::new(ArrangementSnapshot::compile(
-            &self.project,
+            proj_ref,
             DEFAULT_SR,
             &self.audio_assets,
             &self.device_latencies,
@@ -411,7 +436,20 @@ impl TaktApp {
             a.send_snapshot(snap);
         }
         self.clips_cache.clear();
+    }
+
+    fn push_snapshot(&mut self) {
+        self.compile_and_send_snapshot();
         self.dirty = true;
+    }
+
+    fn clear_note_selection(&mut self) {
+        let was_iso = self.piano_isolate_notes;
+        self.selected_notes.clear();
+        self.piano_isolate_notes = false;
+        if was_iso {
+            self.compile_and_send_snapshot();
+        }
     }
 
     fn commit_edit(&mut self, label: &str, before: Project) {
@@ -990,10 +1028,29 @@ impl TaktApp {
                     }
                 }
             }
+            Message::ClearLoop => {
+                if self.project.loop_enabled || self.project.loop_end.0 > self.project.loop_start.0 {
+                    let before = self.project.clone();
+                    self.project.loop_enabled = false;
+                    self.project.loop_start = Tick::ZERO;
+                    self.project.loop_end = Tick::ZERO;
+                    self.commit_edit("Free Loop Range", before);
+                    self.invalidate_timeline();
+                    self.notice = "Freed loop range (Cycle off — Undo to restore)".into();
+                } else {
+                    self.notice = "No active loop range".into();
+                }
+            }
             Message::ToggleLoop => {
                 let before = self.project.clone();
+                if !self.project.loop_enabled && self.project.loop_end.0 <= self.project.loop_start.0 {
+                    let bar = daw_core::ticks_per_bar(self.project.time_sig);
+                    self.project.loop_start = Tick::ZERO;
+                    self.project.loop_end = Tick(bar * self.looper_bars.max(4) as i64);
+                }
                 self.project.loop_enabled = !self.project.loop_enabled;
                 self.commit_edit("Toggle Loop", before);
+                self.invalidate_timeline();
             }
             Message::Panic => {
                 self.kb.release_all();
@@ -1032,7 +1089,8 @@ impl TaktApp {
                     .first()
                     .and_then(|t| t.clips.first())
                     .map(|c| c.id());
-                self.selected_note = None;
+                self.selected_notes.clear();
+                self.piano_isolate_notes = false;
                 self.sync_drafts();
                 // Pre-install synth processor off the audio thread before pushing snapshot.
                 if let Some(t) = self.project.tracks.first()
@@ -1854,7 +1912,8 @@ impl TaktApp {
                     .find(|t| t.id == tid)
                     .and_then(|t| t.clips.first())
                     .map(|c| c.id());
-                self.selected_note = None;
+                self.selected_notes.clear();
+                self.piano_isolate_notes = false;
                 self.auto_frame_piano_roll();
                 // Auto-scroll timeline vertically so the newly selected track lane is visible
                 if let Some(idx) = self.project.tracks.iter().position(|t| t.id == tid) {
@@ -2402,29 +2461,76 @@ impl TaktApp {
             Message::SelectManualSection(s) => self.manual_section = s,
             Message::PianoOctDown => self.piano_low_pitch = (self.piano_low_pitch - 12).clamp(12, 84),
             Message::PianoOctUp => self.piano_low_pitch = (self.piano_low_pitch + 12).clamp(12, 84),
-            Message::ToggleSelectedNoteMute => {
-                if let (Some(tid), Some(cid), Some(nid)) =
-                    (self.selected_track, self.selected_clip, self.selected_note)
+            Message::PianoZoomIn => {
+                self.piano_px_per_beat = (self.piano_px_per_beat * 1.25).clamp(24.0, 260.0);
+            }
+            Message::PianoZoomOut => {
+                self.piano_px_per_beat = (self.piano_px_per_beat / 1.25).clamp(24.0, 260.0);
+            }
+            Message::PianoZoomFit => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+                    && let Some(Clip::Midi { length, .. }) = self.find_clip_mut(tid, cid)
                 {
+                    let beats = length.as_beats_f64().max(1.0) as f32;
+                    let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                        self.inspector_w
+                    } else {
+                        0.0
+                    };
+                    let avail = (self.win_size.width - insp - 110.0).max(320.0);
+                    self.piano_px_per_beat = (avail / beats).clamp(24.0, 260.0);
+                }
+            }
+            Message::ToggleIsolateNotes => {
+                if self.piano_isolate_notes {
+                    self.piano_isolate_notes = false;
+                    self.compile_and_send_snapshot();
+                    self.notice = "Note isolation OFF (all clip notes audible)".into();
+                } else if self.selected_notes.is_empty() {
+                    self.notice = "Shift+LMB drag in Piano Roll to select notes to isolate".into();
+                } else {
+                    self.piano_isolate_notes = true;
+                    self.compile_and_send_snapshot();
+                    self.notice = format!(
+                        "Isolating {} selected note(s) (non-destructive preview)",
+                        self.selected_notes.len()
+                    );
+                }
+            }
+            Message::ToggleSelectedNoteMute => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+                    && !self.selected_notes.is_empty()
+                {
+                    let sel = self.selected_notes.clone();
                     let before = self.project.clone();
-                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid)
-                        && let Some(n) = notes.iter_mut().find(|n| n.id == nid)
-                    {
-                        n.muted = !n.muted;
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
+                        let any_unmuted = notes.iter().any(|n| sel.contains(&n.id) && !n.muted);
+                        for n in notes.iter_mut() {
+                            if sel.contains(&n.id) {
+                                n.muted = any_unmuted;
+                            }
+                        }
                     }
                     self.commit_edit("Toggle Note Mute", before);
                 }
             }
             Message::DeleteSelectedNote => {
-                if let (Some(tid), Some(cid), Some(nid)) =
-                    (self.selected_track, self.selected_clip, self.selected_note)
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+                    && !self.selected_notes.is_empty()
                 {
+                    let sel = self.selected_notes.clone();
+                    let count = sel.len();
                     let before = self.project.clone();
                     if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
-                        notes.retain(|n| n.id != nid);
+                        notes.retain(|n| !sel.contains(&n.id));
                     }
-                    self.selected_note = None;
-                    self.commit_edit("Delete Note", before);
+                    self.selected_notes.clear();
+                    self.piano_isolate_notes = false;
+                    self.commit_edit(
+                        if count == 1 { "Delete Note" } else { "Delete Notes" },
+                        before,
+                    );
+                    self.notice = format!("Deleted {count} note(s) (Undo to restore)");
                 }
             }
             Message::DeleteSelectedClip => {
@@ -2444,13 +2550,23 @@ impl TaktApp {
                     if removed {
                         if self.selected_clip == Some(cid) {
                             self.selected_clip = None;
-                            self.selected_note = None;
+                            self.selected_notes.clear();
+                            self.piano_isolate_notes = false;
                         }
                         self.commit_edit("Delete Clip", before);
                         self.invalidate_timeline();
                         self.notice = "Deleted clip (Undo to restore)".into();
                     }
                 }
+                TimelineMsg::SetLoopRange { start, end } => {
+                    self.undo.begin_group("Edit Loop Range", &self.project);
+                    self.project.loop_enabled = true;
+                    self.project.loop_start = start;
+                    self.project.loop_end = end;
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
+                TimelineMsg::ClearLoop => return self.update(Message::ClearLoop),
                 TimelineMsg::Seek(tick) => {
                     let s = self
                         .project
@@ -2467,7 +2583,7 @@ impl TaktApp {
                 TimelineMsg::SelectClip(tid, cid) => {
                     self.selected_track = Some(tid);
                     self.selected_clip = Some(cid);
-                    self.selected_note = None;
+                    self.clear_note_selection();
                     self.drawer_open = true;
                     self.auto_frame_piano_roll();
                     self.sync_drafts();
@@ -2527,6 +2643,7 @@ impl TaktApp {
                 TimelineMsg::OverviewSeek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
             },
             Message::PianoRoll(pmsg) => match pmsg {
+                PianoRollMsg::Seek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
                 PianoRollMsg::AddNote { track, clip, pitch, start, length } => {
                     let before = self.project.clone();
                     let nid = self.ids.note();
@@ -2541,7 +2658,9 @@ impl TaktApp {
                             muted: false,
                         });
                     }
-                    self.selected_note = Some(nid);
+                    self.piano_isolate_notes = false;
+                    self.selected_notes.clear();
+                    self.selected_notes.insert(nid);
                     self.commit_edit("Add Note", before);
                 }
                 PianoRollMsg::DeleteNote { track, clip, note } => {
@@ -2549,8 +2668,9 @@ impl TaktApp {
                     if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
                         notes.retain(|n| n.id != note);
                     }
-                    if self.selected_note == Some(note) {
-                        self.selected_note = None;
+                    self.selected_notes.remove(&note);
+                    if self.selected_notes.is_empty() {
+                        self.piano_isolate_notes = false;
                     }
                     self.commit_edit("Delete Note", before);
                 }
@@ -2563,7 +2683,63 @@ impl TaktApp {
                     }
                     self.commit_edit("Toggle Note Mute", before);
                 }
-                PianoRollMsg::SelectNote(n) => self.selected_note = n,
+                PianoRollMsg::MuteNotesSmart { track, clip, notes: ids } => {
+                    let id_set: HashSet<NoteId> = ids.into_iter().collect();
+                    let count = id_set.len();
+                    let before = self.project.clone();
+                    let mut muted_now = false;
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        let any_unmuted = notes.iter().any(|n| id_set.contains(&n.id) && !n.muted);
+                        muted_now = any_unmuted;
+                        for n in notes.iter_mut() {
+                            if id_set.contains(&n.id) {
+                                n.muted = any_unmuted;
+                            }
+                        }
+                    }
+                    self.commit_edit("Quick Mute Notes", before);
+                    self.notice = format!(
+                        "{} {count} note(s) via Alt+drag",
+                        if muted_now { "Muted" } else { "Unmuted" }
+                    );
+                }
+                PianoRollMsg::SelectNote(n) => {
+                    self.selected_notes.clear();
+                    if let Some(id) = n {
+                        self.selected_notes.insert(id);
+                    } else {
+                        self.piano_isolate_notes = false;
+                    }
+                    if self.piano_isolate_notes {
+                        self.compile_and_send_snapshot();
+                    }
+                }
+                PianoRollMsg::SetSelectedNotes(ids) => {
+                    self.selected_notes = ids.into_iter().collect();
+                    let count = self.selected_notes.len();
+                    if count == 0 {
+                        self.piano_isolate_notes = false;
+                    }
+                    if self.piano_isolate_notes || count == 0 {
+                        self.compile_and_send_snapshot();
+                    }
+                    self.notice = if count == 0 {
+                        "Cleared note selection".into()
+                    } else {
+                        format!("Selected {count} note(s) — Del/Mute/Solo Sel or drag to move")
+                    };
+                }
+                PianoRollMsg::ToggleSelectNote(id) => {
+                    if !self.selected_notes.remove(&id) {
+                        self.selected_notes.insert(id);
+                    }
+                    if self.selected_notes.is_empty() {
+                        self.piano_isolate_notes = false;
+                    }
+                    if self.piano_isolate_notes {
+                        self.compile_and_send_snapshot();
+                    }
+                }
                 PianoRollMsg::MoveNote { track, clip, note, pitch, start } => {
                     self.undo.begin_group("Move Note", &self.project);
                     if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip)
@@ -2571,6 +2747,18 @@ impl TaktApp {
                     {
                         n.pitch = pitch;
                         n.start = start;
+                    }
+                    self.push_snapshot();
+                }
+                PianoRollMsg::MoveNotes { track, clip, moves } => {
+                    self.undo.begin_group("Move Notes", &self.project);
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(track, clip) {
+                        for (id, pitch, start) in moves {
+                            if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
+                                n.pitch = pitch;
+                                n.start = start;
+                            }
+                        }
                     }
                     self.push_snapshot();
                 }
@@ -2605,7 +2793,16 @@ impl TaktApp {
                     self.push_snapshot();
                 }
                 PianoRollMsg::ScrollPitch(delta) => {
-                    self.piano_low_pitch = (self.piano_low_pitch + delta).clamp(12, 84);
+                    let max_low = (108 - self.piano_pitch_span).clamp(12, 96);
+                    self.piano_low_pitch = (self.piano_low_pitch + delta).clamp(12, max_low);
+                }
+                PianoRollMsg::ZoomX(factor) => {
+                    self.piano_px_per_beat = (self.piano_px_per_beat * factor).clamp(24.0, 260.0);
+                }
+                PianoRollMsg::ZoomRows(delta) => {
+                    self.piano_pitch_span = (self.piano_pitch_span + delta).clamp(12, 60);
+                    let max_low = (108 - self.piano_pitch_span).clamp(12, 96);
+                    self.piano_low_pitch = self.piano_low_pitch.clamp(12, max_low);
                 }
                 PianoRollMsg::EndEdit => self.undo.commit_group(&self.project),
             },
@@ -2658,7 +2855,19 @@ impl TaktApp {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     self.drag_handle = DragHandle::None;
                 }
+                Event::Keyboard(KbEvent::ModifiersChanged(m)) => {
+                    self.kb_modifiers = m;
+                }
                 Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, modifiers, .. }) => {
+                    self.kb_modifiers = modifiers;
+                    if self.kb.enabled && !repeat && modifiers.control() && !modifiers.alt() {
+                        if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyI) = physical_key
+                            && self.drawer_open
+                            && self.drawer_tab == DrawerTab::PianoRoll
+                        {
+                            return self.update(Message::ToggleIsolateNotes);
+                        }
+                    }
                     if self.kb.enabled && !repeat && !modifiers.control() && !modifiers.alt() {
                         if let Some(idx) = looper::track_hotkey_index(physical_key)
                             && let Some(tid) = self.project.tracks.get(idx).map(|t| t.id)
@@ -2669,12 +2878,25 @@ impl TaktApp {
                             use iced::keyboard::key::Code;
                             match code {
                                 Code::Space => return self.update(Message::TogglePlay),
+                                Code::Escape => {
+                                    if !self.selected_notes.is_empty() || self.piano_isolate_notes {
+                                        self.clear_note_selection();
+                                        self.notice = "Cleared note selection".into();
+                                    }
+                                    return iced::Task::none();
+                                }
                                 Code::KeyR if modifiers.shift() => {
                                     return self.update(Message::ClearActiveLoopClip);
                                 }
                                 Code::KeyR => return self.update(Message::ToggleLoopRecord),
                                 Code::KeyQ => return self.update(Message::QuantizeActiveClip),
                                 Code::Delete | Code::Backspace => {
+                                    if self.drawer_open
+                                        && self.drawer_tab == DrawerTab::PianoRoll
+                                        && !self.selected_notes.is_empty()
+                                    {
+                                        return self.update(Message::DeleteSelectedNote);
+                                    }
                                     if self.selected_clip.is_some() {
                                         return self.update(Message::DeleteSelectedClip);
                                     }
@@ -2768,7 +2990,8 @@ impl TaktApp {
                         _ => {}
                     }
                 }
-                Event::Keyboard(KbEvent::KeyReleased { physical_key, .. }) => {
+                Event::Keyboard(KbEvent::KeyReleased { physical_key, modifiers, .. }) => {
+                    self.kb_modifiers = modifiers;
                     if self.kb.track_drum_modifier(physical_key, false) {
                         return iced::Task::none();
                     }
@@ -2784,6 +3007,7 @@ impl TaktApp {
                     }
                 }
                 Event::Window(WinEvent::Unfocused) => {
+                    self.kb_modifiers = iced::keyboard::Modifiers::empty();
                     self.kb.release_all();
                     self.recording_notes.clear();
                     if let Some(a) = &mut self.audio {

@@ -112,7 +112,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             bullet("Overview Minimap", "The slim bar above the Timeline displays your entire song in miniature — all colored regions, loop range, playhead, and a bright box marking what is currently zoomed in."),
             bullet("Navigate Fast", "Left-click or drag anywhere on the Overview Minimap to jump the Timeline viewport there immediately. Right-click on the minimap to seek the playhead directly. Click 'Fit' to show the entire song."),
             bullet("Edit & Delete Regions", "Click an empty track lane to create a new MIDI region. Drag a region horizontally to move it (snaps cleanly to 16ths). Click a region to open it in the Piano Roll. Right-click a clip, press Delete/Backspace, or click 'Del Clip' to delete it (undoable)."),
-            bullet("Ruler, Cycle & Metronome", "Click or drag the bar-number ruler to scrub the playhead. Toggle the yellow Cycle button in the Control Bar to loop, and toggle 'Click' right next to it for the sample-accurate beat-1-accented metronome."),
+            bullet("Ruler, Cycle & Metronome", "Click or drag the lower half of the ruler to scrub the playhead. Toggle Cycle (or drag the yellow bar edges to resize, body to slide, right-click or click 'Free Loop' in Looper to free/clear it). Toggle 'Click' for the beat-1-accented metronome."),
             bullet("Inline Track Headers", "Click a track's header to select it, or click its inline M/S badges directly inside the Timeline. Scroll the mouse wheel over the Timeline to scroll down through tracks even while the Editor Dock is open."),
         ]
         .spacing(8)
@@ -121,7 +121,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
         ManualSection::Editors => column![
             section_heading("Piano Roll, Drum Editor & Automation"),
             bullet("Purpose of Piano Roll", "The Piano Roll edits MIDI notes inside the selected region. Vertical axis = pitch (or drum pad names on drum tracks); horizontal axis = bars and beats. Brightness shows velocity."),
-            bullet("Adding & Moving Notes", "Click empty grid to add a note. Drag a note body to move it in pitch/time. Drag a note's right edge to resize its length. Right-click deletes a note; middle-click mutes/unmutes it."),
+            bullet("Adding, Selecting & Moving Notes", "Click empty grid to add a note. Drag a note (or selected group) to move; drag right edge to resize; right-click deletes; middle-click mutes. Shift+LMB drag draws a blue marquee box (Del/Mute/drag group, Esc clears). Alt+LMB drag sweeps an amber box to quick-mute/unmute enclosed notes."),
+            bullet("Piano Roll Zoom, Ruler & Isolation", "Use -, +, Fit (or Ctrl+Wheel; Alt+Wheel changes row height/span) to zoom independently of the Timeline. Click/drag the mini-ruler above the grid to scrub the playhead. Click 'Solo Sel' (or Ctrl+I) to non-destructively preview only your selected notes."),
             bullet("Drum Track Auto-Framing", "Selecting a drum track locks the Piano Roll to MIDI 36-51 with real pad names, auto-maps Musical Typing to Octave 2 (A-P), and maps 1-8 / Numpad 1-8 to Pads 1-8, Numpad '.' + 1-8 or Shift + 1-8 to Pads 9-16, and 9 / Numpad 9 to toggle Acoustic vs. Electronic kits (F1-F9 stay free)."),
             bullet("Velocity & Pitch Bend", "Drag inside the VELOCITY lollipop lane to adjust how hard notes hit (green soft, amber medium, red accent). Drag the PITCH BEND lane for smooth pitch sweeps."),
             bullet("Automation Curves", "Switch to the Automation tab, choose a Target (Track Gain, Pan, Synth/FX/CLAP param) and Curve shape (Linear, Step, EaseIn, EaseOut). Click to add nodes, drag to reshape, right-click to delete."),

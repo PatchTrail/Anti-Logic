@@ -18,6 +18,8 @@ pub const HEADER_WIDTH: f32 = 184.0;
 #[derive(Debug, Clone)]
 pub enum TimelineMsg {
     Seek(Tick),
+    SetLoopRange { start: Tick, end: Tick },
+    ClearLoop,
     SelectTrack(TrackId),
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
@@ -253,9 +255,49 @@ impl WaveformPeaks {
 }
 
 #[derive(Default)]
+enum LoopDrag {
+    #[default]
+    None,
+    ResizeStart,
+    ResizeEnd,
+    Slide { offset_ticks: i64 },
+}
+
+#[derive(Default)]
 pub struct TimelineInteraction {
     dragging_clip: Option<(TrackId, ClipId, f32, Tick)>,
     scrubbing_ruler: bool,
+    loop_drag: LoopDrag,
+}
+
+/// Snap a resized or slid loop range to bar boundaries, enforcing at least one full bar.
+pub(crate) fn snap_loop_resize(
+    cur_start: Tick,
+    cur_end: Tick,
+    target_tick: Tick,
+    ticks_per_bar: i64,
+    is_start: bool,
+) -> (Tick, Tick) {
+    let bar = ticks_per_bar.max(TICKS_PER_QUARTER);
+    let snapped = ((target_tick.0 + bar / 2) / bar).max(0) * bar;
+    if is_start {
+        let max_s = (cur_end.0 - bar).max(0);
+        (Tick(snapped.min(max_s)), cur_end)
+    } else {
+        let min_e = cur_start.0 + bar;
+        (cur_start, Tick(snapped.max(min_e)))
+    }
+}
+
+pub(crate) fn slide_loop_range(
+    orig_len_ticks: i64,
+    raw_start_ticks: i64,
+    ticks_per_bar: i64,
+) -> (Tick, Tick) {
+    let bar = ticks_per_bar.max(TICKS_PER_QUARTER);
+    let len = orig_len_ticks.max(bar);
+    let start = ((raw_start_ticks.max(0) + bar / 2) / bar) * bar;
+    (Tick(start), Tick(start + len))
 }
 
 pub struct TimelineCanvas<'a> {
@@ -426,6 +468,16 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 let pos = cursor.position_in(bounds)?;
+                if pos.y <= 16.0
+                    && self.project.loop_enabled
+                    && self.project.loop_end.0 > self.project.loop_start.0
+                {
+                    let ls = self.tick_to_x(self.project.loop_start);
+                    let le = self.tick_to_x(self.project.loop_end);
+                    if pos.x >= ls.max(HEADER_WIDTH) - 4.0 && pos.x <= le + 4.0 {
+                        return Some(Action::publish(TimelineMsg::ClearLoop).and_capture());
+                    }
+                }
                 if let Some((tid, cid, _)) = self.hit_clip(pos) {
                     return Some(Action::publish(TimelineMsg::DeleteClip(tid, cid)).and_capture());
                 }
@@ -433,6 +485,27 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pos = cursor.position_in(bounds)?;
                 if pos.y < RULER_HEIGHT && pos.x >= HEADER_WIDTH {
+                    if pos.y <= 15.0
+                        && self.project.loop_enabled
+                        && self.project.loop_end.0 > self.project.loop_start.0
+                    {
+                        let ls = self.tick_to_x(self.project.loop_start);
+                        let le = self.tick_to_x(self.project.loop_end);
+                        let edge_tol = ((le - ls) * 0.25).clamp(4.0, 8.0);
+                        if (pos.x - ls).abs() <= edge_tol && pos.x >= HEADER_WIDTH - 4.0 {
+                            state.loop_drag = LoopDrag::ResizeStart;
+                            return Some(Action::capture());
+                        }
+                        if (pos.x - le).abs() <= edge_tol {
+                            state.loop_drag = LoopDrag::ResizeEnd;
+                            return Some(Action::capture());
+                        }
+                        if pos.x > ls && pos.x < le {
+                            let grab = self.x_to_tick(pos.x).0 - self.project.loop_start.0;
+                            state.loop_drag = LoopDrag::Slide { offset_ticks: grab };
+                            return Some(Action::capture());
+                        }
+                    }
                     state.scrubbing_ruler = true;
                     return Some(Action::publish(TimelineMsg::Seek(self.x_to_tick(pos.x))).and_capture());
                 }
@@ -470,9 +543,35 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let pos = cursor.position_in(bounds)?;
+                let pos = cursor.position_from(bounds.position())?;
+                if !matches!(state.loop_drag, LoopDrag::None) {
+                    let bar_ticks = daw_core::ticks_per_bar(self.project.time_sig);
+                    let t = self.x_to_tick(pos.x.max(HEADER_WIDTH));
+                    let (ns, ne) = match state.loop_drag {
+                        LoopDrag::ResizeStart => snap_loop_resize(
+                            self.project.loop_start,
+                            self.project.loop_end,
+                            t,
+                            bar_ticks,
+                            true,
+                        ),
+                        LoopDrag::ResizeEnd => snap_loop_resize(
+                            self.project.loop_start,
+                            self.project.loop_end,
+                            t,
+                            bar_ticks,
+                            false,
+                        ),
+                        LoopDrag::Slide { offset_ticks } => {
+                            let len = self.project.loop_end.0 - self.project.loop_start.0;
+                            slide_loop_range(len, t.0 - offset_ticks, bar_ticks)
+                        }
+                        LoopDrag::None => unreachable!(),
+                    };
+                    return Some(Action::publish(TimelineMsg::SetLoopRange { start: ns, end: ne }));
+                }
                 if state.scrubbing_ruler {
-                    return Some(Action::publish(TimelineMsg::Seek(self.x_to_tick(pos.x))));
+                    return Some(Action::publish(TimelineMsg::Seek(self.x_to_tick(pos.x.max(HEADER_WIDTH)))));
                 }
                 if let Some((tid, cid, grab_dx, _)) = state.dragging_clip {
                     let new_start = self.x_to_tick(pos.x - grab_dx);
@@ -484,6 +583,10 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if !matches!(state.loop_drag, LoopDrag::None) {
+                    state.loop_drag = LoopDrag::None;
+                    return Some(Action::publish(TimelineMsg::EndClipDrag).and_capture());
+                }
                 if state.scrubbing_ruler {
                     state.scrubbing_ruler = false;
                     return Some(Action::capture());
@@ -495,6 +598,36 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             _ => {}
         }
         None
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        match state.loop_drag {
+            LoopDrag::ResizeStart | LoopDrag::ResizeEnd => return mouse::Interaction::ResizingHorizontally,
+            LoopDrag::Slide { .. } => return mouse::Interaction::Grabbing,
+            LoopDrag::None => {}
+        }
+        if let Some(pos) = cursor.position_in(bounds)
+            && pos.y <= 15.0
+            && pos.x >= HEADER_WIDTH
+            && self.project.loop_enabled
+            && self.project.loop_end.0 > self.project.loop_start.0
+        {
+            let ls = self.tick_to_x(self.project.loop_start);
+            let le = self.tick_to_x(self.project.loop_end);
+            let edge_tol = ((le - ls) * 0.25).clamp(4.0, 8.0);
+            if (pos.x - ls).abs() <= edge_tol || (pos.x - le).abs() <= edge_tol {
+                return mouse::Interaction::ResizingHorizontally;
+            }
+            if pos.x > ls && pos.x < le {
+                return mouse::Interaction::Grab;
+            }
+        }
+        mouse::Interaction::default()
     }
 
     fn draw(
@@ -962,16 +1095,22 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 );
             }
         }
-        if self.project.loop_enabled {
+        if self.project.loop_enabled && self.project.loop_end.0 > self.project.loop_start.0 {
             let ls = self.tick_to_x(self.project.loop_start).max(HEADER_WIDTH);
             let le = self.tick_to_x(self.project.loop_end).min(bounds.width);
             if le > ls {
-                let cycle_bar = rounded_rect(ls, 1.0, le - ls, 10.0, 3.0);
+                let cycle_bar = rounded_rect(ls, 1.0, le - ls, 12.0, 3.0);
                 dyn_frame.fill(&cycle_bar, theme::ACCENT_YELLOW);
+                // Crisp resize edge handles (drag edges to resize, drag body to move, right-click to free)
+                if le - ls >= 16.0 {
+                    let cap_col = Color::from_rgba(0.14, 0.10, 0.02, 0.55);
+                    dyn_frame.fill_rectangle(Point::new(ls + 3.0, 3.5), Size::new(1.5, 7.0), cap_col);
+                    dyn_frame.fill_rectangle(Point::new(le - 4.5, 3.5), Size::new(1.5, 7.0), cap_col);
+                }
                 dyn_frame.fill_rectangle(
                     Point::new(ls, RULER_HEIGHT),
                     Size::new(le - ls, (bounds.height - RULER_HEIGHT).max(0.0)),
-                    Color::from_rgba(0.90, 0.72, 0.16, 0.04),
+                    Color::from_rgba(0.90, 0.72, 0.16, 0.045),
                 );
             }
         }
@@ -1020,5 +1159,27 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
         }
 
         vec![grid, clips, dyn_frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loop_resize_snaps_to_bars_and_enforces_min_one_bar() {
+        let bar = 3840; // 4/4
+        assert_eq!(snap_loop_resize(Tick(0), Tick(4 * bar), Tick(bar + 200), bar, true), (Tick(bar), Tick(4 * bar)));
+        assert_eq!(snap_loop_resize(Tick(0), Tick(2 * bar), Tick(5 * bar), bar, true), (Tick(bar), Tick(2 * bar)));
+        assert_eq!(snap_loop_resize(Tick(bar), Tick(4 * bar), Tick(0), bar, false), (Tick(bar), Tick(2 * bar)));
+        assert_eq!(snap_loop_resize(Tick(bar), Tick(4 * bar), Tick(6 * bar - 100), bar, false), (Tick(bar), Tick(6 * bar)));
+    }
+
+    #[test]
+    fn loop_slide_preserves_length_and_clamps_to_zero() {
+        let bar = 3840;
+        assert_eq!(slide_loop_range(2 * bar, -1000, bar), (Tick(0), Tick(2 * bar)));
+        assert_eq!(slide_loop_range(2 * bar, bar + 1900, bar), (Tick(bar), Tick(3 * bar)));
+        assert_eq!(slide_loop_range(2 * bar, bar + 2100, bar), (Tick(2 * bar), Tick(4 * bar)));
     }
 }

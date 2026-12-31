@@ -1,4 +1,4 @@
-# Anti-Logic User Manual (v1.7.0)
+# Anti-Logic User Manual (v1.7.2)
 
 Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW inspired by Logic Pro's dark studio workflow. No expensive MIDI hardware required.
 
@@ -60,7 +60,12 @@ Anti-Logic is organized into a single dark studio window:
 
 ## 4. Piano Roll & Automation
 
-- **Piano Roll:** Click empty grid = add note; drag body = move; drag right edge = resize; right-click = delete; middle-click = mute/unmute. Drag inside **VELOCITY** lollipops or **PITCH BEND** lane below.
+- **Piano Roll:**
+  - **Add / Move / Resize / Delete / Mute:** Click empty grid = add note; drag body (or any note inside a multi-selection) = move; drag right edge = resize; right-click = delete; middle-click = mute/unmute.
+  - **Marquee Selection (`Shift + LMB Drag`):** Draw a blue box around multiple notes (`Shift + click` toggles individual notes). Move the whole group, click **`Mute (N)`** / **`Del (N)`** (or press **`Delete`** / **`Backspace`**), or press **`Esc`** to clear.
+  - **Quick Mute Sweep (`Alt + LMB Drag`):** Draw an amber box over notes to mute them all (or unmute them if already muted) in one undoable edit.
+  - **Note Isolation (`Solo Sel` / `Ctrl + I`):** Non-destructively previews *only* the highlighted notes inside that clip without modifying saved mute flags or bounces. Non-isolated notes dim visually until `Solo Sel` is toggled off or selection clears.
+  - **Independent Zoom & Playhead:** Use **`-` / `+` / `Fit`** (or **`Ctrl + Wheel`** horizontal, **`Alt + Wheel`** vertical pitch-span zoom) without affecting Timeline zoom. Click/drag the top mini-ruler to scrub the playhead right inside the Piano Roll.
 - **Automation:** Pick a Target (Gain, Pan, synth/FX/plugin parameter) and Curve (`Linear`, `Step`, `EaseIn`, `EaseOut`). Click to add nodes, drag to reshape, right-click to delete.
 
 ---
@@ -73,6 +78,7 @@ Anti-Logic is organized into a single dark studio window:
   - **`Space`:** Play / Pause.
   - **`Q`:** Quantize active loop clip notes to `1/16`.
   - **`Shift + R`** (or **`Clear`**): Wipe notes from the active loop clip (undoable).
+  - **`Free Loop`** (or **right-click the yellow Cycle bar**): Disable and clear the loop range. Drag the bar's left/right edges to resize (bar-snapped) or drag its body to slide the range along the Timeline.
   - **`F1–F9`:** Live Mute/Unmute pads for Tracks `1–9`.
 
 ---
