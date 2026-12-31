@@ -10,6 +10,7 @@ mod icons;
 mod keyboard;
 mod keys_strip;
 mod kits;
+mod looper;
 mod manual;
 mod piano_roll;
 mod project_io;
@@ -95,6 +96,10 @@ struct TaktApp {
     manual_open: bool,
     manual_section: manual::ManualSection,
     keys_strip_open: bool,
+    looper_open: bool,
+    looper_bars: u8,
+    metronome_on: bool,
+    quantize_idx: usize,
     prev_melodic_oct: Option<i8>,
     last_note_label: String,
     clap_browser_open: bool,
@@ -200,6 +205,10 @@ impl TaktApp {
             manual_open: false,
             manual_section: manual::ManualSection::Layout,
             keys_strip_open: true,
+            looper_open: false,
+            looper_bars: 4,
+            metronome_on: false,
+            quantize_idx: 0,
             prev_melodic_oct: None,
             last_note_label: "--".into(),
             clap_browser_open: false,
@@ -418,6 +427,13 @@ impl TaktApp {
             return;
         };
         let end_abs = self.current_tick();
+        let loop_len_opt = if self.project.loop_enabled
+            && self.project.loop_end.0 > self.project.loop_start.0
+        {
+            Some(Tick(self.project.loop_end.0 - self.project.loop_start.0))
+        } else {
+            None
+        };
         let before = self.project.clone();
         let nid = self.ids.note();
         if let Some(Clip::Midi {
@@ -427,11 +443,16 @@ impl TaktApp {
             ..
         }) = self.find_clip_mut(tid, cid)
         {
-            let rel_start = Tick((start_abs.0 - clip_start.0).max(0));
-            let dur = Tick((end_abs.0 - start_abs.0).max(180));
-            if rel_start.0 + dur.0 > clip_len.0 {
-                *clip_len = Tick(rel_start.0 + dur.0 + TICKS_PER_QUARTER);
-            }
+            let (rel_start, dur) = if let Some(loop_len) = loop_len_opt {
+                looper::wrap_note_into_loop(*clip_start, loop_len, start_abs, end_abs)
+            } else {
+                let rs = Tick((start_abs.0 - clip_start.0).max(0));
+                let d = Tick((end_abs.0 - start_abs.0).max(180));
+                if rs.0 + d.0 > clip_len.0 {
+                    *clip_len = Tick(rs.0 + d.0 + TICKS_PER_QUARTER);
+                }
+                (rs, d)
+            };
             notes.push(MidiNote {
                 id: nid,
                 pitch,
@@ -441,6 +462,13 @@ impl TaktApp {
                 muted: false,
             });
             self.commit_edit("Record MIDI Note", before);
+        }
+    }
+
+    fn flush_recording_notes(&mut self) {
+        let held: Vec<u8> = self.recording_notes.keys().copied().collect();
+        for pitch in held {
+            self.record_note_off(pitch);
         }
     }
 
@@ -715,11 +743,129 @@ impl TaktApp {
                 }
             }
             Message::ToggleRecord => {
-                self.recording = !self.recording;
-                if self.recording && !self.playing {
-                    self.playing = true;
-                    if let Some(a) = &mut self.audio {
-                        a.send_transport(TransportCmd::Play);
+                if self.recording {
+                    self.flush_recording_notes();
+                    self.recording = false;
+                } else {
+                    self.recording = true;
+                    if !self.playing {
+                        self.playing = true;
+                        if let Some(a) = &mut self.audio {
+                            a.send_transport(TransportCmd::Play);
+                        }
+                    }
+                }
+            }
+            Message::ToggleLoopRecord => {
+                self.looper_open = true;
+                if self.recording {
+                    self.flush_recording_notes();
+                    self.recording = false;
+                    self.notice = "Loop overdub stopped — playback continuing".into();
+                } else {
+                    let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
+                    let loop_len = Tick(bar_ticks * self.looper_bars.max(1) as i64);
+                    let before = self.project.clone();
+                    self.project.loop_enabled = true;
+                    self.project.loop_start = Tick::ZERO;
+                    self.project.loop_end = loop_len;
+                    if let Some(tid) = self.selected_track
+                        && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    {
+                        let existing = self.selected_clip.filter(|cid| {
+                            t.clips.iter().any(|c| c.id() == *cid && matches!(c, Clip::Midi { .. }))
+                        });
+                        if let Some(cid) = existing {
+                            if let Some(Clip::Midi { start, length, .. }) =
+                                t.clips.iter_mut().find(|c| c.id() == cid)
+                            {
+                                if *start == Tick::ZERO && length.0 < loop_len.0 {
+                                    *length = loop_len;
+                                }
+                            }
+                        } else if let Some(c) = t
+                            .clips
+                            .iter()
+                            .find(|c| matches!(c, Clip::Midi { start, .. } if *start == Tick::ZERO))
+                        {
+                            self.selected_clip = Some(c.id());
+                        } else {
+                            let cid = self.ids.clip();
+                            t.clips.push(Clip::Midi {
+                                id: cid,
+                                name: format!("Loop {}b", self.looper_bars),
+                                start: Tick::ZERO,
+                                length: loop_len,
+                                notes: Vec::new(),
+                                pitch_bend: Vec::new(),
+                            });
+                            self.selected_clip = Some(cid);
+                        }
+                    }
+                    self.commit_edit("Arm Loop Record", before);
+                    self.recording = true;
+                    if !self.playing {
+                        self.playing = true;
+                        if let Some(a) = &mut self.audio {
+                            a.send_transport(TransportCmd::Play);
+                        }
+                    }
+                    self.notice = format!(
+                        "Loop overdubbing {} bar(s) — press R to layer/play, F1-F9 to mute",
+                        self.looper_bars
+                    );
+                }
+            }
+            Message::ToggleLooperBar => {
+                self.looper_open = !self.looper_open;
+            }
+            Message::SetLooperBars(bars) => {
+                self.looper_bars = bars.clamp(1, 16);
+                let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
+                let before = self.project.clone();
+                self.project.loop_enabled = true;
+                self.project.loop_start = Tick::ZERO;
+                self.project.loop_end = Tick(bar_ticks * self.looper_bars as i64);
+                self.commit_edit("Set Loop Length", before);
+                self.notice = format!("Loop length: {} bar(s)", self.looper_bars);
+            }
+            Message::ToggleMetronome => {
+                self.metronome_on = !self.metronome_on;
+                if let Some(a) = &mut self.audio {
+                    a.send_transport(TransportCmd::SetMetronome(self.metronome_on));
+                }
+                self.notice = format!("Metronome: {}", if self.metronome_on { "ON" } else { "OFF" });
+            }
+            Message::QuantizeActiveClip => {
+                let (label, grid) = looper::QUANTIZE_OPTIONS
+                    .get(self.quantize_idx)
+                    .copied()
+                    .unwrap_or(("1/16", 240));
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    let before = self.project.clone();
+                    let loop_len = if self.project.loop_enabled
+                        && self.project.loop_end.0 > self.project.loop_start.0
+                    {
+                        Tick(self.project.loop_end.0 - self.project.loop_start.0)
+                    } else {
+                        Tick(i64::MAX / 4)
+                    };
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
+                        looper::quantize_clip_notes(notes, grid, loop_len);
+                        let count = notes.len();
+                        self.commit_edit("Quantize Loop Clip", before);
+                        self.notice = format!("Quantized {count} note(s) to {label}");
+                    }
+                }
+            }
+            Message::ClearActiveLoopClip => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
+                        notes.clear();
+                        self.recording_notes.clear();
+                        self.commit_edit("Clear Loop Clip", before);
+                        self.notice = "Cleared active clip notes (Ctrl+Z / Undo to restore)".into();
                     }
                 }
             }
@@ -2381,6 +2527,25 @@ impl TaktApp {
                     self.drag_handle = DragHandle::None;
                 }
                 Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, modifiers, .. }) => {
+                    if self.kb.enabled && !repeat && !modifiers.control() && !modifiers.alt() {
+                        if let Some(idx) = looper::track_hotkey_index(physical_key)
+                            && let Some(tid) = self.project.tracks.get(idx).map(|t| t.id)
+                        {
+                            return self.update(Message::ToggleMute(tid));
+                        }
+                        if let iced::keyboard::key::Physical::Code(code) = physical_key {
+                            use iced::keyboard::key::Code;
+                            match code {
+                                Code::Space => return self.update(Message::TogglePlay),
+                                Code::KeyR if modifiers.shift() => {
+                                    return self.update(Message::ClearActiveLoopClip);
+                                }
+                                Code::KeyR => return self.update(Message::ToggleLoopRecord),
+                                Code::KeyQ => return self.update(Message::QuantizeActiveClip),
+                                _ => {}
+                            }
+                        }
+                    }
                     if self.kb.track_drum_modifier(physical_key, true) {
                         return iced::Task::none();
                     }

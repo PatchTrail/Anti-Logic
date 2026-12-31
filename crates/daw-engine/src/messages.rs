@@ -51,6 +51,7 @@ pub enum TransportCmd {
     Stop,
     Seek(u64),
     SetLoop { enabled: bool, start: u64, end: u64 },
+    SetMetronome(bool),
 }
 
 /// Commands pushed from UI/main thread -> audio callback (single producer, single consumer).

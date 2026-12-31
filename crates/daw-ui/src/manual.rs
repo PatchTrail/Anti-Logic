@@ -130,7 +130,9 @@ pub fn render_manual<'a, M: Clone + 'a>(
         .into(),
 
         ManualSection::KeysAndCli => column![
-            section_heading("Typing Keyboard & Command-Line Tools"),
+            section_heading("Live Looper, Typing Keyboard & CLI"),
+            bullet("Live MIDI Looper", "Click 'Looper' in the top bar (or press R) to arm loop-overdub recording like a standalone hardware MIDI board. Choose 1/2/4/8 bars, toggle the sample-accurate Click metronome, press R again to stop recording while playback keeps looping, press Q to quantize, or Shift+R / Clear to wipe the active loop."),
+            bullet("F1-F9 Live Track Mutes", "With F1-F9 freed from drums, pressing F1 through F9 instantly mutes/unmutes Tracks 1 through 9 while looping. Space toggles Play/Stop."),
             bullet("Play with PC Keys", "While focus is not in a text input, the typing keyboard plays the selected track live. Toggle the bottom 'Keys' strip next to O-/O+ V-/V+ to see every QWERTY-to-note keycap light up in real time (and click keys to audition)."),
             bullet("CLAP Plugin Browser", "Click 'CLAP' in the Control Bar to scan and open the Plugin Browser modal with one-click + New Track, Use on Track, + Track FX, and + Master FX buttons. Use the filter box and All (N) toggle inside Instrument & FX to tune deep plugin parameters."),
             bullet("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to adjust Master Gain/Pan and insert or edit master-bus effects."),

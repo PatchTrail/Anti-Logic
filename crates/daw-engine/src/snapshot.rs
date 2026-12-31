@@ -111,6 +111,7 @@ pub struct TrackSnapshot {
 pub struct ArrangementSnapshot {
     pub sample_rate: u32,
     pub tempo_map: TempoMap,
+    pub time_sig_num: u8,
     pub loop_enabled: bool,
     pub loop_start_sample: u64,
     pub loop_end_sample: u64,
@@ -329,6 +330,7 @@ impl ArrangementSnapshot {
         Self {
             sample_rate,
             tempo_map,
+            time_sig_num: project.time_sig.0.max(1),
             loop_enabled: project.loop_enabled,
             loop_start_sample,
             loop_end_sample,

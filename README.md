@@ -6,7 +6,11 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.4.2)
+## Highlights (v1.5.0)
+
+- **Live MIDI Looper / Groovebox Workflow (`looper.rs`)**:
+  - Toggle the compact **`Looper`** bar next to **`Keys`** (or press **`R`**) to record and layer loops (`1 / 2 / 4 / 8` bars) like a standalone MIDI board.
+  - **`R`** arms/stops live overdub while playback keeps rolling (held notes commit cleanly across loop wraps); **`Space`** Play/Stop; **`Q`** quantizes to `1/16`; **`Shift+R`** clears the active loop clip; **`F1–F9`** mute/unmute Tracks 1–9 live; sample-accurate zero-allocation **`Click`** metronome in `daw-engine`.
 
 - **Cohesive Logic Pro-inspired dark UI (`daw-ui` / `anti-logic`)**:
   - Neutral pro-audio graphite theme (`theme.rs`) applied uniformly across every widget, slider, fader cap, recessed LCD display, dropdown menu, scrollbar, and popup.

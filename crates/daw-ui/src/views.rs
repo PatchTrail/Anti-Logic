@@ -137,6 +137,13 @@ impl TaktApp {
             button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityDown),
             button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityUp),
             icon_label_btn(
+                IconKind::Cycle,
+                "Looper",
+                if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
+                Message::ToggleLooperBar,
+                theme::btn_tab(self.looper_open),
+            ),
+            icon_label_btn(
                 IconKind::SoundFontKeys,
                 "Keys",
                 if self.keys_strip_open { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
@@ -1356,6 +1363,21 @@ impl TaktApp {
         let insp_min = self.inspector_open && matches!(self.inspector_mode, PanelMode::Minimized);
         let ed_min = self.drawer_open && matches!(self.editor_mode, PanelMode::Minimized);
         let mut base_col = column![topbar, workspace].height(Length::Fill);
+        if self.looper_open {
+            let loop_len = (self.project.loop_end.0 - self.project.loop_start.0).max(1);
+            let rel = (playhead_tick.0 - self.project.loop_start.0).rem_euclid(loop_len);
+            let progress = rel as f32 / loop_len as f32;
+            base_col = base_col.push(looper::render_looper_bar(
+                &self.project.tracks,
+                self.selected_track,
+                self.recording,
+                self.playing,
+                self.looper_bars,
+                progress,
+                self.metronome_on,
+                self.quantize_idx,
+            ));
+        }
         if self.keys_strip_open {
             let strip_accent = sel_track
                 .map(|t| theme::track_color(t.color_index))

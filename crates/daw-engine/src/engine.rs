@@ -137,6 +137,13 @@ pub struct AudioEngine {
     master_gain: SmoothedParam,
     master_pan: SmoothedParam,
 
+    // Sample-accurate zero-alloc metronome click
+    metronome_enabled: bool,
+    metronome_phase: f32,
+    metronome_env: f32,
+    metronome_freq: f32,
+    metronome_last_beat: i64,
+
     // Preallocated scratch buffers (zero alloc in process_block)
     track_buf_l: [f32; MAX_CHUNK_FRAMES],
     track_buf_r: [f32; MAX_CHUNK_FRAMES],
@@ -194,6 +201,11 @@ impl AudioEngine {
             retired_retry,
             master_gain: SmoothedParam::new(1.0, 12.0, sr_f),
             master_pan: SmoothedParam::new(0.0, 12.0, sr_f),
+            metronome_enabled: false,
+            metronome_phase: 0.0,
+            metronome_env: 0.0,
+            metronome_freq: 1000.0,
+            metronome_last_beat: -1,
             track_buf_l: [0.0; MAX_CHUNK_FRAMES],
             track_buf_r: [0.0; MAX_CHUNK_FRAMES],
             mix_buf_l: [0.0; MAX_CHUNK_FRAMES],
@@ -348,6 +360,13 @@ impl AudioEngine {
                     }
                     TransportCmd::Seek(pos) => self.seek(pos),
                     TransportCmd::SetLoop { .. } => {}
+                    TransportCmd::SetMetronome(on) => {
+                        self.metronome_enabled = on;
+                        if !on {
+                            self.metronome_env = 0.0;
+                            self.metronome_last_beat = -1;
+                        }
+                    }
                 },
                 EngineCommand::LiveMidi { track, msg } => {
                     self.send_live_midi_to_track(track, msg);
@@ -1117,6 +1136,38 @@ impl AudioEngine {
                 }
             }
             self.snapshot = snap_opt;
+
+            // 7b. Optional zero-allocation metronome click (downbeat accented).
+            if self.metronome_enabled && self.is_playing {
+                if let Some(snap) = &self.snapshot {
+                    let tick_now = snap.tempo_map.samples_to_tick(cur_pos, self.sample_rate).0;
+                    let beat_idx = tick_now.div_euclid(daw_core::TICKS_PER_QUARTER);
+                    let sig_num = (snap.time_sig_num as i64).max(1);
+                    if beat_idx != self.metronome_last_beat {
+                        self.metronome_last_beat = beat_idx;
+                        self.metronome_freq = if beat_idx.rem_euclid(sig_num) == 0 {
+                            1480.0
+                        } else {
+                            990.0
+                        };
+                        self.metronome_env = 0.24;
+                        self.metronome_phase = 0.0;
+                    }
+                }
+                let decay = (-1.0 / (0.018 * self.sample_rate_f)).exp();
+                let inc = std::f32::consts::TAU * self.metronome_freq / self.sample_rate_f;
+                for i in 0..frames {
+                    if self.metronome_env > 1e-4 {
+                        let c = self.metronome_phase.sin() * self.metronome_env;
+                        self.mix_buf_l[i] += c;
+                        self.mix_buf_r[i] += c;
+                        self.metronome_phase = (self.metronome_phase + inc) % std::f32::consts::TAU;
+                        self.metronome_env *= decay;
+                    }
+                }
+            } else {
+                self.metronome_last_beat = -1;
+            }
 
             // 8. Master gain, pan, soft safety clamp, and peak metering.
             for i in 0..frames {
