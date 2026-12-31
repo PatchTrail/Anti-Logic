@@ -666,11 +666,12 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     if p % 2 == 0 { Color::from_rgb(0.185, 0.185, 0.202) } else { Color::from_rgb(0.160, 0.160, 0.175) },
                 );
                 frame.fill_rectangle(Point::new(0.0, y + 1.0), Size::new(3.0, (rh - 2.0).max(1.0)), self.accent);
+                let sz = (rh.min(10.5) - 0.5).max(8.5);
                 frame.fill_text(Text {
-                    content: lbl,
+                    content: crate::timeline::truncate_canvas_text(&lbl, KEYS_W - 12.0, sz),
                     position: Point::new(7.0, y + (rh * 0.5 - 5.5).max(0.0)),
                     color: theme::TEXT_PRIMARY,
-                    size: (rh.min(11.0) - 0.5).max(8.5).into(),
+                    size: sz.into(),
                     ..Text::default()
                 });
             } else {

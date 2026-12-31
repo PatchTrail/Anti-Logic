@@ -198,8 +198,8 @@ pub fn insert_chord_progression(
         ..SynthParams::default()
     };
 
-    let label = preset.label();
-    project.tracks.push(make_track(format!("Chords ({label})"), base_color, -6.0, pad_params, pad_notes, ids));
+    let _label = preset.label();
+    project.tracks.push(make_track("Warm Chords".into(), base_color, -6.0, pad_params, pad_notes, ids));
     project.tracks.push(make_track("Bass Line".into(), (base_color + 4) % 8, -4.0, bass_params, bass_notes, ids));
     project.tracks.push(make_track("Top Arp".into(), (base_color + 2) % 8, -8.0, arp_params, arp_notes, ids));
     3

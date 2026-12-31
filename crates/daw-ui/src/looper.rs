@@ -209,7 +209,7 @@ pub(crate) fn render_looper_bar<'a>(
         .align_y(Alignment::Center);
     for (idx, t) in tracks.iter().take(9).enumerate() {
         let is_sel = selected_track == Some(t.id);
-        let short: String = t.name.chars().take(7).collect();
+        let short = crate::timeline::truncate_canvas_text(&t.name, 78.0, 9.5);
         let col = theme::track_color(t.color_index);
         let label = format!("F{} {}", idx + 1, short);
         let dot_col = if t.strip.muted {

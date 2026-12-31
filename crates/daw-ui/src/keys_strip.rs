@@ -177,7 +177,7 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
                 ..Text::default()
             });
             frame.fill_text(Text {
-                content: note_lbl(pitch),
+                content: crate::timeline::truncate_canvas_text(&note_lbl(pitch), (r.width - 8.0).max(8.0), 8.5),
                 position: Point::new(r.x + 5.0, r.y + r.height - 12.0),
                 color: if active { Color::from_rgba(1.0, 1.0, 1.0, 0.90) } else { Color::from_rgb(0.36, 0.37, 0.42) },
                 size: 8.5.into(),
@@ -202,12 +202,12 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
                 Stroke::default().with_color(Color::BLACK).with_width(1.0),
             );
             let blbl = if self.drum_labels.is_some() && (36..=51).contains(&pitch) {
-                format!("{cap} · {}", note_lbl(pitch))
+                format!("{cap}·{}", note_lbl(pitch))
             } else {
                 cap.to_string()
             };
             frame.fill_text(Text {
-                content: blbl,
+                content: crate::timeline::truncate_canvas_text(&blbl, (r.width - 6.0).max(8.0), 8.5),
                 position: Point::new(r.x + 4.0, r.y + r.height - 14.0),
                 color: if active { Color::WHITE } else { theme::TEXT_SECONDARY },
                 size: 8.5.into(),

@@ -401,6 +401,25 @@ pub struct TimelineCanvas<'a> {
     pub peaks: &'a HashMap<daw_core::AssetId, WaveformPeaks>,
 }
 
+/// Conservatively truncate `s` to stay strictly inside `max_px` for proportional UI canvas fonts.
+pub(crate) fn truncate_canvas_text(s: &str, max_px: f32, font_px: f32) -> String {
+    let avg_w = (font_px * 0.58).max(4.0);
+    let max_chars = (max_px / avg_w).floor().max(0.0) as usize;
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else if max_chars <= 1 {
+        "…".to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    }
+}
+
 fn fade_handle_xs(x: f32, w: f32, fi_t: f32, fo_t: f32, clip_len_ticks: f32) -> (f32, f32) {
     let mut fi_hx = (x + (fi_t / clip_len_ticks) * w).clamp(x + 5.0, x + w - 5.0);
     let mut fo_hx = (x + w - (fo_t / clip_len_ticks) * w).clamp(x + 5.0, x + w - 5.0);
@@ -937,13 +956,14 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 frame.stroke(&badge, Stroke::default().with_color(Color { a: 0.65, ..accent }).with_width(1.0));
                 draw_icon(frame, track_icon_kind(track), Point::new(16.0, y + 16.0), 16.0, accent);
 
-                // Track title & subtitle (clipped cleanly beneath ruler)
+                // Track title & subtitle (truncated cleanly to stay inside HEADER_WIDTH)
+                let hdr_text_max = (HEADER_WIDTH - 52.0).max(20.0);
                 if y + 10.0 >= RULER_HEIGHT {
                     frame.fill_text(Text {
-                        content: track.name.clone(),
+                        content: truncate_canvas_text(&track.name, hdr_text_max, 11.5),
                         position: Point::new(42.0, y + 10.0),
                         color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
-                        size: 12.5.into(),
+                        size: 11.5.into(),
                         ..Text::default()
                     });
                 }
@@ -954,10 +974,10 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         .map(|d| d.display_name())
                         .unwrap_or_else(|| "Audio".into());
                     frame.fill_text(Text {
-                        content: inst_lbl,
+                        content: truncate_canvas_text(&inst_lbl, hdr_text_max, 9.5),
                         position: Point::new(42.0, y + 26.0),
                         color: theme::TEXT_MUTED,
-                        size: 10.0.into(),
+                        size: 9.5.into(),
                         ..Text::default()
                     });
                 }
@@ -1170,19 +1190,20 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             ..base_color
                         },
                     );
-                    if y + 2.0 >= RULER_HEIGHT {
+                    if y + 2.0 >= RULER_HEIGHT && clipped_w >= 24.0 {
+                        let raw_name = if clip.name().is_empty() {
+                            match clip {
+                                Clip::Midi { .. } => "MIDI Region",
+                                Clip::Audio { .. } => "Audio Region",
+                            }
+                        } else {
+                            clip.name()
+                        };
                         frame.fill_text(Text {
-                            content: if clip.name().is_empty() {
-                                match clip {
-                                    Clip::Midi { .. } => "MIDI Region".into(),
-                                    Clip::Audio { .. } => "Audio Region".into(),
-                                }
-                            } else {
-                                clip.name().to_string()
-                            },
+                            content: truncate_canvas_text(raw_name, clipped_w - 12.0, 10.0),
                             position: Point::new(clipped_x + 6.0, y + 2.0),
                             color: if track.strip.muted { theme::TEXT_MUTED } else { Color::from_rgb(0.06, 0.07, 0.09) },
-                            size: 10.5.into(),
+                            size: 10.0.into(),
                             ..Text::default()
                         });
                     }
@@ -1602,5 +1623,15 @@ mod tests {
         let (mi, mo) = fade_handle_xs(100.0, 200.0, 3840.0, 3840.0, 7680.0);
         assert!(mo - mi >= 10.0, "expected separated fade handles when touching, got {mi} and {mo}");
         assert!(mi >= 105.0 && mo <= 295.0);
+    }
+
+    #[test]
+    fn truncate_canvas_text_bounds_long_labels_cleanly() {
+        let short = truncate_canvas_text("Bass", 130.0, 11.5);
+        assert_eq!(short, "Bass");
+        let long = truncate_canvas_text("Chords (D Maj · Melancholy)", 130.0, 11.5);
+        assert!(long.ends_with('…'));
+        assert!(long.chars().count() < "Chords (D Maj · Melancholy)".chars().count());
+        assert_eq!(truncate_canvas_text("Region", 0.0, 10.0), "");
     }
 }

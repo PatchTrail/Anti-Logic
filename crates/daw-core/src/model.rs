@@ -50,15 +50,53 @@ impl Project {
         let track_id = ids.track();
         let clip_id = ids.clip();
 
-        let starter_notes = vec![
-            MidiNote { id: ids.note(), pitch: 60, start: Tick(0), length: Tick(900), velocity: 100, muted: false },
-            MidiNote { id: ids.note(), pitch: 64, start: Tick(960), length: Tick(900), velocity: 96, muted: false },
-            MidiNote { id: ids.note(), pitch: 67, start: Tick(1920), length: Tick(900), velocity: 102, muted: false },
-            MidiNote { id: ids.note(), pitch: 72, start: Tick(2880), length: Tick(900), velocity: 108, muted: false },
-            MidiNote { id: ids.note(), pitch: 60, start: Tick(3840), length: Tick(3600), velocity: 82, muted: false },
-            MidiNote { id: ids.note(), pitch: 64, start: Tick(3840), length: Tick(3600), velocity: 80, muted: false },
-            MidiNote { id: ids.note(), pitch: 67, start: Tick(3840), length: Tick(3600), velocity: 84, muted: false },
+        // Dreamy 4-bar Dmaj7 -> Bm7 -> Gmaj7 -> Aadd9 voicing with gentle singing top melody
+        let mut starter_notes = Vec::new();
+        let bars: [([u8; 3], [(u8, i64, i64, u8); 4]); 4] = [
+            // Bar 1: Dmaj7 (F#3, A3, C#4) + melody F#4 -> A4 -> E4 -> F#4
+            ([54, 57, 61], [(66, 0, 900, 86), (69, 960, 880, 92), (64, 1920, 880, 80), (66, 2880, 900, 84)]),
+            // Bar 2: Bm7 (D3, F#3, A3) + melody D4 -> F#4 -> B4 -> A4
+            ([50, 54, 57], [(62, 0, 900, 82), (66, 960, 880, 88), (71, 1920, 900, 94), (69, 2880, 900, 82)]),
+            // Bar 3: Gmaj7 (D3, F#3, B3) + melody G4 -> F#4 -> E4 -> D4
+            ([50, 54, 59], [(67, 0, 900, 86), (66, 960, 880, 82), (64, 1920, 880, 78), (62, 2880, 900, 76)]),
+            // Bar 4: Aadd9 (E3, A3, B3) + melody E4 -> F#4 -> E4 (warm resolving sigh)
+            ([52, 57, 59], [(64, 0, 900, 80), (66, 960, 900, 84), (64, 1920, 1780, 78), (61, 2880, 880, 68)]),
         ];
+        for (bi, (pad, mel)) in bars.iter().enumerate() {
+            let base = bi as i64 * 3840;
+            for &p in pad {
+                starter_notes.push(MidiNote {
+                    id: ids.note(),
+                    pitch: p,
+                    start: Tick(base),
+                    length: Tick(3720),
+                    velocity: 62,
+                    muted: false,
+                });
+            }
+            for &(p, off, len, vel) in mel {
+                starter_notes.push(MidiNote {
+                    id: ids.note(),
+                    pitch: p,
+                    start: Tick(base + off),
+                    length: Tick(len),
+                    velocity: vel,
+                    muted: false,
+                });
+            }
+        }
+        let starter_synth = SynthParams {
+            waveform: 2, // warm triangle
+            detune_cents: 9.0,
+            filter_cutoff_hz: 1_950.0,
+            filter_resonance: 0.12,
+            filter_env_amount: 0.32,
+            amp_attack_ms: 42.0,
+            amp_decay_ms: 260.0,
+            amp_sustain: 0.72,
+            amp_release_ms: 320.0,
+            gain_db: -4.0,
+        };
 
         Self {
             format_version: PROJECT_FORMAT_VERSION,
@@ -77,13 +115,13 @@ impl Project {
                 instrument: Some(Device {
                     id: synth_id,
                     bypassed: false,
-                    kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+                    kind: DeviceKind::BuiltinSynth(starter_synth),
                 }),
                 clips: vec![Clip::Midi {
                     id: clip_id,
-                    name: "Intro Motif".into(),
+                    name: "Daydream".into(),
                     start: Tick::ZERO,
-                    length: Tick::from_bars(2, 4),
+                    length: Tick::from_bars(4, 4),
                     content_offset_ticks: Tick::ZERO,
                     fade_in_ticks: Tick::ZERO,
                     fade_out_ticks: Tick::ZERO,

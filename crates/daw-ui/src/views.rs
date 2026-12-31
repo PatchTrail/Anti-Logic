@@ -12,14 +12,14 @@ impl TaktApp {
 
         // --- Logic Pro 3-Zone Top Control Bar ---
         let proj_title: String = {
-            let base: String = self.project.name.chars().take(24).collect();
+            let base = crate::timeline::truncate_canvas_text(&self.project.name, 96.0, 11.0);
             if self.dirty { format!("{base} *") } else { base }
         };
         let left_controls = row![
             image(self.logo_handle.clone()).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
-            text("ANTI-LOGIC").size(13).color(theme::TEXT_PRIMARY),
+            text("ANTI-LOGIC").size(12.5).color(theme::TEXT_PRIMARY),
             text("/").size(11).color(theme::TEXT_MUTED),
-            text(proj_title).size(11.5).color(theme::LCD_TEAL),
+            text(proj_title).size(11.0).color(theme::LCD_TEAL),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::FileNew, theme::TEXT_SECONDARY, Message::NewProject, theme::btn_ghost, [5, 6]),
             icon_btn(IconKind::FolderOpen, theme::TEXT_SECONDARY, Message::OpenProject, theme::btn_ghost, [5, 6]),
@@ -229,11 +229,12 @@ impl TaktApp {
         for t in &self.project.tracks {
             let active = self.selected_track == Some(t.id);
             let col = theme::track_color(t.color_index);
+            let label = crate::timeline::truncate_canvas_text(&t.name, (self.inspector_w - 64.0).max(80.0), 11.0);
             track_list = track_list.push(
                 button(
                     row![
                         icon(track_icon_kind(t), 12.0, col),
-                        text(&t.name).size(11.5),
+                        text(label).size(11.0),
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
@@ -481,9 +482,11 @@ impl TaktApp {
 
         let mut tl_col = column![
             row![
-                text(&self.project.name).size(11.5).color(theme::TEXT_PRIMARY),
-                text("·").size(11).color(theme::TEXT_MUTED),
-                text("Minimap: drag jump, right-click seek  |  Right-click clip = menu / fades")
+                text(crate::timeline::truncate_canvas_text(&self.project.name, 120.0, 11.0))
+                    .size(11.0)
+                    .color(theme::TEXT_PRIMARY),
+                text("·").size(10.0).color(theme::TEXT_MUTED),
+                text("Right-click clip = menu / fades")
                     .size(9.5)
                     .color(theme::TEXT_MUTED),
                 space::horizontal(),
@@ -657,15 +660,18 @@ impl TaktApp {
 
             let helper_bar: Element<'_, Message> = row![
                 text(match self.drawer_tab {
-                    DrawerTab::PianoRoll => "Click empty = add · Drag = move/group · Shift+drag = select · Alt+drag = mute · Shift+wheel / bottom bar = scroll · Ctrl+wheel = zoom · Ruler = seek",
-                    DrawerTab::Automation => "Automation: Click = add node · Drag = reshape curve · Right-click = delete node",
-                    DrawerTab::Instrument => "Smart Controls: Edit active instrument parameters, choose SoundFont presets, or insert/toggle FX on the right",
+                    DrawerTab::PianoRoll => "Click = add · Drag = move · Shift+drag = select · Alt+drag = mute · Ctrl+wheel = zoom",
+                    DrawerTab::Automation => "Click = add node · Drag = reshape curve · Right-click = delete node",
+                    DrawerTab::Instrument => "Edit instrument params, SoundFont presets, or insert/toggle FX",
                 })
                 .size(9.5)
                 .color(theme::TEXT_MUTED),
                 space::horizontal(),
-                text(&self.notice).size(10).color(theme::ACCENT_YELLOW),
+                text(crate::timeline::truncate_canvas_text(&self.notice, 260.0, 9.5))
+                    .size(9.5)
+                    .color(theme::ACCENT_YELLOW),
             ]
+            .spacing(8)
             .align_y(iced::Alignment::Center)
             .into();
 
@@ -1697,9 +1703,10 @@ impl TaktApp {
                 rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Editor", theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_control));
             }
             rail = rail.push(space::horizontal());
-            if !self.notice.is_empty() {
-                rail = rail.push(text(&self.notice).size(9.5).color(theme::ACCENT_YELLOW));
-            }
+        let notice_short = crate::timeline::truncate_canvas_text(&self.notice, 260.0, 9.5);
+        if !notice_short.is_empty() {
+            rail = rail.push(text(notice_short).size(9.5).color(theme::ACCENT_YELLOW));
+        }
             base_col = base_col.push(
                 container(rail)
                     .padding([4, 12])

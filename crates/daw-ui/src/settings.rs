@@ -281,7 +281,12 @@ pub(crate) fn render_settings<'a>(
     container(
         column![
             header,
-            scrollable(column![audio_card, paths_card, models_card, layout_card, keymap_card].spacing(8).width(Length::Fill))
+            scrollable(
+                column![audio_card, paths_card, models_card, layout_card, keymap_card]
+                    .spacing(8)
+                    .padding([0, 8])
+                    .width(Length::Fill),
+            )
                 .style(theme::scrollable_style)
                 .height(Length::Fill),
         ]
@@ -289,8 +294,8 @@ pub(crate) fn render_settings<'a>(
         .height(Length::Fill),
     )
     .padding(14)
-    .width(Length::Fixed(680.0))
-    .height(Length::Fixed(540.0))
+    .width(Length::Fixed(700.0))
+    .height(Length::Fixed(620.0))
     .style(theme::panel_style)
     .into()
 }
