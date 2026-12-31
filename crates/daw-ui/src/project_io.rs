@@ -857,6 +857,22 @@ pub fn bundled_data_dir() -> PathBuf {
     }
 }
 
+/// Parse `project.json` directly from an in-memory `.alo` v2 archive (used for the built-in demo).
+pub fn load_alo_project_from_bytes(bytes: &[u8]) -> Result<Project, String> {
+    use std::io::Read;
+    let cursor = std::io::Cursor::new(bytes);
+    let mut zip = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid demo .alo archive: {e}"))?;
+    let mut proj_json = String::new();
+    zip.by_name("project.json")
+        .map_err(|e| format!("Missing project.json in demo archive: {e}"))?
+        .read_to_string(&mut proj_json)
+        .map_err(|e| format!("Failed to read demo project.json: {e}"))?;
+    let project: Project =
+        serde_json::from_str(&proj_json).map_err(|e| format!("Corrupt demo project.json: {e}"))?;
+    project.validate()?;
+    Ok(project)
+}
+
 /// Resolve a bundled asset key (e.g. `generaluser-gs`, `drums/acoustic/00_kick.wav`, `kit:lofi/...`)
 /// to an existing path on disk if present.
 pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
@@ -869,24 +885,35 @@ pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
         }
         return None;
     }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     if key == "generaluser-gs" {
-        let mut candidates = vec![
-            bundled_data_dir().join("GeneralUser-GS.sf2"),
-            PathBuf::from("assets/bundled/GeneralUser-GS.sf2"),
-            PathBuf::from("/usr/share/soundfonts/GeneralUser-GS.sf2"),
-        ];
+        let mut candidates = Vec::new();
+        if let Some(dir) = &exe_dir {
+            candidates.push(dir.join("assets").join("bundled").join("GeneralUser-GS.sf2"));
+            candidates.push(dir.join("bundled").join("GeneralUser-GS.sf2"));
+        }
+        candidates.push(bundled_data_dir().join("GeneralUser-GS.sf2"));
+        candidates.push(PathBuf::from("assets/bundled/GeneralUser-GS.sf2"));
+        candidates.push(PathBuf::from("/usr/share/soundfonts/GeneralUser-GS.sf2"));
         if let Ok(home) = std::env::var("HOME") {
             candidates.push(PathBuf::from(&home).join(".local/share/takt/bundled/GeneralUser-GS.sf2"));
         }
         return candidates.into_iter().find(|p| p.exists());
     }
-    let candidates = [
-        PathBuf::from("assets").join(key),
-        bundled_data_dir().join(key),
+    let mut candidates = Vec::new();
+    if let Some(dir) = &exe_dir {
+        candidates.push(dir.join("assets").join(key));
+        candidates.push(dir.join("bundled").join(key));
+    }
+    candidates.push(PathBuf::from("assets").join(key));
+    candidates.push(bundled_data_dir().join(key));
+    candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(key),
-    ];
+    );
     candidates.into_iter().find(|p| p.exists())
 }
 
@@ -1423,5 +1450,19 @@ mod tests {
         let legacy = load_recovery_envelope(&rec).unwrap();
         assert_eq!(legacy.project.name, "Recovered Song");
         assert!(legacy.project_folder.is_none());
+    }
+
+    #[test]
+    fn bundled_demo_alo_validates_with_only_bundled_assets() {
+        const DEMO: &[u8] = include_bytes!("../../../examples/Back-Again.alo");
+        let proj = load_alo_project_from_bytes(DEMO).unwrap();
+        assert_eq!(proj.name, "Back Again");
+        assert_eq!(proj.tracks.len(), 6);
+        assert!(
+            proj.assets
+                .iter()
+                .all(|a| matches!(a.location, AssetLocation::Bundled { .. })),
+            "demo .alo must only reference bundled assets"
+        );
     }
 }

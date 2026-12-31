@@ -4,6 +4,32 @@
 use crate::*;
 
 impl TaktApp {
+    fn start_plugin_scan(&mut self) {
+        if self.plugin_scan_rx.is_some() {
+            self.notice = "Plugin scan already running...".into();
+            return;
+        }
+        let Some(bin) = daw_plugins::locate_scanner_binary() else {
+            self.notice = "daw-scan binary not found next to anti-logic executable.".into();
+            return;
+        };
+        let clap_paths = self.app_config.custom_clap_paths.clone();
+        let vst3_paths = self.app_config.custom_vst3_paths.clone();
+        let lv2_paths = self.app_config.custom_lv2_paths.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (plugins, failures) = daw_plugins::scan_all_out_of_process_with_paths(
+                &bin,
+                &clap_paths,
+                &vst3_paths,
+                &lv2_paths,
+            );
+            let _ = tx.send((plugins, failures.len()));
+        });
+        self.plugin_scan_rx = Some(rx);
+        self.notice = "Scanning CLAP, VST3 & LV2 plugins...".into();
+    }
+
     pub(crate) fn handle_track_msg(&mut self, msg: Message) -> Result<iced::Task<Message>, Message> {
         match msg {
             Message::AddTrackByChoice(choice) => match choice {
@@ -744,50 +770,26 @@ impl TaktApp {
                 }
             }
             Message::ScanClapPlugins => {
-                if let Some(bin) = daw_plugins::locate_scanner_binary() {
-                    let (plugins, failures) = daw_plugins::scan_all_out_of_process_with_paths(
-                        &bin,
-                        &self.app_config.custom_clap_paths,
-                        &self.app_config.custom_vst3_paths,
-                        &self.app_config.custom_lv2_paths,
-                    );
-                    self.notice = if failures.is_empty() {
-                        format!("Scanned {} plugin(s) (CLAP, VST3 & LV2)", plugins.len())
-                    } else {
-                        format!("Found {} plugin(s) ({} skipped)", plugins.len(), failures.len())
-                    };
-                    self.scanned_plugins = plugins;
-                } else {
-                    self.notice = "daw-scan binary not found next to anti-logic executable.".into();
-                }
+                self.start_plugin_scan();
             }
             Message::ToggleClapBrowser => {
                 if self.clap_browser_open {
                     self.clap_browser_open = false;
                     self.kb.enabled = true;
                 } else {
-                    if self.scanned_plugins.is_empty()
-                        && let Some(bin) = daw_plugins::locate_scanner_binary()
-                    {
-                        let (plugins, failures) = daw_plugins::scan_all_out_of_process_with_paths(
-                            &bin,
-                            &self.app_config.custom_clap_paths,
-                            &self.app_config.custom_vst3_paths,
-                            &self.app_config.custom_lv2_paths,
-                        );
-                        self.notice = if failures.is_empty() {
-                            format!("Scanned {} plugin(s) (CLAP, VST3 & LV2)", plugins.len())
-                        } else {
-                            format!("Found {} plugin(s) ({} skipped)", plugins.len(), failures.len())
-                        };
-                        self.scanned_plugins = plugins;
-                    }
                     self.clap_browser_open = true;
+                    if self.scanned_plugins.is_empty() && self.plugin_scan_rx.is_none() {
+                        self.start_plugin_scan();
+                    }
                 }
             }
             Message::PluginBrowserSearchChanged(s) => {
                 self.kb.enabled = s.is_empty();
                 self.clap_browser_search = s;
+                return Ok(iced::widget::operation::snap_to(
+                    clap_browser::plugin_scroll_id(),
+                    iced::widget::operation::RelativeOffset::START,
+                ));
             }
             Message::PluginBrowserSearchSubmit => {
                 self.kb.enabled = true;
@@ -795,9 +797,17 @@ impl TaktApp {
             Message::ClearPluginBrowserSearch => {
                 self.clap_browser_search.clear();
                 self.kb.enabled = true;
+                return Ok(iced::widget::operation::snap_to(
+                    clap_browser::plugin_scroll_id(),
+                    iced::widget::operation::RelativeOffset::START,
+                ));
             }
             Message::PluginBrowserFormatSelected(fmt) => {
                 self.clap_browser_format = fmt;
+                return Ok(iced::widget::operation::snap_to(
+                    clap_browser::plugin_scroll_id(),
+                    iced::widget::operation::RelativeOffset::START,
+                ));
             }
             Message::ClapFilterChanged(s) => {
                 self.kb.enabled = s.is_empty();

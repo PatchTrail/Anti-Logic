@@ -4,6 +4,17 @@
 use super::*;
 use iced::widget::column;
 
+fn format_fx_param(val: f32, d: &daw_core::ParamDescriptor) -> String {
+    if !d.enum_labels.is_empty() {
+        let idx = (val.round() as usize).min(d.enum_labels.len() - 1);
+        d.enum_labels[idx].to_string()
+    } else if (d.max - d.min) <= 2.5 {
+        format!("{val:.2}")
+    } else {
+        format!("{val:.1}")
+    }
+}
+
 impl TaktApp {
     pub(crate) fn view(&self) -> Element<'_, Message> {
         let playhead_tick = self.tempo_map.samples_to_tick(self.playhead_samples, self.sample_rate);
@@ -40,7 +51,9 @@ impl TaktApp {
             button(
                 row![
                     icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
-                    text(if self.scanned_plugins.is_empty() {
+                    text(if self.plugin_scan_rx.is_some() && self.scanned_plugins.is_empty() {
+                        "Scanning...".to_string()
+                    } else if self.scanned_plugins.is_empty() {
                         "Plugins".to_string()
                     } else {
                         format!("Plugins ({})", self.scanned_plugins.len())
@@ -1330,12 +1343,7 @@ impl TaktApp {
                                     for d in params.descriptors() {
                                         let val = params.get(d.id).unwrap_or(d.default);
                                         let pid = d.id;
-                                        let val_label = if !d.enum_labels.is_empty() {
-                                            let idx = (val.round() as usize).min(d.enum_labels.len() - 1);
-                                            d.enum_labels[idx].to_string()
-                                        } else {
-                                            format!("{val:.1}")
-                                        };
+                                        let val_label = format_fx_param(val, d);
                                         card = card.push(
                                             row![
                                                 text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
@@ -1441,12 +1449,7 @@ impl TaktApp {
                                         for d in params.descriptors() {
                                             let val = params.get(d.id).unwrap_or(d.default);
                                             let pid = d.id;
-                                            let val_label = if !d.enum_labels.is_empty() {
-                                                let idx = (val.round() as usize).min(d.enum_labels.len() - 1);
-                                                d.enum_labels[idx].to_string()
-                                            } else {
-                                                format!("{val:.1}")
-                                            };
+                                            let val_label = format_fx_param(val, d);
                                             card = card.push(
                                                 row![
                                                     text(d.name).width(Length::Fixed(78.0)).size(10).color(theme::TEXT_SECONDARY),
@@ -2107,6 +2110,7 @@ impl TaktApp {
             layers = layers.push(
                 container(clap_browser::render_clap_browser(
                     &self.scanned_plugins,
+                    self.plugin_scan_rx.is_some(),
                     &self.clap_browser_search,
                     self.clap_browser_format,
                     has_track,

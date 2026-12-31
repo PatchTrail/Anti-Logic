@@ -6,7 +6,16 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.9.1)
+## Highlights (v2.9.0-rc.1)
+
+- **Windows Installer + Portable Bundle (Experimental / Untested on native Windows)**:
+  - **`anti-logic-<tag>-windows-x86_64-setup.exe`** — per-user Inno Setup wizard (Start Menu/Desktop shortcuts, `.alo` file association, clean uninstaller, no Admin required unless chosen).
+  - **`anti-logic-<tag>-windows-x86_64.zip`** — unzip anywhere and double-click `anti-logic.exe` (just like Blender), built with static CRT.
+  - All Linux & Windows release bundles include the CC0 drum kits, **GeneralUser GS v2.0.3** SoundFont (with license), and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
+- **Native Linux LV2 Hosting (`liblilv-0`)**: Full LV2 effect/instrument scanning, lock-free control ports, MIDI/transport atoms, `state:interface` non-port property save/restore, and dark wrapped `ui:X11UI` pop-outs, plus CLAP/VST3/LV2 Plugin Browser search & format filters.
+- **Persistent Session Recovery, Live Mic Monitoring & QA Polish**: Persistent session folders beside autosave (with 14-day safe pruning), live FX pass-through mic monitoring + latency offset slider, non-blocking background plugin scanning with scroll-to-top reset, preserved loop ranges on `R` (`ToggleLoopRecord`), and 2-decimal precision on small FX controls.
+
+### Earlier Highlights (v1.9.1)
 
 - **Timeline Clip Context Menu**: Right-clicking any clip opens a clean dark menu under your cursor instead of instantly deleting it:
   - **MIDI clips:** `Edit in Piano Roll` · `Duplicate` · `Split at Playhead` · `Quantize` · `Delete Clip`

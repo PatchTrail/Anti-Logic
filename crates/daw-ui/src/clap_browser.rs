@@ -9,9 +9,14 @@ use daw_plugins::ScannedPlugin;
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Length};
 
+pub fn plugin_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("plugin_browser_scroll")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_clap_browser<'a, M: Clone + 'a>(
     plugins: &'a [ScannedPlugin],
+    scanning: bool,
     search: &'a str,
     format_filter: Option<PluginFormat>,
     has_track: bool,
@@ -48,10 +53,10 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         .size(13)
         .color(theme::TEXT_PRIMARY),
         space::horizontal(),
-        button(text("Rescan").size(11))
+        button(text(if scanning { "Scanning..." } else { "Rescan" }).size(11))
             .style(theme::btn_control)
             .padding([4, 10])
-            .on_press(on_rescan),
+            .on_press_maybe((!scanning).then_some(on_rescan)),
         button(
             row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
                 .spacing(4)
@@ -113,7 +118,13 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
 
     if insts.is_empty() {
         inst_col = inst_col.push(
-            text("No CLAP, VST3, or LV2 instruments found in /usr/lib/{clap,vst3,lv2}/ or ~/.{clap,vst3,lv2}/.").size(11).color(theme::TEXT_MUTED),
+            text(if scanning && plugins.is_empty() {
+                "Scanning installed CLAP, VST3 & LV2 plugins..."
+            } else {
+                "No CLAP, VST3, or LV2 instruments found in /usr/lib/{clap,vst3,lv2}/ or ~/.{clap,vst3,lv2}/."
+            })
+            .size(11)
+            .color(theme::TEXT_MUTED),
         );
     } else {
         for p in insts {
@@ -166,7 +177,13 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
 
     if fxs.is_empty() {
         fx_col = fx_col.push(
-            text("No CLAP, VST3, or LV2 effects found in /usr/lib/{clap,vst3,lv2}/ or ~/.{clap,vst3,lv2}/.").size(11).color(theme::TEXT_MUTED),
+            text(if scanning && plugins.is_empty() {
+                "Scanning installed CLAP, VST3 & LV2 plugins..."
+            } else {
+                "No CLAP, VST3, or LV2 effects found in /usr/lib/{clap,vst3,lv2}/ or ~/.{clap,vst3,lv2}/."
+            })
+            .size(11)
+            .color(theme::TEXT_MUTED),
         );
     } else {
         for p in fxs {
@@ -236,6 +253,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 .spacing(6)
                 .width(Length::Fill),
             )
+            .id(plugin_scroll_id())
             .style(theme::scrollable_style)
             .height(Length::Fill),
         ]

@@ -1,6 +1,7 @@
 # Maintainer: PatchTrail
 pkgname=anti-logic
-pkgver=2.8.0
+pkgver=2.9.0rc1
+_tag=2.9.0-rc.1
 pkgrel=1
 pkgdesc="Native Rust DAW with CLAP/VST3/LV2 hosting, self-contained .alo projects, live mic recording, and built-in Pitch Correct FX"
 arch=('x86_64')
@@ -11,24 +12,24 @@ optdepends=('ffmpeg: MP3, AAC/M4A, and FLAC export'
             'clap-plugins: optional companion CLAP instruments & effects'
             'lv2-plugins: optional companion LV2 instruments & effects')
 makedepends=('cargo' 'clang' 'pkgconf' 'lv2')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$_tag.tar.gz::$url/archive/refs/tags/v$_tag.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "Anti-Logic-$pkgver"
+  cd "Anti-Logic-$_tag"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release -p daw-ui -p daw-scan
 }
 
 check() {
-  cd "Anti-Logic-$pkgver"
+  cd "Anti-Logic-$_tag"
   cargo test --workspace --exclude phase0-spikes
   cargo test -p daw-engine --features rt-check --test rt_check
 }
 
 package() {
-  cd "Anti-Logic-$pkgver"
+  cd "Anti-Logic-$_tag"
   install -Dm755 target/release/anti-logic "$pkgdir/usr/bin/anti-logic"
   install -Dm755 target/release/daw-scan "$pkgdir/usr/bin/daw-scan"
   install -Dm644 scripts/anti-logic.xml "$pkgdir/usr/share/mime/packages/anti-logic.xml"

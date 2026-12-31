@@ -975,6 +975,25 @@ impl TaktApp {
                 }
                 // Poll live microphone peak meter and drain recording ring buffer off the RT thread.
                 self.poll_mic_tick();
+                // Poll out-of-process background plugin scan without blocking the UI thread.
+                if let Some(rx) = &self.plugin_scan_rx {
+                    match rx.try_recv() {
+                        Ok((plugins, fail_count)) => {
+                            self.notice = if fail_count == 0 {
+                                format!("Scanned {} plugin(s) (CLAP, VST3 & LV2)", plugins.len())
+                            } else {
+                                format!("Found {} plugin(s) ({} skipped)", plugins.len(), fail_count)
+                            };
+                            self.scanned_plugins = plugins;
+                            self.plugin_scan_rx = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            self.plugin_scan_rx = None;
+                            self.notice = "Plugin scan ended unexpectedly.".into();
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
                 // Always autosave into internal app data dir (with folder/file context) so startup
                 // always detects unsaved work — including legacy folder projects — with zero stray files.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {

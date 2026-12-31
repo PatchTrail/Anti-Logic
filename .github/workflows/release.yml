@@ -36,9 +36,14 @@ jobs:
       - name: Package Linux archive
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: |
-          mkdir -p dist/anti-logic-linux-x86_64
-          cp target/release/anti-logic target/release/daw-scan README.md docs/USER_MANUAL.md dist/anti-logic-linux-x86_64/
-          cp -r scripts dist/anti-logic-linux-x86_64/
+          mkdir -p dist/anti-logic-linux-x86_64/assets/bundled
+          cp target/release/anti-logic target/release/daw-scan README.md docs/USER_MANUAL.md THIRD_PARTY_LICENSES.txt dist/anti-logic-linux-x86_64/
+          cp -r scripts examples assets/drums dist/anti-logic-linux-x86_64/
+          mv dist/anti-logic-linux-x86_64/drums dist/anti-logic-linux-x86_64/assets/drums
+          curl -fsSL "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2" \
+            -o dist/anti-logic-linux-x86_64/assets/bundled/GeneralUser-GS.sf2
+          curl -fsSL "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/documentation/LICENSE.txt" \
+            -o dist/anti-logic-linux-x86_64/assets/bundled/GeneralUser-GS-LICENSE.txt
           tar -czf dist/anti-logic-${{ github.ref_name }}-linux-x86_64.tar.gz -C dist anti-logic-linux-x86_64
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -49,33 +54,62 @@ jobs:
   build-windows:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binaries (Experimental / Untested)
         run: cargo build --release -p daw-ui -p daw-scan
-      - name: Package Windows zip
+      - name: Stage portable Windows bundle (drums, SoundFont & demo song)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/anti-logic-windows-x86_64 | Out-Null
-          Copy-Item target/release/anti-logic.exe, target/release/daw-scan.exe, README.md, docs/USER_MANUAL.md dist/anti-logic-windows-x86_64/
+          $pkg = "dist/anti-logic-windows-x86_64"
+          New-Item -ItemType Directory -Force "$pkg/assets/bundled", "$pkg/scripts", "$pkg/examples" | Out-Null
+          Copy-Item target/release/anti-logic.exe, target/release/daw-scan.exe, README.md, docs/USER_MANUAL.md, THIRD_PARTY_LICENSES.txt "$pkg/"
+          Copy-Item -Recurse assets/drums "$pkg/assets/drums"
+          Copy-Item examples/Back-Again.alo "$pkg/examples/"
+          Copy-Item scripts/anti-logic-worker.py "$pkg/scripts/"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2" -OutFile "$pkg/assets/bundled/GeneralUser-GS.sf2"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/documentation/LICENSE.txt" -OutFile "$pkg/assets/bundled/GeneralUser-GS-LICENSE.txt"
           @"
           Anti-Logic Windows Build (${{ github.ref_name }})
           =================================================
-          WARNING: EXPERIMENTAL / UNTESTED BUILD
-          This Windows executable is built automatically by GitHub Actions.
-          The maintainer does not have Windows hardware to manually test it yet.
+          WARNING: EXPERIMENTAL / UNTESTED ON NATIVE WINDOWS HARDWARE
+          Built automatically by GitHub Actions with static CRT, bundled CC0 drums,
+          GeneralUser GS SoundFont, and the 'Back Again' demo song so it runs offline.
+          - Portable ZIP: unzip anywhere and double-click anti-logic.exe (just like Blender).
+          - Installer EXE: run anti-logic-${{ github.ref_name }}-windows-x86_64-setup.exe for
+            Start Menu/Desktop shortcuts, .alo file association, and clean uninstall.
           - Audio uses WASAPI via cpal.
           - CLAP & VST3 audio, state persistence, and the dark Controls View are enabled (LV2 via lilv is Linux-only).
           - Native X11 pop-out plugin editors are currently Linux-only.
           Please report any issues on https://github.com/PatchTrail/Anti-Logic/issues
-          "@ | Set-Content dist/anti-logic-windows-x86_64/WINDOWS_README.txt
-          Compress-Archive -Path dist/anti-logic-windows-x86_64 -DestinationPath dist/anti-logic-${{ github.ref_name }}-windows-x86_64.zip
+          "@ | Set-Content "$pkg/WINDOWS_README.txt"
+          Compress-Archive -Path $pkg -DestinationPath "dist/anti-logic-${{ github.ref_name }}-windows-x86_64.zip"
+      - name: Build Windows Setup EXE installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) { $iscc = $defaultPath }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $src = (Resolve-Path "dist/anti-logic-windows-x86_64").Path
+          $out = (Resolve-Path "dist").Path
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$src" "/DOutputDir=$out" "packaging/windows/anti-logic.iss"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
 
   release:
     needs: [build-linux, build-windows]
@@ -88,13 +122,18 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
           generate_release_notes: true
           body: |
             ## Downloads
             - **Linux (`x86_64`):** `anti-logic-${{ github.ref_name }}-linux-x86_64.tar.gz` *(primary, tested platform)*
-            - **Windows (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64.zip`
+            - **Windows Installer (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64-setup.exe` *(per-user Setup wizard, Start Menu/Desktop shortcuts, `.alo` file association, uninstaller)*
+            - **Windows Portable (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64.zip` *(unzip anywhere and double-click `anti-logic.exe` — just like Blender)*
 
-            > **Windows Warning:** The Windows build is **EXPERIMENTAL / UNTESTED** — compiled automatically by GitHub Actions because there is no Windows PC available for manual QA yet. Please report issues if you try it!
+            All release bundles include the built-in CC0 drum kits, **GeneralUser GS v2.0.3** SoundFont (with license), and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
+
+            > **Windows Warning:** The Windows installer and portable ZIP are **EXPERIMENTAL / UNTESTED on native Windows hardware** — built automatically by GitHub Actions (static CRT, no extra runtime download required). Please report issues if you try them!
           files: |
             artifacts/linux-x86_64/*.tar.gz
             artifacts/windows-x86_64/*.zip
+            artifacts/windows-x86_64/*-setup.exe

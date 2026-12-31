@@ -175,6 +175,7 @@ struct TaktApp {
     audio_assets: HashMap<AssetId, AudioBuffer>,
     soundfonts: HashMap<AssetId, Arc<rustysynth::SoundFont>>,
     scanned_plugins: Vec<ScannedPlugin>,
+    plugin_scan_rx: Option<std::sync::mpsc::Receiver<(Vec<ScannedPlugin>, usize)>>,
     clap_instances: HashMap<DeviceId, HostedPlugin>,
     clap_params: HashMap<DeviceId, Vec<ClapParamInfo>>,
     device_latencies: HashMap<DeviceId, u32>,
@@ -351,6 +352,7 @@ impl TaktApp {
             audio_assets: HashMap::new(),
             soundfonts: HashMap::new(),
             scanned_plugins: Vec::new(),
+            plugin_scan_rx: None,
             clap_instances: HashMap::new(),
             clap_params: HashMap::new(),
             device_latencies: HashMap::new(),
@@ -374,6 +376,8 @@ impl TaktApp {
         };
         if let Some(target) = open_folder {
             app.load_folder(&target);
+        } else {
+            app.load_bundled_demo();
         }
         app.auto_frame_piano_roll();
         app
@@ -464,16 +468,28 @@ impl TaktApp {
             Message::ToggleLoopRecord => {
                 self.looper_open = true;
                 if self.recording {
+                    if self.mic_rec_active {
+                        self.finish_mic_recording();
+                    }
                     self.flush_recording_notes();
                     self.recording = false;
                     self.notice = "Loop overdub stopped — playback continuing".into();
                 } else {
                     let bar_ticks = ticks_per_bar(self.project.time_sig);
-                    let loop_len = Tick(bar_ticks * self.looper_bars.max(1) as i64);
                     let before = self.project.clone();
+                    let (loop_start, loop_len) = if self.project.loop_end.0 > self.project.loop_start.0 {
+                        (
+                            self.project.loop_start,
+                            Tick(self.project.loop_end.0 - self.project.loop_start.0),
+                        )
+                    } else {
+                        let len = Tick(bar_ticks * self.looper_bars.max(1) as i64);
+                        self.project.loop_start = Tick::ZERO;
+                        self.project.loop_end = len;
+                        (Tick::ZERO, len)
+                    };
                     self.project.loop_enabled = true;
-                    self.project.loop_start = Tick::ZERO;
-                    self.project.loop_end = loop_len;
+                    let active_bars = ((loop_len.0 as f64 / bar_ticks.max(1) as f64).round() as i64).max(1);
                     if let Some(tid) = self.selected_track
                         && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     {
@@ -484,22 +500,22 @@ impl TaktApp {
                             if let Some(Clip::Midi { start, length, .. }) =
                                 t.clips.iter_mut().find(|c| c.id() == cid)
                             {
-                                if *start == Tick::ZERO && length.0 < loop_len.0 {
+                                if *start == loop_start && length.0 < loop_len.0 {
                                     *length = loop_len;
                                 }
                             }
                         } else if let Some(c) = t
                             .clips
                             .iter()
-                            .find(|c| matches!(c, Clip::Midi { start, .. } if *start == Tick::ZERO))
+                            .find(|c| matches!(c, Clip::Midi { start, .. } if *start == loop_start))
                         {
                             self.selected_clip = Some(c.id());
                         } else {
                             let cid = self.ids.clip();
                             t.clips.push(Clip::Midi {
                                 id: cid,
-                                name: format!("Loop {}b", self.looper_bars),
-                                start: Tick::ZERO,
+                                name: format!("Loop {active_bars}b"),
+                                start: loop_start,
                                 length: loop_len,
                                 content_offset_ticks: Tick::ZERO,
                                 fade_in_ticks: Tick::ZERO,
@@ -521,8 +537,7 @@ impl TaktApp {
                         }
                     }
                     self.notice = format!(
-                        "Loop overdubbing {} bar(s) — press R to layer/play, F1-F9 to mute",
-                        self.looper_bars
+                        "Loop overdubbing {active_bars} bar(s) — press R to layer/play, F1-F9 to mute"
                     );
                 }
             }
@@ -1724,7 +1739,12 @@ fn main() -> iced::Result {
         .iter()
         .position(|a| a == "--open")
         .and_then(|pos| args.get(pos + 1))
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+        .or_else(|| {
+            args.get(1)
+                .filter(|a| !a.starts_with('-') && a.to_ascii_lowercase().ends_with(".alo"))
+                .map(PathBuf::from)
+        });
     let _ = TaktApp::new;
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut win = iced::window::Settings {

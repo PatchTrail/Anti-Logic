@@ -76,6 +76,42 @@ impl TaktApp {
         }
     }
 
+    /// Load the bundled original demo song (`examples/Back-Again.alo`) on fresh launch so
+    /// new users can press Space right away (like Blender's startup scene).
+    pub(crate) fn load_bundled_demo(&mut self) {
+        const DEMO_ALO: &[u8] = include_bytes!("../../../examples/Back-Again.alo");
+        let Ok(project) = project_io::load_alo_project_from_bytes(DEMO_ALO) else {
+            return;
+        };
+        self.project = project;
+        self.project_folder = None;
+        self.project_file = None;
+        self.ids = self.project.next_id_gen();
+        self.undo.clear();
+        self.selected_track = self.project.tracks.first().map(|t| t.id);
+        self.selected_clip = self
+            .project
+            .tracks
+            .first()
+            .and_then(|t| t.clips.first())
+            .map(|c| c.id());
+        self.selected_notes.clear();
+        self.piano_isolate_notes = false;
+        self.audio_assets.clear();
+        self.peaks.clear();
+        self.soundfonts.clear();
+        let mut warnings = Vec::new();
+        self.reload_assets_from_folder(std::path::Path::new(""), &mut warnings);
+        self.sync_drafts();
+        self.hydrate_all_devices();
+        self.auto_frame_piano_roll();
+        self.push_snapshot();
+        self.invalidate_timeline();
+        self.dirty = false;
+        self.missing_assets.clear();
+        self.notice = "Loaded demo: Back Again (117 BPM) — press Space to play · File > New for blank".into();
+    }
+
     pub(crate) fn force_new_project(&mut self) {
         self.project = Project::new_starter();
         self.project_folder = None;
