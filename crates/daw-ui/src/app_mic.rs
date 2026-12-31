@@ -193,6 +193,7 @@ impl TaktApp {
             self.mic_rec_dropped = rec.dropped_samples();
         }
         // Record onto selected Audio track; otherwise auto-create a dedicated Mic Vocal track.
+        self.mic_auto_created_track = None;
         let target_tid = self
             .selected_track
             .filter(|tid| {
@@ -216,6 +217,7 @@ impl TaktApp {
                     color_index,
                 });
                 self.selected_track = Some(tid);
+                self.mic_auto_created_track = Some(tid);
                 self.sync_drafts();
                 self.commit_edit("Add Mic Audio Track", before);
                 self.invalidate_timeline();
@@ -273,8 +275,24 @@ impl TaktApp {
         } else {
             0
         };
+        let auto_tid = self.mic_auto_created_track.take();
+        let cleanup_empty_auto = |app: &mut Self| {
+            if let Some(tid) = auto_tid
+                && let Some(pos) = app
+                    .project
+                    .tracks
+                    .iter()
+                    .position(|t| t.id == tid && t.clips.is_empty())
+            {
+                app.project.tracks.remove(pos);
+                app.selected_track = app.project.tracks.last().map(|t| t.id);
+                app.sync_drafts();
+                app.invalidate_timeline();
+            }
+        };
         let raw = std::mem::take(&mut self.mic_rec_buffer);
         if raw.is_empty() {
+            cleanup_empty_auto(self);
             self.notice = "Mic take was empty — nothing recorded".into();
             return;
         }
@@ -282,6 +300,7 @@ impl TaktApp {
             match project_io::create_session_dir(&self.project.name) {
                 Ok(dir) => self.project_folder = Some(dir),
                 Err(e) => {
+                    cleanup_empty_auto(self);
                     self.notice = format!("Mic save failed: {e}");
                     return;
                 }
@@ -299,6 +318,7 @@ impl TaktApp {
         ) {
             Ok(p) => p,
             Err(e) => {
+                cleanup_empty_auto(self);
                 self.notice = format!("Mic take failed: {e}");
                 return;
             }

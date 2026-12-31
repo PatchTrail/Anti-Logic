@@ -1,15 +1,16 @@
 # Maintainer: PatchTrail
 pkgname=anti-logic
-pkgver=2.1.0
+pkgver=2.6.1
 pkgrel=1
-pkgdesc="Native Rust DAW with CLAP/VST3 hosting, self-contained .alo projects, and built-in Pitch Correct FX"
+pkgdesc="Native Rust DAW with CLAP/VST3/LV2 hosting, self-contained .alo projects, live mic recording, and built-in Pitch Correct FX"
 arch=('x86_64')
 url="https://github.com/PatchTrail/Anti-Logic"
 license=('MIT')
-depends=('pipewire' 'alsa-lib' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'gtk3' 'vulkan-icd-loader')
+depends=('pipewire' 'alsa-lib' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'gtk3' 'vulkan-icd-loader' 'lilv')
 optdepends=('ffmpeg: MP3, AAC/M4A, and FLAC export'
-            'clap-plugins: optional companion CLAP instruments & effects')
-makedepends=('cargo' 'clang' 'pkgconf')
+            'clap-plugins: optional companion CLAP instruments & effects'
+            'lv2-plugins: optional companion LV2 instruments & effects')
+makedepends=('cargo' 'clang' 'pkgconf' 'lv2')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 

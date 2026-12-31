@@ -145,6 +145,7 @@ struct TaktApp {
     mic_rec_active: bool,
     mic_rec_start_tick: Tick,
     mic_rec_target_track: Option<TrackId>,
+    mic_auto_created_track: Option<TrackId>,
     mic_rec_buffer: Vec<f32>,
     mic_rec_sr: u32,
     mic_rec_channels: u16,
@@ -248,6 +249,9 @@ impl TaktApp {
         } else {
             None
         };
+        if open_folder.is_none() {
+            let _ = project_io::prune_default_stale_sessions(None);
+        }
 
         let installed_models = app_config
             .neural_models_dir
@@ -310,6 +314,7 @@ impl TaktApp {
             mic_rec_active: false,
             mic_rec_start_tick: Tick::ZERO,
             mic_rec_target_track: None,
+            mic_auto_created_track: None,
             mic_rec_buffer: Vec::new(),
             mic_rec_sr: sample_rate,
             mic_rec_channels: 1,

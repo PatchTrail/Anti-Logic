@@ -265,6 +265,82 @@ pub fn sessions_root() -> PathBuf {
     default_autosave_dir().with_file_name("anti-logic-sessions")
 }
 
+/// Default retention window for unreferenced persistent session directories (14 days).
+pub const DEFAULT_SESSION_RETENTION: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
+
+/// Collect all `project_folder` paths referenced by `recovery.json` and `recovery.bak.1..5`.
+fn referenced_recovery_folders(autosave_dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let mut keep = std::collections::BTreeSet::new();
+    let mut candidates = vec![autosave_dir.join(RECOVERY_FILE)];
+    for idx in 1..=MAX_RECOVERY_BACKUPS {
+        candidates.push(autosave_dir.join(format!("recovery.bak.{idx}")));
+    }
+    for path in candidates {
+        if let Ok(env) = load_recovery_envelope(&path)
+            && let Some(folder) = env.project_folder
+        {
+            keep.insert(folder);
+        }
+    }
+    keep
+}
+
+/// Remove unreferenced `anti-logic-session-*` directories older than `max_age` from `sessions_dir`.
+/// Never removes `active_folder`, any folder referenced by `recovery.json` or `recovery.bak.1..5`,
+/// or unrelated subdirectories. Returns the number of pruned directories.
+pub fn prune_stale_session_dirs(
+    sessions_dir: &Path,
+    autosave_dir: &Path,
+    active_folder: Option<&Path>,
+    max_age: std::time::Duration,
+) -> usize {
+    let Ok(entries) = fs::read_dir(sessions_dir) else {
+        return 0;
+    };
+    let keep = referenced_recovery_folders(autosave_dir);
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let is_named = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("anti-logic-session-"));
+        if !is_named {
+            continue;
+        }
+        if active_folder.is_some_and(|a| a == path.as_path()) || keep.contains(&path) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age > max_age && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Prune stale unreferenced session directories from the default persistent sessions root.
+pub fn prune_default_stale_sessions(active_folder: Option<&Path>) -> usize {
+    prune_stale_session_dirs(
+        &sessions_root(),
+        &default_autosave_dir(),
+        active_folder,
+        DEFAULT_SESSION_RETENTION,
+    )
+}
+
 /// Return true if `path` is an internal Anti-Logic session directory (persistent under
 /// `sessions_root()`, or a legacy/test `anti-logic-session-*` directory under `temp_dir()`).
 pub fn is_session_dir(path: &Path) -> bool {
@@ -1239,6 +1315,57 @@ mod tests {
             .filter(|n| n.to_string_lossy().starts_with("anti-logic-session-"))
             .collect();
         assert_eq!(after, before, "failed extraction must remove its partial session directory");
+    }
+
+    #[test]
+    fn prune_stale_session_dirs_keeps_active_recovery_and_fresh_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("anti-logic-sessions");
+        let autosave = tmp.path().join("autosave");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::create_dir_all(&autosave).unwrap();
+
+        let mk = |name: &str| {
+            let p = sessions.join(name);
+            fs::create_dir_all(p.join(ASSETS_DIR)).unwrap();
+            p
+        };
+        let keep_active = mk("anti-logic-session-1-active");
+        let keep_rec = mk("anti-logic-session-2-rec");
+        let keep_bak = mk("anti-logic-session-3-bak");
+        let prune_me = mk("anti-logic-session-4-stale");
+        let keep_unrelated = mk("user-custom-folder");
+
+        let proj = Project::new_starter();
+        // Save bak first, then main recovery, so recovery.bak.1 holds keep_bak and recovery.json holds keep_rec.
+        autosave_recovery_with_context(&autosave, &proj, Some(&keep_bak), None).unwrap();
+        autosave_recovery_with_context(&autosave, &proj, Some(&keep_rec), None).unwrap();
+
+        // Using Duration::ZERO treats every dir as older than max_age so retention rules are tested deterministically.
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let removed = prune_stale_session_dirs(
+            &sessions,
+            &autosave,
+            Some(&keep_active),
+            std::time::Duration::from_millis(1),
+        );
+        assert_eq!(removed, 1);
+        assert!(keep_active.exists());
+        assert!(keep_rec.exists());
+        assert!(keep_bak.exists());
+        assert!(keep_unrelated.exists());
+        assert!(!prune_me.exists());
+
+        // A long retention window keeps freshly created unreferenced dirs intact.
+        let fresh = mk("anti-logic-session-5-fresh");
+        let removed_fresh = prune_stale_session_dirs(
+            &sessions,
+            &autosave,
+            None,
+            std::time::Duration::from_secs(3600),
+        );
+        assert_eq!(removed_fresh, 0);
+        assert!(fresh.exists());
     }
 
     #[test]
