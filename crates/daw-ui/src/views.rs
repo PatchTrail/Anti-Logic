@@ -71,6 +71,10 @@ impl TaktApp {
                 theme::btn_cycle(self.project.loop_enabled),
                 [6, 8],
             ),
+            button(text(if self.metronome_on { "Click ON" } else { "Click" }).size(10))
+                .style(theme::btn_tab(self.metronome_on))
+                .padding([5, 8])
+                .on_press(Message::ToggleMetronome),
         ]
         .spacing(3)
         .align_y(iced::Alignment::Center);
@@ -455,10 +459,14 @@ impl TaktApp {
                 row![
                     text(&self.project.name).size(11.5).color(theme::TEXT_PRIMARY),
                     text("·").size(11).color(theme::TEXT_MUTED),
-                    text("Minimap: drag to jump, right-click to seek  |  Timeline: click lane = new clip, drag = move")
+                    text("Minimap: drag jump, right-click seek  |  Timeline: click lane = new clip, drag = move, right-click / Del = delete clip")
                         .size(9.5)
                         .color(theme::TEXT_MUTED),
                     space::horizontal(),
+                    button(text("Del Clip").size(10.5))
+                        .style(theme::btn_control)
+                        .padding([3, 8])
+                        .on_press(Message::DeleteSelectedClip),
                     button(text("Fit").size(10.5)).style(theme::btn_control).padding([3, 8]).on_press(Message::FitTimeline),
                     icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
                     icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),

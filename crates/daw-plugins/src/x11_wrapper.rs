@@ -24,13 +24,7 @@ const WRAPPER_BTN_BLUE: u32 = 0x235EC4;
 const WRAPPER_BTN_CLOSE: u32 = 0x7A242B;
 const WRAPPER_TEXT: u32 = 0xE8E8EC;
 
-/// User action triggered from Anti-Logic's floating X11 plugin wrapper header bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EditorAction {
-    Closed,
-    SaveState,
-    ShowControls,
-}
+use crate::EditorAction;
 
 /// Result of pumping X11 wrapper events and optionally polling plugin POSIX FDs.
 pub struct X11PollOutcome {

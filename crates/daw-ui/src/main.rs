@@ -2300,7 +2300,30 @@ impl TaktApp {
                     self.commit_edit("Delete Note", before);
                 }
             }
+            Message::DeleteSelectedClip => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    return self.update(Message::Timeline(TimelineMsg::DeleteClip(tid, cid)));
+                }
+            }
             Message::Timeline(tmsg) => match tmsg {
+                TimelineMsg::DeleteClip(tid, cid) => {
+                    let before = self.project.clone();
+                    let mut removed = false;
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        let prev = t.clips.len();
+                        t.clips.retain(|c| c.id() != cid);
+                        removed = t.clips.len() < prev;
+                    }
+                    if removed {
+                        if self.selected_clip == Some(cid) {
+                            self.selected_clip = None;
+                            self.selected_note = None;
+                        }
+                        self.commit_edit("Delete Clip", before);
+                        self.invalidate_timeline();
+                        self.notice = "Deleted clip (Undo to restore)".into();
+                    }
+                }
                 TimelineMsg::Seek(tick) => {
                     let s = self
                         .project
@@ -2524,6 +2547,11 @@ impl TaktApp {
                                 }
                                 Code::KeyR => return self.update(Message::ToggleLoopRecord),
                                 Code::KeyQ => return self.update(Message::QuantizeActiveClip),
+                                Code::Delete | Code::Backspace => {
+                                    if self.selected_clip.is_some() {
+                                        return self.update(Message::DeleteSelectedClip);
+                                    }
+                                }
                                 _ => {}
                             }
                         }

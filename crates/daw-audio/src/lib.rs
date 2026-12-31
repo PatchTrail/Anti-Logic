@@ -46,6 +46,7 @@ pub struct AudioHost {
     non_rt_warnings: Arc<AtomicU64>,
 }
 
+#[cfg(unix)]
 fn policy_name(policy: i32) -> &'static str {
     match policy {
         libc::SCHED_OTHER => "SCHED_OTHER",
@@ -57,8 +58,14 @@ fn policy_name(policy: i32) -> &'static str {
     }
 }
 
+#[cfg(not(unix))]
+fn policy_name(_policy: i32) -> &'static str {
+    "OS-Default"
+}
+
 /// Best-effort direct POSIX `SCHED_FIFO` elevation if DBus/rtkit wasn't available
 /// (for users in `@audio` / `@realtime` with `rtprio` limits).
+#[cfg(unix)]
 fn try_elevate_thread_sched_fifo(priority: i32) {
     unsafe {
         let policy = libc::sched_getscheduler(0);
@@ -72,13 +79,19 @@ fn try_elevate_thread_sched_fifo(priority: i32) {
     }
 }
 
+#[cfg(not(unix))]
+fn try_elevate_thread_sched_fifo(_priority: i32) {}
+
 impl AudioHost {
     pub fn start(
         preferred_sample_rate: u32,
         buffer_frames: u32,
         initial_snapshot: Arc<ArrangementSnapshot>,
     ) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
         let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
+        #[cfg(not(target_os = "linux"))]
+        let host = cpal::default_host();
         let host_name = format!("{:?}", host.id());
         let device = host
             .default_output_device()
@@ -132,6 +145,7 @@ impl AudioHost {
                 move |data: &mut [f32], _| {
                     if !sched_done.swap(true, Ordering::Relaxed) {
                         try_elevate_thread_sched_fifo(65);
+                        #[cfg(unix)]
                         unsafe {
                             let pol = libc::sched_getscheduler(0);
                             let mut param = std::mem::zeroed::<libc::sched_param>();
@@ -140,6 +154,12 @@ impl AudioHost {
                             sp.store(pol, Ordering::Relaxed);
                             spr.store(param.sched_priority, Ordering::Relaxed);
                             sn.store(nice, Ordering::Relaxed);
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            sp.store(0, Ordering::Relaxed);
+                            spr.store(0, Ordering::Relaxed);
+                            sn.store(0, Ordering::Relaxed);
                         }
                     }
                     let t0 = Instant::now();

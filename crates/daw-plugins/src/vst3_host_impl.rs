@@ -3,13 +3,15 @@
 //! Uses `Vst3Host` in-process (matching `ClapHostedInstance`) with `ControlLink` for lock-free
 //! main-thread parameter/state/editor access while `Vst3AudioProc` runs inside `daw-engine`.
 
+use crate::EditorAction;
 use crate::host::ClapParamInfo;
-use crate::x11_wrapper::{EditorAction, X11WrapperWindow};
+#[cfg(unix)]
+use crate::x11_wrapper::X11WrapperWindow;
 use daw_engine::{ExternalAudioProcessor, MAX_CHUNK_FRAMES};
 use std::path::Path;
-use vst3_host::{
-    AudioBuffers, ControlLink, MidiChannel, MidiEvent, Plugin, Vst3Host, WindowHandle,
-};
+#[cfg(unix)]
+use vst3_host::WindowHandle;
+use vst3_host::{AudioBuffers, ControlLink, MidiChannel, MidiEvent, Plugin, Vst3Host};
 
 /// Real-time audio processor handed to `daw-engine` (implements `ExternalAudioProcessor`).
 pub struct Vst3AudioProc {
@@ -130,6 +132,7 @@ pub struct Vst3HostedInstance {
     pub plugin_name: String,
     pub is_instrument: bool,
     pub latency: u32,
+    #[cfg(unix)]
     editor: Option<X11WrapperWindow>,
 }
 
@@ -169,6 +172,7 @@ impl Vst3HostedInstance {
             plugin_name: plugin_name.to_string(),
             is_instrument,
             latency,
+            #[cfg(unix)]
             editor: None,
         };
         Ok((inst, proc))
@@ -197,6 +201,12 @@ impl Vst3HostedInstance {
             .map_err(|e| format!("VST3 state save failed for {}: {e}", self.plugin_name))
     }
 
+    #[cfg(not(unix))]
+    pub fn open_editor_with_meta(&mut self, _track_name: &str, _accent_rgb: u32) -> Result<(), String> {
+        Err("Pop-out X11 editors are currently Linux-only; use the dark Controls View on Windows.".into())
+    }
+
+    #[cfg(unix)]
     pub fn open_editor_with_meta(&mut self, track_name: &str, accent_rgb: u32) -> Result<(), String> {
         if self.editor.is_some() {
             return Ok(());
@@ -227,6 +237,13 @@ impl Vst3HostedInstance {
         Ok(())
     }
 
+    #[cfg(not(unix))]
+    pub fn poll_editor(&mut self) -> Vec<EditorAction> {
+        let _ = self.link.service();
+        Vec::new()
+    }
+
+    #[cfg(unix)]
     pub fn poll_editor(&mut self) -> Vec<EditorAction> {
         let mut actions = Vec::new();
         // Drive Linux IRunLoop timers & FDs so VSTGUI editors paint and respond cleanly.
@@ -256,6 +273,7 @@ impl Vst3HostedInstance {
     }
 
     pub fn close_editor(&mut self) {
+        #[cfg(unix)]
         if let Some(ed) = self.editor.take() {
             let _ = self.link.close_editor();
             ed.close();
@@ -263,7 +281,14 @@ impl Vst3HostedInstance {
     }
 
     pub fn is_editor_open(&self) -> bool {
-        self.editor.is_some()
+        #[cfg(unix)]
+        {
+            return self.editor.is_some();
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 }
 

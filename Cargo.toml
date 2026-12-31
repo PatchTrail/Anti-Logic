@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 license = "MIT"
 authors = ["PatchTrail"]
@@ -19,7 +19,7 @@ repository = "https://github.com/PatchTrail/Anti-Logic"
 
 [workspace.dependencies]
 iced = { version = "0.14.0", features = ["wgpu", "canvas", "crisp", "image"] }
-cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
+cpal = "0.18.2"
 rtrb = "0.3.6"
 symphonia = { version = "0.6.1", features = ["wav", "flac", "pcm"] }
 hound = "3.5.1"
@@ -35,7 +35,6 @@ clack-extensions = { version = "=0.2.0", features = [
     "log",
     "note-ports",
     "params",
-    "posix-fd",
     "render",
     "state",
     "tail",

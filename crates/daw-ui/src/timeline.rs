@@ -22,6 +22,7 @@ pub enum TimelineMsg {
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
     SelectClip(TrackId, ClipId),
+    DeleteClip(TrackId, ClipId),
     DragClipTo { track: TrackId, clip: ClipId, start: Tick },
     EndClipDrag,
     CreateMidiClip { track: TrackId, start: Tick },
@@ -421,6 +422,12 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         let next = (self.scroll_x_beats + dy / 28.0).max(0.0);
                         return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
                     }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let pos = cursor.position_in(bounds)?;
+                if let Some((tid, cid, _)) = self.hit_clip(pos) {
+                    return Some(Action::publish(TimelineMsg::DeleteClip(tid, cid)).and_capture());
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {

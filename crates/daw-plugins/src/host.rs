@@ -6,15 +6,16 @@
 //! - Throttled `POLLOUT` reactor polling (prevents busy-spin on plugins like Dexed per Phase 0)
 //! - Real-time-safe `ExternalAudioProcessor` implementation for `daw-engine`
 
-use clack_extensions::gui::{
-    GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui, Window,
-};
+#[cfg(unix)]
+use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, Window};
+use clack_extensions::gui::{HostGui, HostGuiImpl, PluginGui};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
 use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer,
     ParamRescanFlags, PluginParams,
 };
+#[cfg(unix)]
 use clack_extensions::posix_fd::{FdFlags, HostPosixFd, HostPosixFdImpl, PluginPosixFd};
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_extensions::timer::{HostTimer, HostTimerImpl, PluginTimer, TimerId};
@@ -29,11 +30,16 @@ use clack_host::process::audio_buffers::{
 use clack_host::process::StartedPluginAudioProcessor;
 use clack_host::utils::ClapId;
 use daw_engine::{ExternalAudioProcessor, MAX_CHUNK_FRAMES};
-use crate::x11_wrapper::{EditorAction, X11WrapperWindow};
+use crate::EditorAction;
+#[cfg(unix)]
+use crate::x11_wrapper::X11WrapperWindow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::ffi::{CString, c_ulong};
+use std::ffi::CString;
+#[cfg(unix)]
+use std::ffi::c_ulong;
 use std::io::Cursor;
+#[cfg(unix)]
 use std::os::unix::io::RawFd;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -56,6 +62,7 @@ pub struct TaktShared {
     gui_closed: AtomicBool,
     gui_ext: OnceLock<Option<PluginGui>>,
     timer_ext: OnceLock<Option<PluginTimer>>,
+    #[cfg(unix)]
     posix_fd_ext: OnceLock<Option<PluginPosixFd>>,
     params_ext: OnceLock<Option<PluginParams>>,
     state_ext: OnceLock<Option<PluginState>>,
@@ -70,6 +77,7 @@ impl TaktShared {
             gui_closed: AtomicBool::new(false),
             gui_ext: OnceLock::new(),
             timer_ext: OnceLock::new(),
+            #[cfg(unix)]
             posix_fd_ext: OnceLock::new(),
             params_ext: OnceLock::new(),
             state_ext: OnceLock::new(),
@@ -82,6 +90,7 @@ impl<'a> SharedHandler<'a> for TaktShared {
     fn initializing(&self, instance: InitializingPluginHandle<'a>) {
         let _ = self.gui_ext.set(instance.get_extension());
         let _ = self.timer_ext.set(instance.get_extension());
+        #[cfg(unix)]
         let _ = self.posix_fd_ext.set(instance.get_extension());
         let _ = self.params_ext.set(instance.get_extension());
         let _ = self.state_ext.set(instance.get_extension());
@@ -132,6 +141,7 @@ pub struct TaktMainThread<'a> {
     instance: OnceCell<InitializedPluginHandle<'a>>,
     next_timer_id: RefCell<u32>,
     timers: RefCell<HashMap<TimerId, TimerEntry>>,
+    #[cfg(unix)]
     fds: RefCell<HashMap<RawFd, FdFlags>>,
     latency_changed: RefCell<bool>,
     state_dirty: RefCell<bool>,
@@ -165,6 +175,7 @@ impl<'a> HostTimerImpl for TaktMainThread<'a> {
     }
 }
 
+#[cfg(unix)]
 impl<'a> HostPosixFdImpl for TaktMainThread<'a> {
     fn register_fd(&self, fd: RawFd, flags: FdFlags) -> Result<(), HostError> {
         self.fds.borrow_mut().insert(fd, flags);
@@ -209,10 +220,13 @@ impl HostHandlers for TaktClapHost {
             .register::<HostLog>()
             .register::<HostGui>()
             .register::<HostTimer>()
-            .register::<HostPosixFd>()
             .register::<HostLatency>()
             .register::<HostState>()
             .register::<HostParams>();
+        #[cfg(unix)]
+        {
+            builder.register::<HostPosixFd>();
+        }
     }
 }
 
@@ -368,6 +382,7 @@ pub struct ClapHostedInstance {
     pub plugin_id: String,
     pub plugin_name: String,
     pub is_instrument: bool,
+    #[cfg(unix)]
     editor: Option<X11WrapperWindow>,
 }
 
@@ -396,6 +411,7 @@ impl ClapHostedInstance {
                 instance: OnceCell::new(),
                 next_timer_id: RefCell::new(1),
                 timers: RefCell::new(HashMap::new()),
+                #[cfg(unix)]
                 fds: RefCell::new(HashMap::new()),
                 latency_changed: RefCell::new(false),
                 state_dirty: RefCell::new(false),
@@ -412,6 +428,7 @@ impl ClapHostedInstance {
             plugin_id: plugin_id.to_string(),
             plugin_name: plugin_name.to_string(),
             is_instrument,
+            #[cfg(unix)]
             editor: None,
         })
     }
@@ -519,6 +536,12 @@ impl ClapHostedInstance {
         self.open_editor_with_meta("", 0x2F84F5)
     }
 
+    #[cfg(not(unix))]
+    pub fn open_editor_with_meta(&mut self, _track_name: &str, _accent_rgb: u32) -> Result<(), String> {
+        Err("Pop-out X11 editors are currently Linux-only; use the dark Controls View on Windows.".into())
+    }
+
+    #[cfg(unix)]
     pub fn open_editor_with_meta(&mut self, track_name: &str, accent_rgb: u32) -> Result<(), String> {
         if self.editor.is_some() {
             return Ok(());
@@ -590,7 +613,16 @@ impl ClapHostedInstance {
         Ok(())
     }
 
+    #[cfg(not(unix))]
+    pub fn poll_editor(&mut self) -> Vec<EditorAction> {
+        if self.instance.access_shared_handler(|s| s.callback_requested.swap(false, Ordering::SeqCst)) {
+            self.instance.call_on_main_thread_callback();
+        }
+        Vec::new()
+    }
+
     /// Pump plugin main-thread callbacks, timers, throttled POSIX FDs, and wrapper X11 events.
+    #[cfg(unix)]
     pub fn poll_editor(&mut self) -> Vec<EditorAction> {
         let mut actions = Vec::new();
         if self.instance.access_shared_handler(|s| s.callback_requested.swap(false, Ordering::SeqCst)) {
@@ -692,6 +724,7 @@ impl ClapHostedInstance {
     }
 
     pub fn close_editor(&mut self) {
+        #[cfg(unix)]
         if let Some(ed) = self.editor.take() {
             if let Some(Some(gui_ext)) = self.instance.access_shared_handler(|s| s.gui_ext.get().copied()) {
                 let handle = self.instance.plugin_handle();
@@ -703,7 +736,14 @@ impl ClapHostedInstance {
     }
 
     pub fn is_editor_open(&self) -> bool {
-        self.editor.is_some()
+        #[cfg(unix)]
+        {
+            return self.editor.is_some();
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 }
 

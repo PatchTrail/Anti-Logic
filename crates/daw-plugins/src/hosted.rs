@@ -1,8 +1,8 @@
 //! Unified main-thread handle for hosted CLAP and VST3 plugins.
 
+use crate::EditorAction;
 use crate::host::{ClapHostedInstance, ClapParamInfo};
 use crate::vst3_host_impl::Vst3HostedInstance;
-use crate::x11_wrapper::EditorAction;
 use daw_core::PluginFormat;
 
 pub enum HostedPlugin {

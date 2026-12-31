@@ -13,7 +13,10 @@ clack-host.workspace = true
 clack-extensions.workspace = true
 vst3-host.workspace = true
 raw-window-handle.workspace = true
-x11rb.workspace = true
-libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+clack-extensions = { workspace = true, features = ["posix-fd"] }
+x11rb.workspace = true
+libc.workspace = true

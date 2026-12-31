@@ -6,7 +6,15 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.6.0)
+## Highlights (v1.6.1)
+
+- **Clip Deletion & Always-Visible Metronome**:
+  - Delete any timeline clip via **right-click**, **`Delete`/`Backspace`**, or the **`Del Clip`** toolbar button (all undoable).
+  - Beat-1-accented **`Click`** metronome toggle moved right into the main topbar transport cluster (synced with the `Looper` bar).
+- **Documentation & Automated Windows CI Releases**:
+  - Added full [User Manual (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) covering layout, shortcuts, drum pads, looper, CLAP/VST3, and CLI tools.
+  - Added `.github/workflows/release.yml` to build **Linux (`x86_64`)** and **Windows (`x86_64`)** release archives on every `v*` tag *(no macOS target)*.
+  - > **Windows Warning:** Automated Windows builds are **EXPERIMENTAL / UNTESTED** — compiled via GitHub Actions because there is no Windows PC available for manual testing yet. Audio runs via WASAPI (`cpal`); native X11 pop-out editors remain Linux-only (use the dark Controls View on Windows).
 
 - **Linux VST3 Hosting (`vst3-host` + shared `x11_wrapper.rs`)**:
   - Unified out-of-process discovery (`daw-scan`) across `~/.clap`, `/usr/lib/clap`, `~/.vst3`, and `/usr/lib/vst3` (`CLAP_PATH` / `VST3_PATH`).

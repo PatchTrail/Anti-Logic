@@ -220,6 +220,7 @@ pub(crate) enum Message {
     PianoOctUp,
     ToggleSelectedNoteMute,
     DeleteSelectedNote,
+    DeleteSelectedClip,
     // Automation
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),

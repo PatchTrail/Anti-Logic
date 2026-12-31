@@ -1,0 +1,106 @@
+# Anti-Logic User Manual (v1.6.1)
+
+Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW inspired by Logic Pro's dark studio workflow. No expensive MIDI hardware required.
+
+> **Platform Status**
+> - **Linux (`x86_64`):** Actively developed and tested on PipeWire (`48 kHz / 128f`), Wayland/XWayland, CLAP, and VST3.
+> - **Windows (`x86_64`):** **Experimental / Untested** — automatically compiled via GitHub Actions on each release tag; no Windows hardware is available for manual QA yet. Feedback and bug reports are welcome!
+> - **macOS:** Not currently targeted.
+
+---
+
+## 1. Layout Overview
+
+Anti-Logic is organized into a single dark studio window:
+
+- **Top Control Bar:**
+  - **Left:** Project actions (`New`, `Open`, `Save`, `Import Audio`, `Bounce WAV`), `Undo`/`Redo`, and **`Plugins (N)`** (CLAP & VST3 browser).
+  - **Center:** Transport (`Rewind`, `Stop`, `Play/Pause`, `Record`, `Cycle`, **`Click`** metronome) + recessed **LCD** (`POSITION`, `TEMPO`, `SIG`, `CPU / XR`, live `NOTE`).
+  - **Right:** Musical Typing Octave (`O-`/`O+`), Velocity (`V-`/`V+`), **`Looper`** strip toggle, **`Keys`** strip toggle, **`!`** Panic (All-Notes-Off), **`Guide`** in-app manual, and Inspector toggle.
+- **Left Inspector:** Track selector, **`+ Add Track...`**, track name, **`Instrument`** switcher, Mute (`M` blue) / Solo (`S` yellow), Volume fader, Pan slider, and 16-segment **Master Output** LED meter.
+- **Center Timeline:**
+  - **Overview Minimap** (Adobe Audition-style): shows the entire song at once. Drag to jump the viewport, right-click to seek the playhead.
+  - **Toolbar:** **`Del Clip`**, **`Fit`**, zoom `-`/`+`, and **`Hide Editor` / `Editor`**.
+  - **Scrollable Tracks:** Scroll mouse wheel over the timeline to scroll down through tracks while the editor dock stays open.
+- **Bottom Editor Dock:** Three tabs — **`Piano Roll`**, **`Automation`**, and **`Instrument & FX`** — resizable via draggable splitters and dockable/undockable/minimizable.
+- **Bottom Strips (collapsible):** **`Looper`** groovebox bar and **`Keys`** live QWERTY keyboard visualizer.
+
+---
+
+## 2. Working With Tracks & Clips
+
+- **Add a track:** Click **`+ Add Track...`** at the top of the Inspector (Subtractive Synth, Acoustic Drums, Electronic Drums, SoundFont Player, Audio Track, or any scanned CLAP/VST3 instrument).
+- **Switch an instrument:** Select a track and pick a new entry from **`Instrument`** — clips, volume, pan, automation, and effects stay intact.
+- **Create a clip:** Click an empty lane on the Timeline (snaps to the bar grid).
+- **Move a clip:** Drag it horizontally.
+- **Delete a clip:** **Right-click** the clip, press **`Delete` / `Backspace`** while it is selected, or click **`Del Clip`** in the Timeline toolbar. All deletions are undoable (`Undo`).
+
+---
+
+## 3. Instruments, Drum Kits & Numpad Controls
+
+- **Melodic Typing Keyboard (`A–;` + `W,E,T,Y,U,O,P`):** Plays the selected track live. `Z`/`X` shifts octave, `C`/`V` shifts velocity. Toggle **`Keys`** to see live lit keycaps and click keys to audition.
+- **16-Pad Drum Sampler (Auto-Framed on Drum Tracks):**
+  - Selecting a drum track locks the Piano Roll to MIDI `36–51` with real pad names and shifts Musical Typing to `Oct 2` (restoring your melodic octave when leaving).
+  - **`1–8` / `Numpad 1–8`** → Pads `1–8`.
+  - **Hold `Numpad .` + `1–8` / `Numpad 1–8`** (or **`Shift + 1–8`**) → Pads `9–16`. *(Holding `Numpad .` avoids Linux `Shift+NumLock` quirks where `Numpad 1` becomes `End`.)*
+  - **`9` / `Numpad 9`** → Toggle **Acoustic ↔ Electronic** kit.
+  - **`F1–F9`** are reserved for live track mutes (never drums).
+- **SoundFont Player (GS):** Choose GeneralUser GS presets by name inside `Instrument & FX`.
+- **CLAP & VST3 Plugins:**
+  - Click **`Plugins`** to open the unified browser (`CLAP` and `VST3` badges).
+  - Searchable dark parameter Controls view lives inside `Instrument & FX`.
+  - On Linux, click **`Pop-out UI`** to open the plugin's native X11 editor inside Anti-Logic's dark wrapper header bar (`Controls`, `Save`, `Pin`, `X`).
+  - *Windows note:* Native X11 pop-out windows are Linux-only; Windows CI builds support audio, state save/restore, and the dark Controls View.
+
+---
+
+## 4. Piano Roll & Automation
+
+- **Piano Roll:** Click empty grid = add note; drag body = move; drag right edge = resize; right-click = delete; middle-click = mute/unmute. Drag inside **VELOCITY** lollipops or **PITCH BEND** lane below.
+- **Automation:** Pick a Target (Gain, Pan, synth/FX/plugin parameter) and Curve (`Linear`, `Step`, `EaseIn`, `EaseOut`). Click to add nodes, drag to reshape, right-click to delete.
+
+---
+
+## 5. Live MIDI Looper & Metronome
+
+- **Metronome (`Click`):** Available directly in the main topbar transport cluster (beat 1 accented, sample-accurate zero-allocation synthesis). Also mirrored inside the `Looper` bar.
+- **Looper Bar (`Looper` button or press `R`):**
+  - **`R`:** Arm live loop-overdub recording (creates/uses a loop clip spanning `1/2/4/8` bars). Press **`R`** again to stop recording while playback keeps looping seamlessly.
+  - **`Space`:** Play / Pause.
+  - **`Q`:** Quantize active loop clip notes to `1/16`.
+  - **`Shift + R`** (or **`Clear`**): Wipe notes from the active loop clip (undoable).
+  - **`F1–F9`:** Live Mute/Unmute pads for Tracks `1–9`.
+
+---
+
+## 6. Keyboard Shortcuts Summary
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play / Pause |
+| `R` | Arm / stop Live Loop Overdub |
+| `Shift + R` | Clear active clip notes |
+| `Q` | Quantize active clip (`1/16`) |
+| `Delete` / `Backspace` | Delete selected clip |
+| `F1–F9` | Toggle Mute on Tracks `1–9` |
+| `A–;` / `W,E,T,Y,U,O,P` | Musical Typing keyboard |
+| `Z` / `X` | Octave Down / Up |
+| `C` / `V` | Velocity Down / Up |
+| `1–8` / `Numpad 1–8` | Drum Pads `1–8` |
+| `Numpad .` + `1–8` (or `Shift + 1–8`) | Drum Pads `9–16` |
+| `9` / `Numpad 9` | Switch Acoustic ↔ Electronic Kit |
+
+---
+
+## 7. Command-Line Options
+
+```bash
+anti-logic --open /path/to/ProjectFolder
+anti-logic --bounce /path/to/ProjectFolder /path/to/output.wav
+anti-logic --headless-soak 15
+```
+
+Plugin discovery runs out-of-process via `daw-scan`:
+- Linux: `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`, `~/.vst3`, `/usr/lib/vst3`, `VST3_PATH`.
+- Windows: `%COMMONPROGRAMFILES%\CLAP`, `%COMMONPROGRAMFILES%\VST3`, `%LOCALAPPDATA%\Programs\Common\{CLAP,VST3}`.

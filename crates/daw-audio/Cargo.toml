@@ -11,4 +11,9 @@ daw-core.workspace = true
 daw-engine.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
+
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true

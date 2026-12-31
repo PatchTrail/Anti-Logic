@@ -21,30 +21,60 @@ pub struct ScannedPlugin {
     pub features: Vec<String>,
 }
 
-/// Default CLAP search directories: `~/.clap`, `/usr/lib/clap`, and colon-separated `CLAP_PATH`.
+/// Default CLAP search directories:
+/// - Unix: `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`
+/// - Windows: `%COMMONPROGRAMFILES%\CLAP`, `%LOCALAPPDATA%\Programs\Common\CLAP`, `CLAP_PATH`
 pub fn clap_search_paths() -> Vec<PathBuf> {
     let mut dirs = BTreeSet::new();
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.insert(PathBuf::from(home).join(".clap"));
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.insert(PathBuf::from(home).join(".clap"));
+        }
+        dirs.insert(PathBuf::from("/usr/lib/clap"));
     }
-    dirs.insert(PathBuf::from("/usr/lib/clap"));
+    #[cfg(windows)]
+    {
+        if let Ok(cf) = std::env::var("COMMONPROGRAMFILES") {
+            dirs.insert(PathBuf::from(cf).join("CLAP"));
+        }
+        if let Ok(la) = std::env::var("LOCALAPPDATA") {
+            dirs.insert(PathBuf::from(la).join("Programs").join("Common").join("CLAP"));
+        }
+    }
     if let Ok(extra) = std::env::var("CLAP_PATH") {
-        for part in extra.split(':').filter(|s| !s.is_empty()) {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for part in extra.split(sep).filter(|s| !s.is_empty()) {
             dirs.insert(PathBuf::from(part));
         }
     }
     dirs.into_iter().collect()
 }
 
-/// Default VST3 search directories: `~/.vst3`, `/usr/lib/vst3`, and colon-separated `VST3_PATH`.
+/// Default VST3 search directories:
+/// - Unix: `~/.vst3`, `/usr/lib/vst3`, `VST3_PATH`
+/// - Windows: `%COMMONPROGRAMFILES%\VST3`, `%LOCALAPPDATA%\Programs\Common\VST3`, `VST3_PATH`
 pub fn vst3_search_paths() -> Vec<PathBuf> {
     let mut dirs = BTreeSet::new();
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.insert(PathBuf::from(home).join(".vst3"));
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.insert(PathBuf::from(home).join(".vst3"));
+        }
+        dirs.insert(PathBuf::from("/usr/lib/vst3"));
     }
-    dirs.insert(PathBuf::from("/usr/lib/vst3"));
+    #[cfg(windows)]
+    {
+        if let Ok(cf) = std::env::var("COMMONPROGRAMFILES") {
+            dirs.insert(PathBuf::from(cf).join("VST3"));
+        }
+        if let Ok(la) = std::env::var("LOCALAPPDATA") {
+            dirs.insert(PathBuf::from(la).join("Programs").join("Common").join("VST3"));
+        }
+    }
     if let Ok(extra) = std::env::var("VST3_PATH") {
-        for part in extra.split(':').filter(|s| !s.is_empty()) {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for part in extra.split(sep).filter(|s| !s.is_empty()) {
             dirs.insert(PathBuf::from(part));
         }
     }
@@ -203,16 +233,17 @@ pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<S
     (found, failures)
 }
 
-/// Locate the sibling `daw-scan` executable next to the running DAW binary.
+/// Locate the sibling `daw-scan` (`daw-scan.exe` on Windows) executable next to the running DAW binary.
 pub fn locate_scanner_binary() -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) { "daw-scan.exe" } else { "daw-scan" };
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join("daw-scan");
+        let sibling = dir.join(bin_name);
         if sibling.exists() {
             return Some(sibling);
         }
-        let parent_sibling = dir.parent().map(|p| p.join("daw-scan"));
+        let parent_sibling = dir.parent().map(|p| p.join(bin_name));
         if let Some(p) = parent_sibling
             && p.exists()
         {
