@@ -1,5 +1,8 @@
 //! PipeWire/`cpal` audio stream wrapper and lock-free SPSC queues connecting UI and audio thread.
 
+mod input;
+pub use input::{AudioInputRecorder, interleaved_to_stereo, list_input_devices};
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
 use daw_core::{DeviceId, ParamId, TrackId};

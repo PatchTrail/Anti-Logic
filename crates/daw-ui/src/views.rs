@@ -358,13 +358,27 @@ impl TaktApp {
                     row![
                         button(text("M").size(11))
                             .style(theme::btn_mute(t.strip.muted))
-                            .padding([4, 12])
+                            .padding([4, 10])
                             .on_press(Message::ToggleMute(tid)),
                         button(text("S").size(11))
                             .style(theme::btn_solo(t.solo))
-                            .padding([4, 12])
+                            .padding([4, 10])
                             .on_press(Message::ToggleSolo(tid)),
-                        text("Mute · Solo").size(9.5).color(theme::TEXT_MUTED),
+                        button(
+                            row![
+                                icon(
+                                    IconKind::Mic,
+                                    11.0,
+                                    if self.mic_armed { iced::Color::WHITE } else { theme::ACCENT_RED }
+                                ),
+                                text("Mic").size(9.5),
+                            ]
+                            .spacing(3)
+                            .align_y(iced::Alignment::Center),
+                        )
+                        .style(if self.mic_armed { theme::btn_red } else { theme::btn_control })
+                        .padding([4, 7])
+                        .on_press(Message::ToggleMicArm),
                         space::horizontal(),
                         icon_btn(IconKind::Trash, theme::TEXT_SECONDARY, Message::DeleteTrack(tid), theme::btn_neutral, [4, 7]),
                     ]
@@ -480,6 +494,8 @@ impl TaktApp {
         let ed_portion = 1000u16.saturating_sub(tl_portion).max(180);
         let editor_docked = self.drawer_open && matches!(self.editor_mode, PanelMode::Docked);
 
+        let mic_hot = self.mic_armed || self.mic_rec_active;
+        let mic_open = self.mic_bar_open;
         let mut tl_col = column![
             row![
                 text(crate::timeline::truncate_canvas_text(&self.project.name, 120.0, 11.0))
@@ -490,6 +506,31 @@ impl TaktApp {
                     .size(9.5)
                     .color(theme::TEXT_MUTED),
                 space::horizontal(),
+                button(
+                    row![
+                        icon(
+                            IconKind::Mic,
+                            11.0,
+                            if self.mic_armed || self.mic_rec_active {
+                                iced::Color::WHITE
+                            } else {
+                                theme::ACCENT_RED
+                            }
+                        ),
+                        text(if self.mic_rec_active { "REC" } else { "Mic" }).size(9.5),
+                    ]
+                    .spacing(3)
+                    .align_y(iced::Alignment::Center),
+                )
+                .style(move |th, st| {
+                    if mic_hot {
+                        theme::btn_red(th, st)
+                    } else {
+                        theme::btn_tab(mic_open)(th, st)
+                    }
+                })
+                .padding([3, 6])
+                .on_press(Message::ToggleMicBar),
                 button(text("+Chords").size(9.5))
                     .style(theme::btn_blue)
                     .padding([3, 6])
@@ -1620,6 +1661,19 @@ impl TaktApp {
         let insp_min = self.inspector_open && matches!(self.inspector_mode, PanelMode::Minimized);
         let ed_min = self.drawer_open && matches!(self.editor_mode, PanelMode::Minimized);
         let mut base_col = column![topbar, workspace].height(Length::Fill);
+        if self.mic_bar_open {
+            let captured_sec = self.mic_rec_buffer.len() as f32
+                / (self.mic_rec_sr.max(1) * self.mic_rec_channels.max(1) as u32) as f32;
+            base_col = base_col.push(app_mic::render_mic_bar(
+                self.mic_armed,
+                self.mic_rec_active,
+                self.mic_level,
+                self.mic_peak_hold,
+                &self.mic_devices,
+                self.selected_mic_label(),
+                captured_sec,
+            ));
+        }
         if self.looper_open {
             let loop_len = (self.project.loop_end.0 - self.project.loop_start.0).max(1);
             let rel = (playhead_tick.0 - self.project.loop_start.0).rem_euclid(loop_len);
@@ -2039,6 +2093,8 @@ impl TaktApp {
                     &self.app_config,
                     &self.keymap,
                     &self.installed_models,
+                    &self.mic_devices,
+                    self.selected_mic_label(),
                     &self.layout_name_draft,
                     &self.plugin_path_draft,
                 ))

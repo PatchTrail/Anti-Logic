@@ -973,6 +973,8 @@ impl TaktApp {
                         }
                     }
                 }
+                // Poll live microphone peak meter and drain recording ring buffer off the RT thread.
+                self.poll_mic_tick();
                 // Always autosave into internal app data dir (with folder/file context) so startup
                 // always detects unsaved work — including legacy folder projects — with zero stray files.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {

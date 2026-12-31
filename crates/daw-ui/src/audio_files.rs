@@ -39,6 +39,39 @@ pub struct BounceReport {
     pub rms: f32,
 }
 
+/// Write planar stereo `f32` audio as a 32-bit float WAV (headroom-safe for live mic takes).
+pub fn write_stereo_wav_f32(
+    path: &Path,
+    left: &[f32],
+    right: &[f32],
+    sample_rate: u32,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create audio dir {}: {e}", parent.display()))?;
+    }
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: sample_rate.max(8_000),
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)
+        .map_err(|e| format!("Failed to create WAV {}: {e}", path.display()))?;
+    let frames = left.len().min(right.len());
+    for i in 0..frames {
+        writer
+            .write_sample(left[i])
+            .map_err(|e| format!("Write L sample failed: {e}"))?;
+        writer
+            .write_sample(right[i])
+            .map_err(|e| format!("Write R sample failed: {e}"))?;
+    }
+    writer
+        .finalize()
+        .map_err(|e| format!("Finalize WAV failed: {e}"))
+}
+
 /// Decode WAV or FLAC to planar stereo `f32`, resample to `target_sr` if needed, and compute peaks.
 pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;

@@ -14,6 +14,8 @@ pub(crate) fn render_settings<'a>(
     cfg: &'a AppConfig,
     keymap: &'a crate::keymap::KeyMap,
     installed_models: &'a [crate::neural_models::InstalledModel],
+    mic_devices: &'a [String],
+    selected_mic: String,
     layout_name_draft: &'a str,
     plugin_path_draft: &'a str,
 ) -> Element<'a, Message> {
@@ -63,6 +65,20 @@ pub(crate) fn render_settings<'a>(
                 space::horizontal().width(Length::Fixed(12.0)),
                 text("Buffer Size (frames):").size(11).color(theme::TEXT_SECONDARY),
                 buf_pick,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text("Mic Input:").size(11).color(theme::TEXT_SECONDARY),
+                pick_list(mic_devices, Some(selected_mic), Message::SelectMicDevice)
+                    .style(theme::pick_list_style)
+                    .menu_style(theme::menu_style)
+                    .text_size(10.5)
+                    .width(Length::Fixed(280.0)),
+                button(text("Refresh").size(9.5))
+                    .style(theme::btn_neutral)
+                    .padding([3, 7])
+                    .on_press(Message::RefreshMicDevices),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

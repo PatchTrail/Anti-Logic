@@ -1,0 +1,449 @@
+//! Live microphone / audio-input arming, metering, non-blocking capture polling,
+//! WAV take commit (32-bit float, auto-resampled to project sample rate), and the
+//! collapsible dark studio Mic bar UI.
+
+use crate::icons::{IconKind, icon};
+use crate::timeline::WaveformPeaks;
+use crate::types::Message;
+use crate::widgets::{MeterProgram, peak_db_label};
+use crate::*;
+use iced::widget::canvas::Canvas;
+use iced::widget::{button, container, pick_list, row, space, text};
+use iced::{Alignment, Element, Length};
+
+pub(crate) struct PreparedMicTake {
+    pub(crate) rel_path: String,
+    pub(crate) sample_rate: u32,
+    pub(crate) buffer: AudioBuffer,
+    pub(crate) peaks: WaveformPeaks,
+    pub(crate) duration_sec: f32,
+    pub(crate) peak: f32,
+}
+
+/// Pure helper that converts captured interleaved PCM into planar stereo resampled to
+/// `target_sr`, writes a 32-bit float WAV under `session_dir/assets/`, and builds the
+/// engine `AudioBuffer` + timeline `WaveformPeaks`.
+pub(crate) fn prepare_and_write_mic_take(
+    session_dir: &std::path::Path,
+    take_number: u32,
+    interleaved: &[f32],
+    src_sr: u32,
+    src_channels: u16,
+    target_sr: u32,
+) -> Result<PreparedMicTake, String> {
+    if interleaved.is_empty() {
+        return Err("No audio samples captured from microphone".into());
+    }
+    let (mono_l, mono_r) = daw_audio::interleaved_to_stereo(interleaved, src_channels);
+    if mono_l.is_empty() {
+        return Err("Captured zero complete audio frames".into());
+    }
+    let (left, right) = if src_sr != target_sr {
+        audio_files::resample_stereo(&mono_l, &mono_r, src_sr, target_sr)?
+    } else {
+        (mono_l, mono_r)
+    };
+    let frames = left.len().min(right.len());
+    if frames == 0 {
+        return Err("Resampled take is empty".into());
+    }
+    let rel_path = format!("assets/mic-take-{take_number}.wav");
+    let full_path = session_dir.join(&rel_path);
+    audio_files::write_stereo_wav_f32(&full_path, &left, &right, target_sr)?;
+    let peak = left
+        .iter()
+        .chain(right.iter())
+        .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+    let peaks = WaveformPeaks::from_stereo(&left, &right, 256);
+    let buffer = AudioBuffer::from_vecs(left, right);
+    Ok(PreparedMicTake {
+        rel_path,
+        sample_rate: target_sr,
+        buffer,
+        peaks,
+        duration_sec: frames as f32 / target_sr.max(1) as f32,
+        peak,
+    })
+}
+
+impl TaktApp {
+    pub(crate) fn refresh_mic_devices(&mut self) {
+        let mut devs = vec!["System Default".to_string()];
+        for name in daw_audio::list_input_devices() {
+            if !devs.contains(&name) {
+                devs.push(name);
+            }
+        }
+        self.mic_devices = devs;
+    }
+
+    pub(crate) fn selected_mic_label(&self) -> String {
+        self.app_config
+            .preferred_input_device
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "System Default".into())
+    }
+
+    fn open_mic_stream(&mut self) -> Result<(), String> {
+        let pref = self.app_config.preferred_input_device.as_deref();
+        match daw_audio::AudioInputRecorder::start(pref) {
+            Ok(rec) => {
+                self.mic_rec_sr = rec.sample_rate();
+                self.mic_rec_channels = rec.channels();
+                let label = rec.device_name().to_string();
+                let sr = rec.sample_rate();
+                let ch = rec.channels();
+                self.mic_input = Some(rec);
+                self.notice = format!("Mic ready: {label} ({} kHz, {ch}ch)", sr / 1000);
+                Ok(())
+            }
+            Err(e) => {
+                self.mic_armed = false;
+                self.mic_input = None;
+                self.notice = format!("Mic error: {e}");
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn toggle_mic_bar(&mut self) {
+        self.mic_bar_open = !self.mic_bar_open;
+        if self.mic_bar_open {
+            if self.mic_devices.len() <= 1 {
+                self.refresh_mic_devices();
+            }
+        } else if !self.mic_armed && !self.mic_rec_active {
+            self.mic_input = None;
+            self.mic_level = 0.0;
+        }
+    }
+
+    pub(crate) fn toggle_mic_arm(&mut self) {
+        if self.mic_armed {
+            if self.mic_rec_active {
+                self.finish_mic_recording();
+            }
+            self.mic_armed = false;
+            self.mic_input = None;
+            self.mic_level = 0.0;
+            self.notice = "Mic disarmed (device released)".into();
+        } else {
+            self.mic_bar_open = true;
+            if self.mic_devices.len() <= 1 {
+                self.refresh_mic_devices();
+            }
+            self.mic_armed = true;
+            let _ = self.open_mic_stream();
+        }
+    }
+
+    pub(crate) fn select_mic_device(&mut self, name: String) {
+        let pref = if name == "System Default" {
+            None
+        } else {
+            Some(name.clone())
+        };
+        self.app_config.preferred_input_device = pref;
+        let _ = config::save_config(&self.app_config);
+        if self.mic_armed && !self.mic_rec_active {
+            self.mic_input = None;
+            let _ = self.open_mic_stream();
+        } else {
+            self.notice = format!("Mic input set to {name}");
+        }
+    }
+
+    pub(crate) fn begin_mic_recording(&mut self) {
+        if self.mic_input.is_none() && self.open_mic_stream().is_err() {
+            return;
+        }
+        // Drain stale audio buffered before Record was pressed so the take starts cleanly on the beat.
+        if let Some(rec) = &mut self.mic_input {
+            rec.drain_into(None);
+            self.mic_rec_sr = rec.sample_rate();
+            self.mic_rec_channels = rec.channels();
+            self.mic_rec_dropped = rec.dropped_samples();
+        }
+        // Record onto selected Audio track; otherwise auto-create a dedicated Mic Vocal track.
+        let target_tid = self
+            .selected_track
+            .filter(|tid| {
+                self.project
+                    .tracks
+                    .iter()
+                    .any(|t| t.id == *tid && t.instrument.is_none())
+            })
+            .unwrap_or_else(|| {
+                let before = self.project.clone();
+                let tid = self.ids.track();
+                let color_index = (self.project.tracks.len() % 8) as u8;
+                self.project.tracks.push(Track {
+                    id: tid,
+                    name: format!("Mic Vocal {}", self.mic_take_counter + 1),
+                    strip: daw_core::ChannelStrip::default(),
+                    solo: false,
+                    instrument: None,
+                    clips: Vec::new(),
+                    automation: Vec::new(),
+                    color_index,
+                });
+                self.selected_track = Some(tid);
+                self.sync_drafts();
+                self.commit_edit("Add Mic Audio Track", before);
+                self.invalidate_timeline();
+                tid
+            });
+
+        self.mic_rec_target_track = Some(target_tid);
+        self.mic_rec_start_tick = self.current_tick();
+        self.mic_rec_buffer.clear();
+        self.mic_rec_active = true;
+        self.notice = "Recording microphone… Press Stop or R to commit WAV clip".into();
+    }
+
+    pub(crate) fn poll_mic_tick(&mut self) {
+        let Some(rec) = &mut self.mic_input else {
+            self.mic_level *= 0.80;
+            self.mic_peak_hold *= 0.90;
+            return;
+        };
+        let p = rec.take_peak();
+        self.mic_level = p.max(self.mic_level * 0.82);
+        self.mic_peak_hold = p.max(self.mic_peak_hold * 0.96);
+        if self.mic_rec_active {
+            rec.drain_into(Some(&mut self.mic_rec_buffer));
+        } else {
+            rec.drain_into(None);
+        }
+    }
+
+    pub(crate) fn finish_mic_recording(&mut self) {
+        if !self.mic_rec_active {
+            return;
+        }
+        self.mic_rec_active = false;
+        let dropped_delta = if let Some(rec) = &mut self.mic_input {
+            rec.drain_into(Some(&mut self.mic_rec_buffer));
+            rec.dropped_samples().saturating_sub(self.mic_rec_dropped)
+        } else {
+            0
+        };
+        let raw = std::mem::take(&mut self.mic_rec_buffer);
+        if raw.is_empty() {
+            self.notice = "Mic take was empty — nothing recorded".into();
+            return;
+        }
+        if self.project_folder.is_none() {
+            match project_io::create_session_dir(&self.project.name) {
+                Ok(dir) => self.project_folder = Some(dir),
+                Err(e) => {
+                    self.notice = format!("Mic save failed: {e}");
+                    return;
+                }
+            }
+        }
+        let session_dir = self.project_folder.clone().unwrap();
+        let take_num = self.mic_take_counter + 1;
+        let prepared = match prepare_and_write_mic_take(
+            &session_dir,
+            take_num,
+            &raw,
+            self.mic_rec_sr.max(8_000),
+            self.mic_rec_channels.max(1),
+            self.sample_rate,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.notice = format!("Mic take failed: {e}");
+                return;
+            }
+        };
+        self.mic_take_counter = take_num;
+        let frames = prepared.buffer.len() as u64;
+        let before = self.project.clone();
+        let aid = self.ids.asset();
+        let cid = self.ids.clip();
+        let target_tid = self
+            .mic_rec_target_track
+            .filter(|id| self.project.tracks.iter().any(|t| t.id == *id))
+            .or_else(|| self.project.tracks.last().map(|t| t.id));
+        let Some(tid) = target_tid else {
+            return;
+        };
+
+        self.project.assets.push(Asset {
+            id: aid,
+            location: AssetLocation::Project {
+                path: prepared.rel_path.clone(),
+            },
+            kind: AssetKind::Audio {
+                sample_rate: prepared.sample_rate,
+                frames,
+            },
+        });
+        self.audio_assets.insert(aid, prepared.buffer);
+        self.peaks.insert(aid, prepared.peaks);
+
+        if let Some(track) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+            track.clips.push(Clip::Audio {
+                id: cid,
+                name: format!("Mic Take {take_num}"),
+                start: self.mic_rec_start_tick,
+                asset: aid,
+                source_offset: 0,
+                source_length: frames,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick::ZERO,
+                fade_in_curve: AutomationCurve::Linear,
+                fade_out_curve: AutomationCurve::Linear,
+            });
+        }
+        self.selected_track = Some(tid);
+        self.selected_clip = Some(cid);
+        self.sync_drafts();
+        self.commit_edit("Record Mic Audio", before);
+        self.invalidate_timeline();
+        if dropped_delta > 0 {
+            self.notice = format!(
+                "Saved Mic Take {take_num} ({:.1}s, peak {}, {dropped_delta} dropped samples)",
+                prepared.duration_sec,
+                peak_db_label(prepared.peak)
+            );
+        } else {
+            self.notice = format!(
+                "Saved Mic Take {take_num} ({:.1}s, peak {}) — ready for FX / Hum-to-MIDI",
+                prepared.duration_sec,
+                peak_db_label(prepared.peak)
+            );
+        }
+    }
+}
+
+pub(crate) fn render_mic_bar<'a>(
+    mic_armed: bool,
+    mic_rec_active: bool,
+    mic_level: f32,
+    mic_peak_hold: f32,
+    mic_devices: &'a [String],
+    selected_device: String,
+    captured_sec: f32,
+) -> Element<'a, Message> {
+    let arm_label = if mic_rec_active {
+        format!("REC {:.1}s", captured_sec)
+    } else if mic_armed {
+        "ARMED".into()
+    } else {
+        "Arm Mic".into()
+    };
+
+    let dev_pick = pick_list(mic_devices, Some(selected_device), Message::SelectMicDevice)
+        .style(theme::pick_list_style)
+        .menu_style(theme::menu_style)
+        .text_size(10.0)
+        .width(Length::Fixed(210.0));
+
+    let meter_color = if mic_peak_hold > 0.95 {
+        theme::ACCENT_RED
+    } else if mic_peak_hold > 0.72 {
+        theme::ACCENT_YELLOW
+    } else {
+        theme::LCD_TEAL
+    };
+
+    let left = row![
+        button(
+            row![
+                icon(
+                    IconKind::Mic,
+                    12.0,
+                    if mic_armed || mic_rec_active {
+                        iced::Color::WHITE
+                    } else {
+                        theme::ACCENT_RED
+                    }
+                ),
+                text(arm_label).size(10.0),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .style(if mic_armed || mic_rec_active {
+            theme::btn_red
+        } else {
+            theme::btn_control
+        })
+        .padding([4, 9])
+        .on_press(Message::ToggleMicArm),
+        text("INPUT:").size(9.5).color(theme::TEXT_MUTED),
+        dev_pick,
+        button(text("Refresh").size(9.5))
+            .style(theme::btn_neutral)
+            .padding([3, 7])
+            .on_press(Message::RefreshMicDevices),
+        Canvas::new(MeterProgram {
+            peak_l: mic_level,
+            peak_r: mic_level,
+        })
+        .width(Length::Fixed(130.0))
+        .height(Length::Fixed(16.0)),
+        text(peak_db_label(mic_peak_hold))
+            .size(9.5)
+            .font(iced::Font::MONOSPACE)
+            .color(meter_color)
+            .width(Length::Fixed(58.0)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let hint = text("Headphones recommended · Stop writes 32-bit WAV clip")
+        .size(9.5)
+        .color(theme::TEXT_MUTED);
+
+    container(
+        row![left, space::horizontal(), hint]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([4, 10])
+    .width(Length::Fill)
+    .style(theme::topbar_style)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_and_write_mic_take_resamples_and_roundtrips_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_sr = 44_100u32;
+        let dst_sr = 48_000u32;
+        let frames = src_sr as usize / 2; // 0.5 s mono 440 Hz sine
+        let mono: Vec<f32> = (0..frames)
+            .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / src_sr as f32).sin() * 0.4)
+            .collect();
+
+        let take = prepare_and_write_mic_take(dir.path(), 1, &mono, src_sr, 1, dst_sr).unwrap();
+        assert_eq!(take.rel_path, "assets/mic-take-1.wav");
+        assert_eq!(take.sample_rate, dst_sr);
+        assert!((take.duration_sec - 0.5).abs() < 0.02);
+        assert!((take.peak - 0.4).abs() < 0.03);
+        assert!(dir.path().join(&take.rel_path).exists());
+        assert_eq!(take.buffer.left.len(), take.buffer.right.len());
+
+        // Reload through the standard import decoder and confirm clean 440 Hz pitch.
+        let dec = audio_files::decode_audio_file(&dir.path().join(&take.rel_path), dst_sr).unwrap();
+        let start = dst_sr as usize / 10;
+        let end = start + dst_sr as usize / 4;
+        let mut crossings = 0usize;
+        for i in (start + 1)..end {
+            if dec.buffer.left[i - 1] <= 0.0 && dec.buffer.left[i] > 0.0 {
+                crossings += 1;
+            }
+        }
+        let hz = crossings as f32 * dst_sr as f32 / (end - start) as f32;
+        assert!((hz - 440.0).abs() < 4.0, "expected ~440 Hz, got {hz:.2} Hz");
+    }
+}

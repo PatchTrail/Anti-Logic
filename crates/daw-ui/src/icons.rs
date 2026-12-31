@@ -49,6 +49,7 @@ pub enum IconKind {
     Undock,
     Redock,
     Minimize,
+    Mic,
 }
 
 struct IconProgram {
@@ -441,6 +442,31 @@ pub fn draw_icon(frame: &mut Frame, kind: IconKind, origin: Point, s: f32, color
         }
         IconKind::Minimize => {
             frame.stroke(&Path::line(p(0.20, 0.72), p(0.80, 0.72)), st(0.11));
+        }
+        IconKind::Mic => {
+            let cap = Path::new(|b| {
+                b.move_to(p(0.36, 0.24));
+                b.line_to(p(0.36, 0.48));
+                b.line_to(p(0.64, 0.48));
+                b.line_to(p(0.64, 0.24));
+                b.close();
+            });
+            frame.fill(&Path::circle(p(0.50, 0.24), 0.14 * s), color);
+            frame.fill(&cap, color);
+            frame.fill(&Path::circle(p(0.50, 0.48), 0.14 * s), color);
+            let cradle = Path::new(|b| {
+                b.move_to(p(0.26, 0.48));
+                b.line_to(p(0.26, 0.56));
+                b.line_to(p(0.38, 0.68));
+                b.line_to(p(0.62, 0.68));
+                b.line_to(p(0.74, 0.56));
+                b.line_to(p(0.74, 0.48));
+                b.move_to(p(0.50, 0.68));
+                b.line_to(p(0.50, 0.84));
+                b.move_to(p(0.34, 0.84));
+                b.line_to(p(0.66, 0.84));
+            });
+            frame.stroke(&cradle, st(0.08));
         }
     }
 }

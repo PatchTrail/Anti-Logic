@@ -5,6 +5,7 @@
 mod app_canvas;
 mod app_devices;
 mod app_io;
+mod app_mic;
 mod app_tracks;
 mod audio_files;
 use app_devices::load_external_plugin;
@@ -132,6 +133,20 @@ struct TaktApp {
     keys_strip_open: bool,
     looper_open: bool,
     looper_bars: u8,
+    mic_bar_open: bool,
+    mic_armed: bool,
+    mic_input: Option<daw_audio::AudioInputRecorder>,
+    mic_devices: Vec<String>,
+    mic_level: f32,
+    mic_peak_hold: f32,
+    mic_rec_active: bool,
+    mic_rec_start_tick: Tick,
+    mic_rec_target_track: Option<TrackId>,
+    mic_rec_buffer: Vec<f32>,
+    mic_rec_sr: u32,
+    mic_rec_channels: u16,
+    mic_rec_dropped: u64,
+    mic_take_counter: u32,
     metronome_on: bool,
     quantize_idx: usize,
     prev_melodic_oct: Option<i8>,
@@ -279,6 +294,20 @@ impl TaktApp {
             keys_strip_open: app_config.keys_strip_open,
             looper_open: app_config.looper_open,
             looper_bars: app_config.default_looper_bars.clamp(1, 16),
+            mic_bar_open: false,
+            mic_armed: false,
+            mic_input: None,
+            mic_devices: vec!["System Default".into()],
+            mic_level: 0.0,
+            mic_peak_hold: 0.0,
+            mic_rec_active: false,
+            mic_rec_start_tick: Tick::ZERO,
+            mic_rec_target_track: None,
+            mic_rec_buffer: Vec::new(),
+            mic_rec_sr: sample_rate,
+            mic_rec_channels: 1,
+            mic_rec_dropped: 0,
+            mic_take_counter: 0,
             metronome_on: false,
             quantize_idx: app_config.default_quantize_idx.min(looper::QUANTIZE_OPTIONS.len().saturating_sub(1)),
             app_config,
@@ -358,6 +387,9 @@ impl TaktApp {
             Message::TogglePlay => {
                 self.playing = !self.playing;
                 if !self.playing {
+                    if self.mic_rec_active {
+                        self.finish_mic_recording();
+                    }
                     self.recording = false;
                     self.recording_notes.clear();
                 }
@@ -370,6 +402,9 @@ impl TaktApp {
                 }
             }
             Message::Stop => {
+                if self.mic_rec_active {
+                    self.finish_mic_recording();
+                }
                 self.playing = false;
                 self.recording = false;
                 self.recording_notes.clear();
@@ -381,10 +416,16 @@ impl TaktApp {
             }
             Message::ToggleRecord => {
                 if self.recording {
+                    if self.mic_rec_active {
+                        self.finish_mic_recording();
+                    }
                     self.flush_recording_notes();
                     self.recording = false;
                 } else {
                     self.recording = true;
+                    if self.mic_armed {
+                        self.begin_mic_recording();
+                    }
                     if !self.playing {
                         self.playing = true;
                         if let Some(a) = &mut self.audio {
@@ -393,6 +434,13 @@ impl TaktApp {
                     }
                 }
             }
+            Message::ToggleMicBar => self.toggle_mic_bar(),
+            Message::ToggleMicArm => self.toggle_mic_arm(),
+            Message::RefreshMicDevices => {
+                self.refresh_mic_devices();
+                self.notice = format!("Detected {} audio input option(s)", self.mic_devices.len());
+            }
+            Message::SelectMicDevice(name) => self.select_mic_device(name),
             Message::ToggleLoopRecord => {
                 self.looper_open = true;
                 if self.recording {
