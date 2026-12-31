@@ -6,7 +6,9 @@ use std::collections::HashSet;
 
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
 pub const DRUM_PAD_COUNT: usize = 16;
+pub const DRUM_TOTAL_PADS: usize = 32;
 pub const DRUM_BASE_NOTE: u8 = 36;
+pub const DRUM_BANK_B_BASE_NOTE: u8 = 52;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -223,20 +225,22 @@ impl Project {
 }
 
 fn validate_device(device: &Device) -> Result<(), String> {
-    if let DeviceKind::DrumSampler { pads, .. } = &device.kind {
-        let mut seen = HashSet::new();
-        for pad in pads {
-            if pad.index as usize >= DRUM_PAD_COUNT {
-                return Err(format!(
-                    "Drum sampler {} has out-of-range pad index {} (must be 0..=15)",
-                    device.id, pad.index
-                ));
-            }
-            if !seen.insert(pad.index) {
-                return Err(format!(
-                    "Drum sampler {} has duplicate pad index {}",
-                    device.id, pad.index
-                ));
+    if let DeviceKind::DrumSampler { pads, pads_b, .. } = &device.kind {
+        for (bank_lbl, bank_pads) in [("A", pads), ("B", pads_b)] {
+            let mut seen = HashSet::new();
+            for pad in bank_pads {
+                if pad.index as usize >= DRUM_PAD_COUNT {
+                    return Err(format!(
+                        "Drum sampler {} bank {bank_lbl} has out-of-range pad index {} (must be 0..=15)",
+                        device.id, pad.index
+                    ));
+                }
+                if !seen.insert(pad.index) {
+                    return Err(format!(
+                        "Drum sampler {} bank {bank_lbl} has duplicate pad index {}",
+                        device.id, pad.index
+                    ));
+                }
             }
         }
     }
@@ -345,6 +349,10 @@ pub enum DeviceKind {
         #[serde(default)]
         kit_id: String,
         pads: Vec<DrumPad>,
+        #[serde(default)]
+        kit_b_id: String,
+        #[serde(default)]
+        pads_b: Vec<DrumPad>,
     },
     SoundFont {
         asset: AssetId,
@@ -841,6 +849,8 @@ mod tests {
                 pads: vec![
                     DrumPad { index: 16, name: "Bad".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
                 ],
+                kit_b_id: String::new(),
+                pads_b: Vec::new(),
             },
         });
         assert!(p.validate().is_err());
@@ -854,6 +864,8 @@ mod tests {
                     DrumPad { index: 3, name: "A".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
                     DrumPad { index: 3, name: "B".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
                 ],
+                kit_b_id: String::new(),
+                pads_b: Vec::new(),
             },
         });
         assert!(p.validate().is_err());

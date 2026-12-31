@@ -815,23 +815,54 @@ impl TaktApp {
                                 }
                                 left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
-                            DeviceKind::DrumSampler { kit_id, pads } => {
+                            DeviceKind::DrumSampler { kit_id, pads, kit_b_id, pads_b } => {
                                 let all_kits = kit_library::discover_drum_kits();
-                                let cur_id = if kit_id.is_empty() { "acoustic" } else { kit_id.as_str() };
-                                let cur_kit = all_kits.iter().find(|k| k.id == cur_id).cloned();
+                                let cur_a_id = if kit_id.is_empty() { "acoustic" } else { kit_id.as_str() };
+                                let cur_b_id = if kit_b_id.is_empty() {
+                                    if cur_a_id == "electronic" { "acoustic" } else { "electronic" }
+                                } else {
+                                    kit_b_id.as_str()
+                                };
+                                let cur_a = all_kits.iter().find(|k| k.id == cur_a_id).cloned();
+                                let cur_b = all_kits.iter().find(|k| k.id == cur_b_id).cloned();
+                                let active_b = self.effective_drum_bank_b();
+                                let peeking = self.kb_modifiers.shift() && self.drawer_tab == DrawerTab::Instrument;
+                                let vis_pads = if active_b { pads_b } else { pads };
+                                let badge_label = match (active_b, peeking) {
+                                    (false, false) => "BANK A (36-51)",
+                                    (true, false) => "BANK B (52-67)",
+                                    (false, true) => "PEEK A (Shift)",
+                                    (true, true) => "PEEK B (Shift)",
+                                };
                                 let mut card = column![
                                     row![
                                         icon(IconKind::DrumPads, 14.0, accent),
-                                        text("16-PAD DRUM SAMPLER").size(11.5).color(theme::TEXT_PRIMARY),
+                                        text("DUAL-BANK DRUMS").size(11.0).color(theme::TEXT_PRIMARY),
+                                        button(text(badge_label).size(9.5))
+                                            .style(move |th, st| {
+                                                if peeking {
+                                                    theme::btn_cycle(true)(th, st)
+                                                } else {
+                                                    theme::btn_tab(active_b)(th, st)
+                                                }
+                                            })
+                                            .padding([3, 7])
+                                            .on_press(Message::ToggleDrumBank),
                                         space::horizontal(),
-                                        text("Kit:").size(10).color(theme::TEXT_SECONDARY),
-                                        pick_list(all_kits, cur_kit, |k| Message::SelectDrumKitById(k.id))
+                                        text("A:").size(9.5).color(theme::TEXT_MUTED),
+                                        pick_list(all_kits.clone(), cur_a, |k| Message::SelectDrumBankKit { bank_b: false, kit_id: k.id })
                                             .style(theme::pick_list_style)
                                             .menu_style(theme::menu_style)
-                                            .text_size(10.5)
-                                            .width(Length::Fixed(168.0)),
+                                            .text_size(10.0)
+                                            .width(Length::Fixed(132.0)),
+                                        text("B:").size(9.5).color(theme::TEXT_MUTED),
+                                        pick_list(all_kits, cur_b, |k| Message::SelectDrumBankKit { bank_b: true, kit_id: k.id })
+                                            .style(theme::pick_list_style)
+                                            .menu_style(theme::menu_style)
+                                            .text_size(10.0)
+                                            .width(Length::Fixed(132.0)),
                                     ]
-                                    .spacing(6)
+                                    .spacing(5)
                                     .align_y(iced::Alignment::Center),
                                 ]
                                 .spacing(5);
@@ -839,7 +870,7 @@ impl TaktApp {
                                     let mut prow = row![].spacing(5);
                                     for c in 0..4u8 {
                                         let pi = r * 4 + c;
-                                        let (label, muted) = pads
+                                        let (label, muted) = vis_pads
                                             .iter()
                                             .find(|p| p.index == pi)
                                             .map(|p| (format!("{}: {}", pi + 1, p.name), p.muted))
@@ -855,11 +886,11 @@ impl TaktApp {
                                     }
                                     card = card.push(prow);
                                 }
-                                if let Some(pad) = pads.iter().find(|p| p.index == self.selected_drum_pad) {
+                                if let Some(pad) = vis_pads.iter().find(|p| p.index == self.selected_drum_pad) {
                                     let pi = pad.index;
                                     card = card.push(
                                         row![
-                                            text(format!("Pad {} ({}) choke={:?}  |  Keys: 1-8 / Numpad 1-8 · Numpad.+1-8 or Shift+1-8 (9-16) · 9 Next Kit · A-P", pi + 1, pad.name, pad.choke_group)).size(10).color(theme::TEXT_MUTED),
+                                            text(format!("Bank {} Pad {} ({}) choke={:?}  |  1-8/NP 1-8 · NP.+1-8 (9-16) · 9 Flip Bank · Hold Shift Peek", if active_b { "B" } else { "A" }, pi + 1, pad.name, pad.choke_group)).size(9.5).color(theme::TEXT_MUTED),
                                             space::horizontal(),
                                             button(text(if pad.muted { "Unmute" } else { "Mute" }).size(10.5))
                                                 .style(theme::btn_mute(pad.muted))
@@ -1522,9 +1553,10 @@ impl TaktApp {
                 .map(|t| theme::track_color(t.color_index))
                 .unwrap_or(theme::ACCENT_BLUE);
             let drum_labels = sel_track.and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                Some(DeviceKind::DrumSampler { pads, .. }) => {
+                Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
+                    let bp = if self.effective_drum_bank_b() { pads_b } else { pads };
                     let mut v = vec![String::new(); 16];
-                    for p in pads {
+                    for p in bp {
                         if (p.index as usize) < 16 {
                             v[p.index as usize] = p.name.clone();
                         }

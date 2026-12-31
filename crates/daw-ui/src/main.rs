@@ -26,7 +26,8 @@ mod widgets;
 use daw_audio::AudioHost;
 use daw_core::{
     Asset, AssetId, AssetKind, AssetLocation, AutomationCurve, AutomationLane, AutomationPoint,
-    Clip, ClipId, DRUM_BASE_NOTE, Device, DeviceId, DeviceKind, DrumPadParamId, EffectParams,
+    Clip, ClipId, DRUM_BANK_B_BASE_NOTE, DRUM_BASE_NOTE, DRUM_PAD_COUNT, Device, DeviceId,
+    DeviceKind, DrumPadParamId, EffectParams,
     IdGen, MidiNote, NoteId, ParamId, PluginFormat, Project, SOUNDFONT_PARAMS, SYNTH_PARAMS,
     SYNTH_WAVEFORMS, SoundFontParamId, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent,
     TempoMap, Tick, Track, TrackId, UndoStack, ticks_per_bar,
@@ -128,6 +129,7 @@ struct TaktApp {
     piano_pitch_span: i32,
     kb_modifiers: iced::keyboard::Modifiers,
     selected_drum_pad: u8,
+    drum_active_bank_b: bool,
     inspector_open: bool,
     drawer_open: bool,
     inspector_mode: PanelMode,
@@ -251,6 +253,7 @@ impl TaktApp {
             piano_pitch_span: 28,
             kb_modifiers: iced::keyboard::Modifiers::empty(),
             selected_drum_pad: 0,
+            drum_active_bank_b: false,
             inspector_open: true,
             drawer_open: true,
             inspector_mode: PanelMode::Docked,
@@ -666,7 +669,102 @@ impl TaktApp {
         out
     }
 
+    fn effective_drum_bank_b(&self) -> bool {
+        if self.drawer_open && self.drawer_tab == DrawerTab::Instrument {
+            self.drum_active_bank_b ^ self.kb_modifiers.shift()
+        } else {
+            self.drum_active_bank_b
+        }
+    }
+
+    fn default_companion_kit(kit_a: &str) -> &'static str {
+        if kit_a == "electronic" { "acoustic" } else { "electronic" }
+    }
+
+    fn install_drum_bank_buffers(
+        audio: Option<&mut AudioHost>,
+        device_id: DeviceId,
+        bank_b: bool,
+        pads: &[daw_core::DrumPad],
+        audio_assets: &HashMap<AssetId, AudioBuffer>,
+    ) {
+        let Some(a) = audio else { return };
+        let offset = if bank_b { DRUM_PAD_COUNT } else { 0 };
+        for pad in pads {
+            let buffer = pad.asset.and_then(|aid| audio_assets.get(&aid)).map(|b| PadBuffer {
+                left: b.left.clone(),
+                right: b.right.clone(),
+            });
+            a.install_processor(
+                device_id,
+                LiveProcessorPayload::DrumPad {
+                    pad_index: offset + pad.index as usize,
+                    buffer,
+                },
+            );
+        }
+    }
+
     fn hydrate_all_devices(&mut self) {
+        // Pre-populate legacy single-bank drum tracks before borrowing `self.audio` so both
+        // Bank A (`36..=51`) and Bank B (`52..=67`) stay simultaneously hot in RAM.
+        let drum_prep: Vec<(TrackId, String, String, bool, bool)> = self
+            .project
+            .tracks
+            .iter()
+            .filter_map(|t| {
+                let DeviceKind::DrumSampler { kit_id, pads, kit_b_id, pads_b } = &t.instrument.as_ref()?.kind else {
+                    return None;
+                };
+                let ka = if kit_id.is_empty() { "acoustic".to_string() } else { kit_id.clone() };
+                let kb = if kit_b_id.is_empty() {
+                    Self::default_companion_kit(&ka).to_string()
+                } else {
+                    kit_b_id.clone()
+                };
+                let need_a = pads.iter().all(|p| p.asset.is_none());
+                let need_b = pads_b.is_empty();
+                (need_a || need_b).then_some((t.id, ka, kb, need_a, need_b))
+            })
+            .collect();
+        for (tid, ka, kb, need_a, need_b) in drum_prep {
+            let new_a = need_a.then(|| {
+                kit_library::load_kit_by_id(
+                    &mut self.project,
+                    &mut self.ids,
+                    &mut self.audio_assets,
+                    &mut self.peaks,
+                    DEFAULT_SR,
+                    &ka,
+                )
+                .0
+            });
+            let new_b = need_b.then(|| {
+                kit_library::load_kit_by_id(
+                    &mut self.project,
+                    &mut self.ids,
+                    &mut self.audio_assets,
+                    &mut self.peaks,
+                    DEFAULT_SR,
+                    &kb,
+                )
+                .0
+            });
+            if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                && let Some(inst) = &mut t.instrument
+                && let DeviceKind::DrumSampler { kit_id, pads, kit_b_id, pads_b } = &mut inst.kind
+            {
+                if let Some(pa) = new_a {
+                    *kit_id = ka;
+                    *pads = pa;
+                }
+                if let Some(pb) = new_b {
+                    *kit_b_id = kb;
+                    *pads_b = pb;
+                }
+            }
+        }
+
         let Some(a) = &mut self.audio else {
             return;
         };
@@ -682,20 +780,23 @@ impl TaktApp {
                             ))),
                         );
                     }
-                    DeviceKind::DrumSampler { pads, .. } => {
+                    DeviceKind::DrumSampler { pads, pads_b, .. } => {
                         let mut ds = DrumSampler::new(DEFAULT_SR as f32);
-                        ds.apply_pad_configs(pads);
-                        for pad in pads {
-                            if let Some(aid) = pad.asset
-                                && let Some(buf) = self.audio_assets.get(&aid)
-                            {
-                                ds.swap_pad_buffer(
-                                    pad.index as usize,
-                                    Some(PadBuffer {
-                                        left: buf.left.clone(),
-                                        right: buf.right.clone(),
-                                    }),
-                                );
+                        ds.apply_pad_configs_bank(0, pads);
+                        ds.apply_pad_configs_bank(1, pads_b);
+                        for (bank_offset, bank_pads) in [(0usize, pads), (DRUM_PAD_COUNT, pads_b)] {
+                            for pad in bank_pads {
+                                if let Some(aid) = pad.asset
+                                    && let Some(buf) = self.audio_assets.get(&aid)
+                                {
+                                    ds.swap_pad_buffer(
+                                        bank_offset + pad.index as usize,
+                                        Some(PadBuffer {
+                                            left: buf.left.clone(),
+                                            right: buf.right.clone(),
+                                        }),
+                                    );
+                                }
                             }
                         }
                         a.install_processor(inst.id, LiveProcessorPayload::Drums(Box::new(ds)));
@@ -1550,20 +1651,33 @@ impl TaktApp {
                             DEFAULT_SR,
                             elec,
                         );
+                        let kit_a = if elec { "electronic" } else { "acoustic" };
+                        let kit_b = Self::default_companion_kit(kit_a);
+                        let (pads_b, _) = kit_library::load_kit_by_id(
+                            &mut self.project,
+                            &mut self.ids,
+                            &mut self.audio_assets,
+                            &mut self.peaks,
+                            DEFAULT_SR,
+                            kit_b,
+                        );
                         let dev_id = self.ids.device();
                         let mut ds = DrumSampler::new(DEFAULT_SR as f32);
-                        ds.apply_pad_configs(&pads);
-                        for pad in &pads {
-                            if let Some(aid) = pad.asset
-                                && let Some(buf) = self.audio_assets.get(&aid)
-                            {
-                                ds.swap_pad_buffer(
-                                    pad.index as usize,
-                                    Some(PadBuffer {
-                                        left: buf.left.clone(),
-                                        right: buf.right.clone(),
-                                    }),
-                                );
+                        ds.apply_pad_configs_bank(0, &pads);
+                        ds.apply_pad_configs_bank(1, &pads_b);
+                        for (bank_offset, bank_pads) in [(0usize, &pads), (DRUM_PAD_COUNT, &pads_b)] {
+                            for pad in bank_pads {
+                                if let Some(aid) = pad.asset
+                                    && let Some(buf) = self.audio_assets.get(&aid)
+                                {
+                                    ds.swap_pad_buffer(
+                                        bank_offset + pad.index as usize,
+                                        Some(PadBuffer {
+                                            left: buf.left.clone(),
+                                            right: buf.right.clone(),
+                                        }),
+                                    );
+                                }
                             }
                         }
                         if let Some(a) = &mut self.audio {
@@ -1573,8 +1687,10 @@ impl TaktApp {
                             id: dev_id,
                             bypassed: false,
                             kind: DeviceKind::DrumSampler {
-                                kit_id: if elec { "electronic".into() } else { "acoustic".into() },
+                                kit_id: kit_a.into(),
                                 pads,
+                                kit_b_id: kit_b.into(),
+                                pads_b,
                             },
                         })
                     }
@@ -1720,22 +1836,35 @@ impl TaktApp {
                     DEFAULT_SR,
                     electronic,
                 );
+                let kit_a = if electronic { "electronic" } else { "acoustic" };
+                let kit_b = Self::default_companion_kit(kit_a);
+                let (pads_b, _) = kit_library::load_kit_by_id(
+                    &mut self.project,
+                    &mut self.ids,
+                    &mut self.audio_assets,
+                    &mut self.peaks,
+                    DEFAULT_SR,
+                    kit_b,
+                );
                 let tid = self.ids.track();
                 let dev_id = self.ids.device();
                 let idx = self.project.tracks.len();
                 let mut ds = DrumSampler::new(DEFAULT_SR as f32);
-                ds.apply_pad_configs(&pads);
-                for pad in &pads {
-                    if let Some(aid) = pad.asset
-                        && let Some(buf) = self.audio_assets.get(&aid)
-                    {
-                        ds.swap_pad_buffer(
-                            pad.index as usize,
-                            Some(PadBuffer {
-                                left: buf.left.clone(),
-                                right: buf.right.clone(),
-                            }),
-                        );
+                ds.apply_pad_configs_bank(0, &pads);
+                ds.apply_pad_configs_bank(1, &pads_b);
+                for (bank_offset, bank_pads) in [(0usize, &pads), (DRUM_PAD_COUNT, &pads_b)] {
+                    for pad in bank_pads {
+                        if let Some(aid) = pad.asset
+                            && let Some(buf) = self.audio_assets.get(&aid)
+                        {
+                            ds.swap_pad_buffer(
+                                bank_offset + pad.index as usize,
+                                Some(PadBuffer {
+                                    left: buf.left.clone(),
+                                    right: buf.right.clone(),
+                                }),
+                            );
+                        }
                     }
                 }
                 if let Some(a) = &mut self.audio {
@@ -1750,8 +1879,10 @@ impl TaktApp {
                         id: dev_id,
                         bypassed: false,
                         kind: DeviceKind::DrumSampler {
-                            kit_id: if electronic { "electronic".into() } else { "acoustic".into() },
+                            kit_id: kit_a.into(),
                             pads,
+                            kit_b_id: kit_b.into(),
+                            pads_b,
                         },
                     }),
                     clips: Vec::new(),
@@ -1872,10 +2003,17 @@ impl TaktApp {
                     }
                 }
             }
-            Message::SelectDrumKitById(kit_id) => {
+            Message::ToggleDrumBank => {
+                self.drum_active_bank_b = !self.drum_active_bank_b;
+                self.notice = format!(
+                    "Active Drum Bank: {} (hold Shift on Instrument & FX to peek)",
+                    if self.drum_active_bank_b { "B (MIDI 52–67)" } else { "A (MIDI 36–51)" }
+                );
+            }
+            Message::SelectDrumBankKit { bank_b, kit_id } => {
                 if let Some(tid) = self.selected_track {
                     let before = self.project.clone();
-                    let (pads, _) = kit_library::load_kit_by_id(
+                    let (new_pads, _) = kit_library::load_kit_by_id(
                         &mut self.project,
                         &mut self.ids,
                         &mut self.audio_assets,
@@ -1888,72 +2026,78 @@ impl TaktApp {
                         && let Some(inst) = &mut t.instrument
                         && matches!(inst.kind, DeviceKind::DrumSampler { .. })
                     {
-                        if let Some(a) = &mut self.audio {
-                            for pad in &pads {
-                                let buffer = pad.asset.and_then(|aid| self.audio_assets.get(&aid)).map(|b| PadBuffer {
-                                    left: b.left.clone(),
-                                    right: b.right.clone(),
-                                });
-                                a.install_processor(
-                                    inst.id,
-                                    LiveProcessorPayload::DrumPad {
-                                        pad_index: pad.index as usize,
-                                        buffer,
-                                    },
-                                );
+                        Self::install_drum_bank_buffers(
+                            self.audio.as_mut(),
+                            inst.id,
+                            bank_b,
+                            &new_pads,
+                            &self.audio_assets,
+                        );
+                        if let DeviceKind::DrumSampler { kit_id: ka, pads: pa, kit_b_id: kb, pads_b: pb } = &mut inst.kind {
+                            if bank_b {
+                                *kb = kit_id.clone();
+                                *pb = new_pads;
+                            } else {
+                                *ka = kit_id.clone();
+                                *pa = new_pads;
                             }
                         }
-                        inst.kind = DeviceKind::DrumSampler {
-                            kit_id: kit_id.clone(),
-                            pads,
-                        };
                     }
-                    self.commit_edit("Switch Drum Kit", before);
-                    self.notice = format!("Loaded drum kit: {kit_name}");
+                    self.commit_edit(if bank_b { "Set Drum Bank B Kit" } else { "Set Drum Bank A Kit" }, before);
+                    self.notice = format!("Bank {} kit: {kit_name}", if bank_b { "B" } else { "A" });
                 }
             }
             Message::TriggerDrumPad(idx) => {
+                let bank_b = self.effective_drum_bank_b();
                 self.selected_drum_pad = idx.min(15);
                 if let Some(tid) = self.selected_track
                     && let Some(a) = &mut self.audio
                 {
+                    let base = if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE };
                     a.send_live_midi(
                         tid,
                         LiveMidiMsg::NoteOn {
-                            pitch: DRUM_BASE_NOTE + idx.min(15),
+                            pitch: base + idx.min(15),
                             velocity: self.kb.velocity,
                         },
                     );
                 }
             }
             Message::DrumPadParamChanged(pad_idx, param_id, val) => {
+                let bank_b = self.effective_drum_bank_b();
                 if let Some(tid) = self.selected_track
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
-                    && let DeviceKind::DrumSampler { ref mut pads, .. } = inst.kind
-                    && let Some(p) = pads.iter_mut().find(|p| p.index == pad_idx)
+                    && let DeviceKind::DrumSampler { ref mut pads, ref mut pads_b, .. } = inst.kind
                 {
-                    match param_id {
-                        x if x == DrumPadParamId::GainDb as u32 => p.gain_db = val,
-                        x if x == DrumPadParamId::Pan as u32 => p.pan = val,
-                        x if x == DrumPadParamId::TuneSemitones as u32 => p.tune_semitones = val,
-                        _ => {}
+                    let target_pads = if bank_b { pads_b } else { pads };
+                    if let Some(p) = target_pads.iter_mut().find(|p| p.index == pad_idx) {
+                        match param_id {
+                            x if x == DrumPadParamId::GainDb as u32 => p.gain_db = val,
+                            x if x == DrumPadParamId::Pan as u32 => p.pan = val,
+                            x if x == DrumPadParamId::TuneSemitones as u32 => p.tune_semitones = val,
+                            _ => {}
+                        }
+                        if let Some(a) = &mut self.audio {
+                            let slot = if bank_b { pad_idx + DRUM_PAD_COUNT as u8 } else { pad_idx };
+                            a.send_param(ParamId::DrumPad { device: inst.id, pad: slot, param: param_id }, val);
+                        }
+                        self.dirty = true;
                     }
-                    if let Some(a) = &mut self.audio {
-                        a.send_param(ParamId::DrumPad { device: inst.id, pad: pad_idx, param: param_id }, val);
-                    }
-                    self.dirty = true;
                 }
             }
             Message::DrumPadToggleMute(pad_idx) => {
+                let bank_b = self.effective_drum_bank_b();
                 let before = self.project.clone();
                 if let Some(tid) = self.selected_track
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
-                    && let DeviceKind::DrumSampler { ref mut pads, .. } = inst.kind
-                    && let Some(p) = pads.iter_mut().find(|p| p.index == pad_idx)
+                    && let DeviceKind::DrumSampler { ref mut pads, ref mut pads_b, .. } = inst.kind
                 {
-                    p.muted = !p.muted;
+                    let target_pads = if bank_b { pads_b } else { pads };
+                    if let Some(p) = target_pads.iter_mut().find(|p| p.index == pad_idx) {
+                        p.muted = !p.muted;
+                    }
                 }
                 self.commit_edit("Toggle Drum Pad Mute", before);
             }
@@ -3091,37 +3235,31 @@ impl TaktApp {
                             .is_some_and(|t| matches!(t.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. })))
                     });
                     if is_drum_track {
-                        match self.kb.handle_drum_press(physical_key, modifiers.shift(), repeat) {
+                        // On Instrument & FX, Shift peeks the companion bank so Shift doesn't also remap 1-8 to 9-16
+                        // (Numpad . + 1-8 handles Pads 9-16 of whichever bank is exposed!).
+                        let shift_for_pads = if self.drawer_open && self.drawer_tab == DrawerTab::Instrument {
+                            false
+                        } else {
+                            modifiers.shift()
+                        };
+                        match self.kb.handle_drum_press(physical_key, shift_for_pads, repeat) {
                             DrumKeyAction::ToggleKit => {
-                                let cur_id = self.selected_track.and_then(|tid| {
-                                    self.project
-                                        .tracks
-                                        .iter()
-                                        .find(|t| t.id == tid)
-                                        .and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                                            Some(DeviceKind::DrumSampler { kit_id, .. }) => {
-                                                if kit_id.is_empty() {
-                                                    Some("acoustic".to_string())
-                                                } else {
-                                                    Some(kit_id.clone())
-                                                }
-                                            }
-                                            _ => None,
-                                        })
-                                }).unwrap_or_else(|| "acoustic".into());
-                                let next = kit_library::next_kit_id(&cur_id);
-                                return self.update(Message::SelectDrumKitById(next));
+                                return self.update(Message::ToggleDrumBank);
                             }
                             DrumKeyAction::TriggerPad(idx) => {
-                                let pitch = DRUM_BASE_NOTE + idx;
+                                let bank_b = self.effective_drum_bank_b();
+                                let pitch = (if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE }) + idx;
                                 let pad_name = self.selected_track.and_then(|tid| {
                                     self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                                        Some(DeviceKind::DrumSampler { pads, .. }) => pads.iter().find(|p| p.index == idx).map(|p| p.name.clone()),
+                                        Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
+                                            let bp = if bank_b { pads_b } else { pads };
+                                            bp.iter().find(|p| p.index == idx).map(|p| p.name.clone())
+                                        }
                                         _ => None,
                                     })
                                 }).unwrap_or_else(|| format!("Pad {}", idx + 1));
                                 self.selected_drum_pad = idx;
-                                self.last_note_label = format!("{pad_name} v{}", self.kb.velocity);
+                                self.last_note_label = format!("{} {pad_name}", if bank_b { "B" } else { "A" });
                                 if let Some(tid) = self.selected_track
                                     && let Some(a) = &mut self.audio
                                 {

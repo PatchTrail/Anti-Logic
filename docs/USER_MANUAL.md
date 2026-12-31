@@ -1,4 +1,4 @@
-# Anti-Logic User Manual (v1.8.2)
+# Anti-Logic User Manual (v1.9.0)
 
 Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW inspired by Logic Pro's dark studio workflow. No expensive MIDI hardware required.
 
@@ -44,8 +44,9 @@ Anti-Logic is organized into a single dark studio window:
   - Selecting a drum track locks the Piano Roll to MIDI `36–51` with real pad names and shifts Musical Typing to `Oct 2` (restoring your melodic octave when leaving).
   - **`1–8` / `Numpad 1–8`** → Pads `1–8`.
   - **Hold `Numpad .` + `1–8` / `Numpad 1–8`** (or **`Shift + 1–8`**) → Pads `9–16`. *(Holding `Numpad .` avoids Linux `Shift+NumLock` quirks where `Numpad 1` becomes `End`.)*
-  - **`9` / `Numpad 9`** → Cycle through all installed drum kits (`Acoustic`, `Electronic 808/909`, `Lo-Fi Dusty`, `Synthwave / Gated`, `Trap / Sub 808`, `Percussion / Brush`, plus any custom `kit.json` folder under `~/.local/share/anti-logic/kits/`).
-  - **Kit Dropdown:** Pick any kit directly inside `Instrument & FX`.
+  - **`9` / `Numpad 9`** → Flip active bank (**Bank A `36–51` ↔ Bank B `52–67`**) with zero audio cuts or Undo entries.
+  - **Hold `Shift` inside `Instrument & FX`** → Momentarily peek the companion bank across both the 16-pad grid and bottom `Keys` strip; release `Shift` to snap straight back!
+  - **`A:` / `B:` Kit Dropdowns:** Independently assign any of the 6+ drum kits (`Acoustic`, `Electronic 808/909`, `Lo-Fi Dusty`, `Synthwave / Gated`, `Trap / Sub 808`, `Percussion / Brush`, or custom `kit.json` folders) to Bank A and Bank B inside `Instrument & FX`. Both stay hot in RAM with bank-isolated choke groups.
   - **`F1–F9`** are reserved for live track mutes (never drums).
 - **SoundFont Player (GS):** Reads real presets (`bank`, `program`, `name`) directly out of any loaded `.sf2` file.
 - **Settings (`Settings` button in topbar):** Configure Sample Rate (`44.1 / 48 / 96 kHz`), Buffer Size (`64–1024`), Default Export Folder, custom CLAP/VST3 search folders, and Saved Workspace Layouts (`config.json` or portable `anti-logic-portable.json` next to the binary).

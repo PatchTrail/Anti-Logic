@@ -71,7 +71,7 @@ pub struct ScheduledAudioClip {
 #[derive(Clone)]
 pub enum InstrumentConfig {
     Synth(SynthParams),
-    DrumSampler { pads: Vec<DrumPad> },
+    DrumSampler { pads: Vec<DrumPad>, pads_b: Vec<DrumPad> },
     SoundFont {
         volume: u8,
         pan: u8,
@@ -152,8 +152,8 @@ impl ArrangementSnapshot {
                 }
                 let cfg = match &dev.kind {
                     DeviceKind::BuiltinSynth(p) => InstrumentConfig::Synth(*p),
-                    DeviceKind::DrumSampler { pads, .. } => {
-                        InstrumentConfig::DrumSampler { pads: pads.clone() }
+                    DeviceKind::DrumSampler { pads, pads_b, .. } => {
+                        InstrumentConfig::DrumSampler { pads: pads.clone(), pads_b: pads_b.clone() }
                     }
                     DeviceKind::SoundFont {
                         volume,

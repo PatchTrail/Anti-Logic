@@ -6,9 +6,16 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.8.4)
+## Highlights (v1.9.0)
 
-- **Built-In Real-Time `Pitch Correct` (`Auto-Tune`) FX**: Click **`+Tune`** inside `Instrument & FX` (Track or Master FX) for zero-allocation, real-time pitch correction behind a swappable **`PitchDetector` trait** (Tier 0 YIN pitch estimator + constant-power dual-tap Hann granular shifter today; ready for optional `FCPE` CPU neural detection later). Controls: **`Key`** (`C..B`), **`Scale`** (`Chromatic / Major / Minor / Pent Maj / Pent Min`), **`Retune`** (`0–200 ms`), and **`Mix`**. Enum parameter pills (`Key`, `Scale`, `Filter Mode`) now show readable labels directly.
+- **Dual-Bank 32-Pad `DrumSampler` + Momentary `Shift` Peek**:
+  - **Bank A (`MIDI 36–51`)** and **Bank B (`MIDI 52–67`)** stay **simultaneously preloaded in RAM** with bank-isolated choke groups (zero audio cuts or dropped tails when flipping banks!).
+  - Assign **any** of the 6+ built-in / custom `kit.json` drum kits to **`A:`** and **`B:`** independently inside `Instrument & FX`.
+  - **`9` / `Numpad 9`** flips active bank (`Bank A` ↔ `Bank B`) with zero Undo spam.
+  - **Hold `Shift`** inside `Instrument & FX` to **momentarily peek** at the opposite bank (`PEEK B (Shift)` / `PEEK A (Shift)`) across both the 16-pad grid and bottom `Keys` strip; release `Shift` to snap straight back!
+  - **`Numpad .` + `1–8` / `Numpad 1–8`** plays Pads `9–16` of whichever bank is exposed. Legacy single-bank projects auto-populate `Bank B` with a companion kit on load.
+
+- **Built-In Real-Time `Pitch Correct` (`Auto-Tune`) FX (v1.8.4)**: Click **`+Tune`** inside `Instrument & FX` (Track or Master FX) for zero-allocation, real-time pitch correction behind a swappable **`PitchDetector` trait** (Tier 0 YIN pitch estimator + constant-power dual-tap Hann granular shifter today; ready for optional `FCPE` CPU neural detection later). Controls: **`Key`** (`C..B`), **`Scale`** (`Chromatic / Major / Minor / Pent Maj / Pent Min`), **`Retune`** (`0–200 ms`), and **`Mix`**. Enum parameter pills (`Key`, `Scale`, `Filter Mode`) now show readable labels directly.
 
 - **Rock-Steady LCD & Title Name (v1.8.3)**: Fixed monospace column widths across `POSITION`, `TEMPO`, `SIG`, `CPU / XR`, `NOTE`, `O#`, and `V#` stop the top control bar from shaking as CPU spikes or playhead digits change. The active project name (`*` when unsaved) now displays right next to **`ANTI-LOGIC`** and in the window title.
 - **Full-Song Timeline & Automation Fit**: Lowered Timeline zoom/fit floor from `8–12 px/beat` to **`2 px/beat`** so 52–120+ bar songs fit cleanly edge-to-edge on click of **`Fit`**. `Automation` now auto-fits the full song width and shows the live playhead line.

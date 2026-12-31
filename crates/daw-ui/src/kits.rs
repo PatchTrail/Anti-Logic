@@ -261,6 +261,8 @@ mod tests {
                 kind: DeviceKind::DrumSampler {
                     kit_id: "acoustic".into(),
                     pads,
+                    kit_b_id: String::new(),
+                    pads_b: Vec::new(),
                 },
             }),
             clips: vec![Clip::Midi {

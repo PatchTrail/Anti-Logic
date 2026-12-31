@@ -195,12 +195,6 @@ pub fn find_kit(kit_id: &str) -> DrumKitEntry {
         .unwrap_or_else(|| all[0].clone())
 }
 
-pub fn next_kit_id(current_id: &str) -> String {
-    let all = discover_drum_kits();
-    let idx = all.iter().position(|k| k.id == current_id).unwrap_or(0);
-    all[(idx + 1) % all.len()].id.clone()
-}
-
 /// Load any kit by ID (bundled CC0 WAVs, procedural royalty-free kit, or user `kit.json` folder).
 #[allow(clippy::too_many_arguments)]
 pub fn load_kit_by_id(

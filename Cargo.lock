@@ -1042,7 +1042,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "daw-audio"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "cpal",
  "daw-core",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "daw-core"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "daw-engine"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "assert_no_alloc",
  "daw-core",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "daw-plugins"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "clack-extensions",
  "clack-host",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "daw-scan"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "daw-plugins",
  "serde",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "daw-ui"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "daw-audio",
  "daw-core",
@@ -3241,7 +3241,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phase0-spikes"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "assert_no_alloc",
  "clack-extensions",

@@ -172,7 +172,8 @@ pub(crate) enum Message {
     AddDrumTrack(bool), // true = electronic
     AddSoundFontTrack,
     LoadCustomSoundFont,
-    SelectDrumKitById(String),
+    SelectDrumBankKit { bank_b: bool, kit_id: String },
+    ToggleDrumBank,
     TriggerDrumPad(u8),
     DrumPadParamChanged(u8, u32, f32),
     DrumPadToggleMute(u8),

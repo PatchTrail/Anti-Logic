@@ -250,10 +250,10 @@ impl AudioEngine {
             DeviceKind::BuiltinSynth(p) => {
                 self.ensure_instrument_slot(device_id, &InstrumentConfig::Synth(*p));
             }
-            DeviceKind::DrumSampler { pads, .. } => {
+            DeviceKind::DrumSampler { pads, pads_b, .. } => {
                 self.ensure_instrument_slot(
                     device_id,
-                    &InstrumentConfig::DrumSampler { pads: pads.clone() },
+                    &InstrumentConfig::DrumSampler { pads: pads.clone(), pads_b: pads_b.clone() },
                 );
             }
             DeviceKind::BuiltinEffect(p) => {
@@ -404,8 +404,9 @@ impl AudioEngine {
             {
                 match (dsp, cfg) {
                     (DeviceDsp::Synth(s), InstrumentConfig::Synth(p)) => s.apply_params(*p),
-                    (DeviceDsp::Drums(d), InstrumentConfig::DrumSampler { pads }) => {
-                        d.apply_pad_configs(pads);
+                    (DeviceDsp::Drums(d), InstrumentConfig::DrumSampler { pads, pads_b }) => {
+                        d.apply_pad_configs_bank(0, pads);
+                        d.apply_pad_configs_bank(1, pads_b);
                     }
                     (
                         DeviceDsp::SoundFont(sf),
@@ -612,12 +613,14 @@ impl AudioEngine {
             (None, InstrumentConfig::Synth(p)) => {
                 slot.dsp = Some(DeviceDsp::Synth(SubtractiveSynth::new(sr_f, *p)));
             }
-            (Some(DeviceDsp::Drums(d)), InstrumentConfig::DrumSampler { pads }) => {
-                d.apply_pad_configs(pads);
+            (Some(DeviceDsp::Drums(d)), InstrumentConfig::DrumSampler { pads, pads_b }) => {
+                d.apply_pad_configs_bank(0, pads);
+                d.apply_pad_configs_bank(1, pads_b);
             }
-            (None, InstrumentConfig::DrumSampler { pads }) => {
+            (None, InstrumentConfig::DrumSampler { pads, pads_b }) => {
                 let mut d = DrumSampler::new(sr_f);
-                d.apply_pad_configs(pads);
+                d.apply_pad_configs_bank(0, pads);
+                d.apply_pad_configs_bank(1, pads_b);
                 slot.dsp = Some(DeviceDsp::Drums(d));
             }
             _ => {}

@@ -269,21 +269,23 @@ pub fn bounce_project_to_wav(
                         );
                     }
                 }
-                DeviceKind::DrumSampler { pads, .. } => {
-                    for pad in pads {
-                        if let Some(aid) = pad.asset
-                            && let Some(buf) = audio_assets.get(&aid)
-                        {
-                            engine.install_processor_direct(
-                                inst.id,
-                                LiveProcessorPayload::DrumPad {
-                                    pad_index: pad.index as usize,
-                                    buffer: Some(daw_engine::PadBuffer {
-                                        left: buf.left.clone(),
-                                        right: buf.right.clone(),
-                                    }),
-                                },
-                            );
+                DeviceKind::DrumSampler { pads, pads_b, .. } => {
+                    for (bank_offset, bank_pads) in [(0usize, pads), (daw_core::DRUM_PAD_COUNT, pads_b)] {
+                        for pad in bank_pads {
+                            if let Some(aid) = pad.asset
+                                && let Some(buf) = audio_assets.get(&aid)
+                            {
+                                engine.install_processor_direct(
+                                    inst.id,
+                                    LiveProcessorPayload::DrumPad {
+                                        pad_index: bank_offset + pad.index as usize,
+                                        buffer: Some(daw_engine::PadBuffer {
+                                            left: buf.left.clone(),
+                                            right: buf.right.clone(),
+                                        }),
+                                    },
+                                );
+                            }
                         }
                     }
                 }
