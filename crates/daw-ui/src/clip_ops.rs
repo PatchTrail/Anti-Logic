@@ -14,7 +14,8 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             content_offset_ticks,
             fade_in_ticks,
             fade_out_ticks,
-            fade_curve,
+            fade_in_curve,
+            fade_out_curve,
             notes,
             pitch_bend,
             ..
@@ -38,7 +39,8 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
                 content_offset_ticks: *content_offset_ticks,
                 fade_in_ticks: *fade_in_ticks,
                 fade_out_ticks: *fade_out_ticks,
-                fade_curve: *fade_curve,
+                fade_in_curve: *fade_in_curve,
+                fade_out_curve: *fade_out_curve,
                 notes: cloned_notes,
                 pitch_bend: pitch_bend.clone(),
             }
@@ -51,7 +53,8 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             source_length,
             fade_in_ticks,
             fade_out_ticks,
-            fade_curve,
+            fade_in_curve,
+            fade_out_curve,
             ..
         } => Clip::Audio {
             id: ids.clip(),
@@ -62,7 +65,8 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             source_length: *source_length,
             fade_in_ticks: *fade_in_ticks,
             fade_out_ticks: *fade_out_ticks,
-            fade_curve: *fade_curve,
+            fade_in_curve: *fade_in_curve,
+            fade_out_curve: *fade_out_curve,
         },
     }
 }
@@ -83,7 +87,8 @@ pub(crate) fn split_clip_at_tick(
             content_offset_ticks,
             fade_in_ticks,
             fade_out_ticks,
-            fade_curve,
+            fade_in_curve,
+            fade_out_curve,
             notes,
             pitch_bend,
             ..
@@ -137,7 +142,8 @@ pub(crate) fn split_clip_at_tick(
                 content_offset_ticks: *content_offset_ticks,
                 fade_in_ticks: Tick(fade_in_ticks.0.min(vis_cut)),
                 fade_out_ticks: Tick::ZERO,
-                fade_curve: *fade_curve,
+                fade_in_curve: *fade_in_curve,
+                fade_out_curve: daw_core::AutomationCurve::Linear,
                 notes: left_notes,
                 pitch_bend: left_pb,
             };
@@ -150,7 +156,8 @@ pub(crate) fn split_clip_at_tick(
                 content_offset_ticks: Tick::ZERO,
                 fade_in_ticks: Tick::ZERO,
                 fade_out_ticks: Tick(fade_out_ticks.0.min(right_len)),
-                fade_curve: *fade_curve,
+                fade_in_curve: daw_core::AutomationCurve::Linear,
+                fade_out_curve: *fade_out_curve,
                 notes: right_notes,
                 pitch_bend: right_pb,
             };
@@ -164,7 +171,8 @@ pub(crate) fn split_clip_at_tick(
             source_length,
             fade_in_ticks,
             fade_out_ticks,
-            fade_curve,
+            fade_in_curve,
+            fade_out_curve,
             ..
         } => {
             let start_s = tempo_map.tick_to_samples(*start, sample_rate);
@@ -186,7 +194,8 @@ pub(crate) fn split_clip_at_tick(
                 source_length: left_len,
                 fade_in_ticks: Tick(fade_in_ticks.0.min(left_ticks)),
                 fade_out_ticks: Tick::ZERO,
-                fade_curve: *fade_curve,
+                fade_in_curve: *fade_in_curve,
+                fade_out_curve: daw_core::AutomationCurve::Linear,
             };
             let right = Clip::Audio {
                 id: ids.clip(),
@@ -197,7 +206,8 @@ pub(crate) fn split_clip_at_tick(
                 source_length: right_len,
                 fade_in_ticks: Tick::ZERO,
                 fade_out_ticks: Tick(fade_out_ticks.0.min(right_ticks)),
-                fade_curve: *fade_curve,
+                fade_in_curve: daw_core::AutomationCurve::Linear,
+                fade_out_curve: *fade_out_curve,
             };
             Some((left, right))
         }
@@ -294,7 +304,8 @@ pub(crate) fn extract_melody_to_midi(
         content_offset_ticks: Tick::ZERO,
         fade_in_ticks: Tick::ZERO,
         fade_out_ticks: Tick::ZERO,
-        fade_curve: daw_core::AutomationCurve::Linear,
+        fade_in_curve: daw_core::AutomationCurve::Linear,
+        fade_out_curve: daw_core::AutomationCurve::Linear,
         notes,
         pitch_bend: Vec::new(),
     }
@@ -319,7 +330,8 @@ mod tests {
             content_offset_ticks: Tick::ZERO,
             fade_in_ticks: Tick::ZERO,
             fade_out_ticks: Tick::ZERO,
-            fade_curve: daw_core::AutomationCurve::Linear,
+            fade_in_curve: daw_core::AutomationCurve::Linear,
+            fade_out_curve: daw_core::AutomationCurve::Linear,
             notes: vec![MidiNote {
                 id: ids.note(),
                 pitch: 64,

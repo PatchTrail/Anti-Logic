@@ -28,7 +28,8 @@ pub fn clip_fade_gain(
     len: f32,
     fade_in: f32,
     fade_out: f32,
-    curve: AutomationCurve,
+    fade_in_curve: AutomationCurve,
+    fade_out_curve: AutomationCurve,
 ) -> f32 {
     if len <= 0.0 {
         return 1.0;
@@ -42,12 +43,12 @@ pub fn clip_fade_gain(
     }
     let p = pos.clamp(0.0, len);
     let g_in = if fi > 0.0 && p < fi {
-        shape_fade_curve(p / fi, curve)
+        shape_fade_curve(p / fi, fade_in_curve)
     } else {
         1.0
     };
     let g_out = if fo > 0.0 && p > len - fo {
-        shape_fade_curve((len - p) / fo, curve)
+        shape_fade_curve((len - p) / fo, fade_out_curve)
     } else {
         1.0
     };
@@ -112,7 +113,8 @@ pub struct ScheduledAudioClip {
     pub overlap_fade_start: Option<u64>,
     pub fade_in_samples: f32,
     pub fade_out_samples: f32,
-    pub fade_curve: AutomationCurve,
+    pub fade_in_curve: AutomationCurve,
+    pub fade_out_curve: AutomationCurve,
     pub source_offset_frames: usize,
     pub buffer: AudioBuffer,
 }
@@ -260,7 +262,8 @@ impl ArrangementSnapshot {
                         content_offset_ticks,
                         fade_in_ticks,
                         fade_out_ticks,
-                        fade_curve,
+                        fade_in_curve,
+                        fade_out_curve,
                         notes,
                         pitch_bend,
                         ..
@@ -289,7 +292,7 @@ impl ArrangementSnapshot {
                             let vel = if has_fade {
                                 // Sample fade slightly inside the note so a long chord at bar 1 swells gently
                                 let probe = rel_start as f32 + ((vis_hi - vis_lo).min(480) as f32) * 0.5;
-                                let g = clip_fade_gain(probe, clip_len_f, fi_f, fo_f, *fade_curve);
+                                let g = clip_fade_gain(probe, clip_len_f, fi_f, fo_f, *fade_in_curve, *fade_out_curve);
                                 (n.velocity as f32 * g).round().clamp(1.0, 127.0) as u8
                             } else {
                                 n.velocity.clamp(1, 127)
@@ -339,7 +342,8 @@ impl ArrangementSnapshot {
                         source_length,
                         fade_in_ticks,
                         fade_out_ticks,
-                        fade_curve,
+                        fade_in_curve,
+                        fade_out_curve,
                         ..
                     } => {
                         let Some(buf) = audio_assets.get(asset) else {
@@ -378,7 +382,8 @@ impl ArrangementSnapshot {
                             overlap_fade_start: None,
                             fade_in_samples,
                             fade_out_samples,
-                            fade_curve: *fade_curve,
+                            fade_in_curve: *fade_in_curve,
+                            fade_out_curve: *fade_out_curve,
                             source_offset_frames: offset,
                             buffer: buf.clone(),
                         });
@@ -458,17 +463,18 @@ mod tests {
     use daw_core::MidiNote;
 
     #[test]
-    fn clip_fade_gain_shapes_all_curves_symmetrically() {
-        assert!((clip_fade_gain(0.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 0.0).abs() < 1e-6);
-        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 0.5).abs() < 1e-6);
-        assert!((clip_fade_gain(50.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 1.0).abs() < 1e-6);
-        assert!((clip_fade_gain(90.0, 100.0, 20.0, 20.0, AutomationCurve::Linear) - 0.5).abs() < 1e-6);
-        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::EaseIn) - 0.25).abs() < 1e-6);
-        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::EaseOut) - 0.75).abs() < 1e-6);
-        assert!((clip_fade_gain(9.0, 100.0, 20.0, 0.0, AutomationCurve::Step) - 0.0).abs() < 1e-6);
-        assert!((clip_fade_gain(11.0, 100.0, 20.0, 0.0, AutomationCurve::Step) - 1.0).abs() < 1e-6);
+    fn clip_fade_gain_shapes_in_and_out_curves_independently() {
+        assert!((clip_fade_gain(0.0, 100.0, 20.0, 20.0, AutomationCurve::Linear, AutomationCurve::Linear) - 0.0).abs() < 1e-6);
+        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::Linear, AutomationCurve::Linear) - 0.5).abs() < 1e-6);
+        assert!((clip_fade_gain(50.0, 100.0, 20.0, 20.0, AutomationCurve::Linear, AutomationCurve::Linear) - 1.0).abs() < 1e-6);
+        assert!((clip_fade_gain(90.0, 100.0, 20.0, 20.0, AutomationCurve::Linear, AutomationCurve::Linear) - 0.5).abs() < 1e-6);
+        // Independent curves: EaseIn on Fade In (0.25 at midpoint) does NOT affect EaseOut on Fade Out (0.75 at midpoint)!
+        assert!((clip_fade_gain(10.0, 100.0, 20.0, 20.0, AutomationCurve::EaseIn, AutomationCurve::EaseOut) - 0.25).abs() < 1e-6);
+        assert!((clip_fade_gain(90.0, 100.0, 20.0, 20.0, AutomationCurve::EaseIn, AutomationCurve::EaseOut) - 0.75).abs() < 1e-6);
+        assert!((clip_fade_gain(9.0, 100.0, 20.0, 0.0, AutomationCurve::Step, AutomationCurve::Linear) - 0.0).abs() < 1e-6);
+        assert!((clip_fade_gain(11.0, 100.0, 20.0, 0.0, AutomationCurve::Step, AutomationCurve::Linear) - 1.0).abs() < 1e-6);
         // Overlapping fade-in + fade-out rescale proportionally instead of collapsing
-        let mid = clip_fade_gain(50.0, 100.0, 80.0, 80.0, AutomationCurve::Linear);
+        let mid = clip_fade_gain(50.0, 100.0, 80.0, 80.0, AutomationCurve::Linear, AutomationCurve::Linear);
         assert!((mid - 1.0).abs() < 1e-5, "expected midpoint gain 1.0, got {mid}");
     }
 
@@ -485,7 +491,8 @@ mod tests {
             content_offset_ticks: Tick(960), // left-trimmed past n1
             fade_in_ticks: Tick(960),
             fade_out_ticks: Tick(0),
-            fade_curve: AutomationCurve::Linear,
+            fade_in_curve: AutomationCurve::Linear,
+            fade_out_curve: AutomationCurve::Linear,
             notes: vec![n1, n2],
             pitch_bend: Vec::new(),
         }];

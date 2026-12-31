@@ -531,7 +531,8 @@ mod tests {
                 source_length: audio_frames as u64,
                 fade_in_ticks: Tick::ZERO,
                 fade_out_ticks: Tick::ZERO,
-                fade_curve: AutomationCurve::Linear,
+                fade_in_curve: AutomationCurve::Linear,
+                fade_out_curve: AutomationCurve::Linear,
             }],
             automation: vec![AutomationLane {
                 target: ParamId::TrackGain(audio_tid),

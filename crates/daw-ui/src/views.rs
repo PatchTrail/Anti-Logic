@@ -1688,15 +1688,16 @@ impl TaktApp {
                 .and_then(|t| t.clips.iter().find(|c| c.id() == cid));
             let is_audio = clip_ref.is_some_and(|c| matches!(c, Clip::Audio { .. }));
             let has_fades = clip_ref.is_some_and(|c| c.fade_in_ticks().0 > 0 || c.fade_out_ticks().0 > 0);
-            let cur_curve = clip_ref.map(|c| c.fade_curve()).unwrap_or(AutomationCurve::Linear);
+            let in_curve = clip_ref.map(|c| c.fade_in_curve()).unwrap_or(AutomationCurve::Linear);
+            let out_curve = clip_ref.map(|c| c.fade_out_curve()).unwrap_or(AutomationCurve::Linear);
             let bar_ticks = Tick(ticks_per_bar(self.project.time_sig));
             let insp_off = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
                 self.inspector_w + 14.0
             } else {
                 8.0
             };
-            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 230.0).max(16.0));
-            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 320.0).max(60.0));
+            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 250.0).max(16.0));
+            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 350.0).max(60.0));
             let mut mcol = column![
                 text(if is_audio { "AUDIO CLIP" } else { "MIDI CLIP" }).size(9.0).color(theme::LCD_TEAL),
             ]
@@ -1743,39 +1744,53 @@ impl TaktApp {
                 );
             }
             mcol = mcol
-                .push(text("FADES").size(8.5).color(theme::TEXT_MUTED))
+                .push(text("FADE IN (INDEPENDENT)").size(8.5).color(theme::TEXT_MUTED))
                 .push(
                     row![
-                        button(text("Fade In 1b").size(10.5))
+                        button(text("1b").size(10.0))
                             .style(theme::btn_neutral)
-                            .padding([4, 6])
-                            .width(Length::Fill)
+                            .padding([3, 6])
                             .on_press(Message::ApplyClipFadeIn(tid, cid, bar_ticks)),
-                        button(text("Fade Out 1b").size(10.5))
-                            .style(theme::btn_neutral)
-                            .padding([4, 6])
+                        button(text("Lin").size(10.0))
+                            .style(if in_curve == AutomationCurve::Linear { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 5])
                             .width(Length::Fill)
-                            .on_press(Message::ApplyClipFadeOut(tid, cid, bar_ticks)),
+                            .on_press(Message::SetClipFadeInCurve(tid, cid, AutomationCurve::Linear)),
+                        button(text("EaseIn").size(10.0))
+                            .style(if in_curve == AutomationCurve::EaseIn { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 5])
+                            .width(Length::Fill)
+                            .on_press(Message::SetClipFadeInCurve(tid, cid, AutomationCurve::EaseIn)),
+                        button(text("EaseOut").size(10.0))
+                            .style(if in_curve == AutomationCurve::EaseOut { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 5])
+                            .width(Length::Fill)
+                            .on_press(Message::SetClipFadeInCurve(tid, cid, AutomationCurve::EaseOut)),
                     ]
-                    .spacing(4),
+                    .spacing(3),
                 )
+                .push(text("FADE OUT (INDEPENDENT)").size(8.5).color(theme::TEXT_MUTED))
                 .push(
                     row![
+                        button(text("1b").size(10.0))
+                            .style(theme::btn_neutral)
+                            .padding([3, 6])
+                            .on_press(Message::ApplyClipFadeOut(tid, cid, bar_ticks)),
                         button(text("Lin").size(10.0))
-                            .style(if cur_curve == AutomationCurve::Linear { theme::btn_blue } else { theme::btn_neutral })
+                            .style(if out_curve == AutomationCurve::Linear { theme::btn_blue } else { theme::btn_neutral })
                             .padding([3, 5])
                             .width(Length::Fill)
-                            .on_press(Message::SetClipFadeCurve(tid, cid, AutomationCurve::Linear)),
+                            .on_press(Message::SetClipFadeOutCurve(tid, cid, AutomationCurve::Linear)),
                         button(text("EaseIn").size(10.0))
-                            .style(if cur_curve == AutomationCurve::EaseIn { theme::btn_blue } else { theme::btn_neutral })
+                            .style(if out_curve == AutomationCurve::EaseIn { theme::btn_blue } else { theme::btn_neutral })
                             .padding([3, 5])
                             .width(Length::Fill)
-                            .on_press(Message::SetClipFadeCurve(tid, cid, AutomationCurve::EaseIn)),
+                            .on_press(Message::SetClipFadeOutCurve(tid, cid, AutomationCurve::EaseIn)),
                         button(text("EaseOut").size(10.0))
-                            .style(if cur_curve == AutomationCurve::EaseOut { theme::btn_blue } else { theme::btn_neutral })
+                            .style(if out_curve == AutomationCurve::EaseOut { theme::btn_blue } else { theme::btn_neutral })
                             .padding([3, 5])
                             .width(Length::Fill)
-                            .on_press(Message::SetClipFadeCurve(tid, cid, AutomationCurve::EaseOut)),
+                            .on_press(Message::SetClipFadeOutCurve(tid, cid, AutomationCurve::EaseOut)),
                     ]
                     .spacing(3),
                 );
@@ -1797,7 +1812,7 @@ impl TaktApp {
             );
             let card = container(mcol)
                 .padding(8)
-                .width(Length::Fixed(214.0))
+                .width(Length::Fixed(238.0))
                 .style(theme::panel_style);
             let backdrop = mouse_area(
                 column![

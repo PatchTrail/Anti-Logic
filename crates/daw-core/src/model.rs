@@ -87,7 +87,8 @@ impl Project {
                     content_offset_ticks: Tick::ZERO,
                     fade_in_ticks: Tick::ZERO,
                     fade_out_ticks: Tick::ZERO,
-                    fade_curve: AutomationCurve::Linear,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
                     notes: starter_notes,
                     pitch_bend: Vec::new(),
                 }],
@@ -719,7 +720,9 @@ pub enum Clip {
         #[serde(default)]
         fade_out_ticks: Tick,
         #[serde(default)]
-        fade_curve: AutomationCurve,
+        fade_in_curve: AutomationCurve,
+        #[serde(default)]
+        fade_out_curve: AutomationCurve,
         notes: Vec<MidiNote>,
         #[serde(default)]
         pitch_bend: Vec<(Tick, i16)>, // -8192..=8191, relative to untrimmed clip origin
@@ -737,7 +740,9 @@ pub enum Clip {
         #[serde(default)]
         fade_out_ticks: Tick,
         #[serde(default)]
-        fade_curve: AutomationCurve,
+        fade_in_curve: AutomationCurve,
+        #[serde(default)]
+        fade_out_curve: AutomationCurve,
     },
 }
 
@@ -779,9 +784,15 @@ impl Clip {
         }
     }
 
-    pub fn fade_curve(&self) -> AutomationCurve {
+    pub fn fade_in_curve(&self) -> AutomationCurve {
         match self {
-            Self::Midi { fade_curve, .. } | Self::Audio { fade_curve, .. } => *fade_curve,
+            Self::Midi { fade_in_curve, .. } | Self::Audio { fade_in_curve, .. } => *fade_in_curve,
+        }
+    }
+
+    pub fn fade_out_curve(&self) -> AutomationCurve {
+        match self {
+            Self::Midi { fade_out_curve, .. } | Self::Audio { fade_out_curve, .. } => *fade_out_curve,
         }
     }
 
@@ -811,9 +822,19 @@ impl Clip {
         }
     }
 
-    pub fn set_fade_curve(&mut self, curve: AutomationCurve) {
+    pub fn set_fade_in_curve(&mut self, curve: AutomationCurve) {
         match self {
-            Self::Midi { fade_curve, .. } | Self::Audio { fade_curve, .. } => *fade_curve = curve,
+            Self::Midi { fade_in_curve, .. } | Self::Audio { fade_in_curve, .. } => {
+                *fade_in_curve = curve;
+            }
+        }
+    }
+
+    pub fn set_fade_out_curve(&mut self, curve: AutomationCurve) {
+        match self {
+            Self::Midi { fade_out_curve, .. } | Self::Audio { fade_out_curve, .. } => {
+                *fade_out_curve = curve;
+            }
         }
     }
 }

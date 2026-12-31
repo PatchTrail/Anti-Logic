@@ -401,6 +401,18 @@ pub struct TimelineCanvas<'a> {
     pub peaks: &'a HashMap<daw_core::AssetId, WaveformPeaks>,
 }
 
+fn fade_handle_xs(x: f32, w: f32, fi_t: f32, fo_t: f32, clip_len_ticks: f32) -> (f32, f32) {
+    let mut fi_hx = (x + (fi_t / clip_len_ticks) * w).clamp(x + 5.0, x + w - 5.0);
+    let mut fo_hx = (x + w - (fo_t / clip_len_ticks) * w).clamp(x + 5.0, x + w - 5.0);
+    // Keep handles visually separated so neither ever hides underneath the other
+    if fo_hx - fi_hx < 10.0 {
+        let mid = 0.5 * (fi_hx + fo_hx);
+        fi_hx = (mid - 5.0).max(x + 5.0);
+        fo_hx = (mid + 5.0).min(x + w - 5.0);
+    }
+    (fi_hx, fo_hx)
+}
+
 fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
     Path::new(|b| {
@@ -514,16 +526,24 @@ impl<'a> TimelineCanvas<'a> {
                 // Fade handles sit just under the top title strip of wide clips
                 if cw >= 36.0 {
                     let clip_len_ticks = (self.clip_len_beats(clip) * TICKS_PER_QUARTER as f32).max(1.0);
-                    let fi_w = (clip.fade_in_ticks().0 as f32 / clip_len_ticks) * cw;
-                    let fo_w = (clip.fade_out_ticks().0 as f32 / clip_len_ticks) * cw;
-                    let hy = y_top + 18.0;
-                    let fi_hx = cx + fi_w.clamp(4.0, cw - 4.0);
-                    let fo_hx = cx + (cw - fo_w).clamp(4.0, cw - 4.0);
-                    if (pos.x - fi_hx).hypot(pos.y - hy) <= 9.0 {
-                        return Some((track.id, clip.id(), clip.start(), ClipHitZone::FadeInHandle));
+                    let mut fi_t = clip.fade_in_ticks().0.max(0) as f32;
+                    let mut fo_t = clip.fade_out_ticks().0.max(0) as f32;
+                    if fi_t + fo_t > clip_len_ticks {
+                        let s = clip_len_ticks / (fi_t + fo_t);
+                        fi_t *= s;
+                        fo_t *= s;
                     }
-                    if (pos.x - fo_hx).hypot(pos.y - hy) <= 9.0 {
-                        return Some((track.id, clip.id(), clip.start(), ClipHitZone::FadeOutHandle));
+                    let hy = y_top + 18.0;
+                    let (fi_hx, fo_hx) = fade_handle_xs(cx, cw, fi_t, fo_t, clip_len_ticks);
+                    let d_in = (pos.x - fi_hx).hypot(pos.y - hy);
+                    let d_out = (pos.x - fo_hx).hypot(pos.y - hy);
+                    if d_in.min(d_out) <= 12.0 {
+                        let zone = if d_in <= d_out {
+                            ClipHitZone::FadeInHandle
+                        } else {
+                            ClipHitZone::FadeOutHandle
+                        };
+                        return Some((track.id, clip.id(), clip.start(), zone));
                     }
                 }
                 let edge_tol = (cw * 0.25).clamp(4.0, 8.0);
@@ -745,7 +765,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             let cx = self.tick_to_x(c.start());
                             let cw = (self.clip_len_beats(c) * self.px_per_beat).max(8.0);
                             let frac = ((pos.x - cx) / cw).clamp(0.0, 1.0);
-                            let fi = Tick(((frac * len_ticks as f32).round() as i64).clamp(0, len_ticks));
+                            let max_fi = (len_ticks - c.fade_out_ticks().0.max(0)).max(0);
+                            let fi = Tick(((frac * len_ticks as f32).round() as i64).clamp(0, max_fi));
                             return Some(Action::publish(TimelineMsg::SetClipFade {
                                 track,
                                 clip,
@@ -766,7 +787,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             let cx = self.tick_to_x(c.start());
                             let cw = (self.clip_len_beats(c) * self.px_per_beat).max(8.0);
                             let frac = (((cx + cw) - pos.x) / cw).clamp(0.0, 1.0);
-                            let fo = Tick(((frac * len_ticks as f32).round() as i64).clamp(0, len_ticks));
+                            let max_fo = (len_ticks - c.fade_in_ticks().0.max(0)).max(0);
+                            let fo = Tick(((frac * len_ticks as f32).round() as i64).clamp(0, max_fo));
                             return Some(Action::publish(TimelineMsg::SetClipFade {
                                 track,
                                 clip,
@@ -1254,7 +1276,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     let f_top = y + 16.0;
                     let f_bot = y + h;
                     let f_h = (f_bot - f_top).max(1.0);
-                    let curve = clip.fade_curve();
+                    let in_curve = clip.fade_in_curve();
+                    let out_curve = clip.fade_out_curve();
                     if fi_t > 0.0 && w > 6.0 {
                         let fi_w = (fi_t / clip_len_ticks) * w;
                         let steps = 20usize;
@@ -1262,7 +1285,14 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         for s in 0..=steps {
                             let frac = s as f32 / steps as f32;
                             let px = (x + frac * fi_w).max(HEADER_WIDTH);
-                            let g = daw_engine::clip_fade_gain(frac * fi_t, clip_len_ticks, fi_t, 0.0, curve);
+                            let g = daw_engine::clip_fade_gain(
+                                frac * fi_t,
+                                clip_len_ticks,
+                                fi_t,
+                                0.0,
+                                in_curve,
+                                out_curve,
+                            );
                             let py = f_bot - g * f_h;
                             pts.push(Point::new(px, py));
                         }
@@ -1299,7 +1329,14 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             let frac = s as f32 / steps as f32;
                             let px = (x_start + frac * fo_w).max(HEADER_WIDTH);
                             let pos_t = clip_len_ticks - fo_t + frac * fo_t;
-                            let g = daw_engine::clip_fade_gain(pos_t, clip_len_ticks, 0.0, fo_t, curve);
+                            let g = daw_engine::clip_fade_gain(
+                                pos_t,
+                                clip_len_ticks,
+                                0.0,
+                                fo_t,
+                                in_curve,
+                                out_curve,
+                            );
                             let py = f_bot - g * f_h;
                             pts.push(Point::new(px, py));
                         }
@@ -1328,8 +1365,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         );
                     }
                     if w >= 36.0 {
-                        let fi_hx = (x + (fi_t / clip_len_ticks) * w).clamp(x + 4.0, x + w - 4.0);
-                        let fo_hx = (x + w - (fo_t / clip_len_ticks) * w).clamp(x + 4.0, x + w - 4.0);
+                        let (fi_hx, fo_hx) = fade_handle_xs(x, w, fi_t, fo_t, clip_len_ticks);
                         let handle_alpha = if selected { 0.95 } else { 0.55 };
                         if fi_hx >= HEADER_WIDTH {
                             frame.fill(
@@ -1557,5 +1593,14 @@ mod tests {
         assert_eq!((as2, ao2, al2), (Tick(1920), 0, 96_000));
         let (_, _, al3) = trim_audio_clip(as2, ao2, al2, 96_000, Tick(19200), &tm, 48_000, false);
         assert_eq!(al3, 96_000);
+    }
+
+    #[test]
+    fn fade_handles_never_collapse_onto_each_other() {
+        let (li, lo) = fade_handle_xs(100.0, 200.0, 0.0, 0.0, 7680.0);
+        assert!(lo - li >= 100.0);
+        let (mi, mo) = fade_handle_xs(100.0, 200.0, 3840.0, 3840.0, 7680.0);
+        assert!(mo - mi >= 10.0, "expected separated fade handles when touching, got {mi} and {mo}");
+        assert!(mi >= 105.0 && mo <= 295.0);
     }
 }

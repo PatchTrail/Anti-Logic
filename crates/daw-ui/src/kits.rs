@@ -273,7 +273,8 @@ mod tests {
                 content_offset_ticks: Tick::ZERO,
                 fade_in_ticks: Tick::ZERO,
                 fade_out_ticks: Tick::ZERO,
-                fade_curve: daw_core::AutomationCurve::Linear,
+                fade_in_curve: daw_core::AutomationCurve::Linear,
+                fade_out_curve: daw_core::AutomationCurve::Linear,
                 notes: vec![
                     MidiNote { id: ids.note(), pitch: 36, start: Tick(0), length: Tick(240), velocity: 110, muted: false },
                     MidiNote { id: ids.note(), pitch: 46, start: Tick(480), length: Tick(480), velocity: 90, muted: false },
@@ -310,7 +311,8 @@ mod tests {
                     content_offset_ticks: Tick::ZERO,
                     fade_in_ticks: Tick::ZERO,
                     fade_out_ticks: Tick::ZERO,
-                    fade_curve: daw_core::AutomationCurve::Linear,
+                    fade_in_curve: daw_core::AutomationCurve::Linear,
+                    fade_out_curve: daw_core::AutomationCurve::Linear,
                     notes: vec![
                         MidiNote { id: ids.note(), pitch: 60, start: Tick(0), length: Tick(1920), velocity: 96, muted: false },
                         MidiNote { id: ids.note(), pitch: 67, start: Tick(0), length: Tick(1920), velocity: 92, muted: false },

@@ -548,7 +548,8 @@ impl TaktApp {
                     content_offset_ticks: Tick::ZERO,
                     fade_in_ticks: Tick::ZERO,
                     fade_out_ticks: Tick::ZERO,
-                    fade_curve: AutomationCurve::Linear,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
                     notes: Vec::new(),
                     pitch_bend: Vec::new(),
                 });
@@ -1012,7 +1013,8 @@ impl TaktApp {
                                 content_offset_ticks: Tick::ZERO,
                                 fade_in_ticks: Tick::ZERO,
                                 fade_out_ticks: Tick::ZERO,
-                                fade_curve: AutomationCurve::Linear,
+                                fade_in_curve: AutomationCurve::Linear,
+                                fade_out_curve: AutomationCurve::Linear,
                                 notes: Vec::new(),
                                 pitch_bend: Vec::new(),
                             });
@@ -1461,7 +1463,8 @@ impl TaktApp {
                                     source_length: frame_len,
                                     fade_in_ticks: Tick::ZERO,
                                     fade_out_ticks: Tick::ZERO,
-                                    fade_curve: AutomationCurve::Linear,
+                                    fade_in_curve: AutomationCurve::Linear,
+                                    fade_out_curve: AutomationCurve::Linear,
                                 }],
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
@@ -2977,14 +2980,24 @@ impl TaktApp {
                     self.notice = "Applied Fade Out (drag corner dot to fine-tune)".into();
                 }
             }
-            Message::SetClipFadeCurve(tid, cid, curve) => {
+            Message::SetClipFadeInCurve(tid, cid, curve) => {
                 self.clip_menu = None;
                 let before = self.project.clone();
                 if let Some(c) = self.find_clip_mut(tid, cid) {
-                    c.set_fade_curve(curve);
-                    self.commit_edit("Fade Curve", before);
+                    c.set_fade_in_curve(curve);
+                    self.commit_edit("Fade In Curve", before);
                     self.invalidate_timeline();
-                    self.notice = format!("Fade curve: {curve:?}");
+                    self.notice = format!("Fade In curve: {curve:?}");
+                }
+            }
+            Message::SetClipFadeOutCurve(tid, cid, curve) => {
+                self.clip_menu = None;
+                let before = self.project.clone();
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    c.set_fade_out_curve(curve);
+                    self.commit_edit("Fade Out Curve", before);
+                    self.invalidate_timeline();
+                    self.notice = format!("Fade Out curve: {curve:?}");
                 }
             }
             Message::ClearClipFades(tid, cid) => {
@@ -3438,7 +3451,8 @@ impl TaktApp {
                             content_offset_ticks: Tick::ZERO,
                             fade_in_ticks: Tick::ZERO,
                             fade_out_ticks: Tick::ZERO,
-                            fade_curve: AutomationCurve::Linear,
+                            fade_in_curve: AutomationCurve::Linear,
+                            fade_out_curve: AutomationCurve::Linear,
                             notes: Vec::new(),
                             pitch_bend: Vec::new(),
                         });

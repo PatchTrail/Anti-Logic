@@ -1089,7 +1089,8 @@ impl AudioEngine {
                                         clip_len_f,
                                         clip.fade_in_samples,
                                         clip.fade_out_samples,
-                                        clip.fade_curve,
+                                        clip.fade_in_curve,
+                                        clip.fade_out_curve,
                                     )
                                 } else {
                                     1.0f32
