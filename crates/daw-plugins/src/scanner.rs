@@ -192,8 +192,21 @@ fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String
 
 /// Scan every discovered `.clap` and `.vst3` bundle in isolated `daw-scan` child processes.
 pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<String>) {
-    let mut bundles = discover_clap_bundles(&clap_search_paths());
-    bundles.extend(discover_vst3_bundles(&vst3_search_paths()));
+    scan_all_out_of_process_with_paths(scanner_bin, &[], &[])
+}
+
+/// Scan default plus user-configured CLAP and VST3 search directories via `daw-scan`.
+pub fn scan_all_out_of_process_with_paths(
+    scanner_bin: &Path,
+    extra_clap_dirs: &[PathBuf],
+    extra_vst3_dirs: &[PathBuf],
+) -> (Vec<ScannedPlugin>, Vec<String>) {
+    let mut clap_dirs = clap_search_paths();
+    clap_dirs.extend(extra_clap_dirs.iter().cloned());
+    let mut vst3_dirs = vst3_search_paths();
+    vst3_dirs.extend(extra_vst3_dirs.iter().cloned());
+    let mut bundles = discover_clap_bundles(&clap_dirs);
+    bundles.extend(discover_vst3_bundles(&vst3_dirs));
     bundles.sort();
     bundles.dedup();
     let mut found = Vec::new();

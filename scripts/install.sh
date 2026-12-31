@@ -140,12 +140,20 @@ cat > "$APPS_DIR/anti-logic.desktop" <<EOF
 Type=Application
 Name=Anti-Logic
 Comment=Native Linux Digital Audio Workstation
-Exec=$BIN_DIR/anti-logic
+Exec=$BIN_DIR/anti-logic --open %f
 Icon=anti-logic
 Terminal=false
 Categories=AudioVideo;Audio;Midi;Sequencer;
+MimeType=application/x-anti-logic-project;
 StartupWMClass=anti-logic
 EOF
+
+if [[ -f "$REPO_ROOT/scripts/anti-logic.xml" ]]; then
+  MIME_DIR="$HOME/.local/share/mime/packages"
+  mkdir -p "$MIME_DIR"
+  cp "$REPO_ROOT/scripts/anti-logic.xml" "$MIME_DIR/anti-logic.xml"
+  command -v update-mime-database >/dev/null 2>&1 && update-mime-database "$HOME/.local/share/mime" 2>/dev/null || true
+fi
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" 2>/dev/null || true
 

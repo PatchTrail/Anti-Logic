@@ -1,4 +1,4 @@
-# Anti-Logic User Manual (v1.7.2)
+# Anti-Logic User Manual (v1.8.0)
 
 Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW inspired by Logic Pro's dark studio workflow. No expensive MIDI hardware required.
 
@@ -14,7 +14,7 @@ Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW ins
 Anti-Logic is organized into a single dark studio window:
 
 - **Top Control Bar:**
-  - **Left:** Project actions (`New`, `Open`, `Save`, `Import Audio`, `Bounce WAV`), `Undo`/`Redo`, and **`Plugins (N)`** (CLAP & VST3 browser).
+  - **Left:** Project actions (`New`, `Open`, **`Recent`**, `Save`, **`.alo`**, `Import Audio`, `Bounce WAV`), `Undo`/`Redo`, and **`Plugins (N)`** (CLAP & VST3 browser).
   - **Center:** Transport (`Rewind`, `Stop`, `Play/Pause`, `Record`, `Cycle`, **`Click`** metronome) + recessed **LCD** (`POSITION`, `TEMPO`, `SIG`, `CPU / XR`, live `NOTE`).
   - **Right:** Musical Typing Octave (`O-`/`O+`), Velocity (`V-`/`V+`), **`Looper`** strip toggle, **`Keys`** strip toggle, **`!`** Panic (All-Notes-Off), **`Guide`** in-app manual, and Inspector toggle.
 - **Left Inspector:** Track selector, **`+ Add Track...`**, track name, **`Instrument`** switcher, Mute (`M` blue) / Solo (`S` yellow), Volume fader, Pan slider, and 16-segment **Master Output** LED meter.
@@ -65,7 +65,7 @@ Anti-Logic is organized into a single dark studio window:
   - **Marquee Selection (`Shift + LMB Drag`):** Draw a blue box around multiple notes (`Shift + click` toggles individual notes). Move the whole group, click **`Mute (N)`** / **`Del (N)`** (or press **`Delete`** / **`Backspace`**), or press **`Esc`** to clear.
   - **Quick Mute Sweep (`Alt + LMB Drag`):** Draw an amber box over notes to mute them all (or unmute them if already muted) in one undoable edit.
   - **Note Isolation (`Solo Sel` / `Ctrl + I`):** Non-destructively previews *only* the highlighted notes inside that clip without modifying saved mute flags or bounces. Non-isolated notes dim visually until `Solo Sel` is toggled off or selection clears.
-  - **Independent Zoom & Playhead:** Use **`-` / `+` / `Fit`** (or **`Ctrl + Wheel`** horizontal, **`Alt + Wheel`** vertical pitch-span zoom) without affecting Timeline zoom. Click/drag the top mini-ruler to scrub the playhead right inside the Piano Roll.
+  - **Independent Zoom, Horizontal Scroll & Playhead Follow:** Use **`-` / `+` / `Fit`** (or **`Ctrl + Wheel`** horizontal, **`Alt + Wheel`** vertical pitch-span zoom) without affecting Timeline zoom. Pan left/right across long clips with **`Shift + Wheel`**, horizontal trackpad scroll, or the draggable **bottom horizontal scrollbar**. Toggle **`Follow`** in both the **Timeline** and **Piano Roll** toolbars to auto-follow the playhead during playback. Click/drag the top mini-ruler to scrub the playhead directly.
 - **Automation:** Pick a Target (Gain, Pan, synth/FX/plugin parameter) and Curve (`Linear`, `Step`, `EaseIn`, `EaseOut`). Click to add nodes, drag to reshape, right-click to delete.
 
 ---

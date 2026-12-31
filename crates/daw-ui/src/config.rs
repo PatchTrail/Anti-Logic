@@ -16,6 +16,8 @@ pub struct SavedLayout {
     pub looper_open: bool,
 }
 
+pub const MAX_RECENT_PROJECTS: usize = 10;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -29,7 +31,17 @@ pub struct AppConfig {
     pub looper_open: bool,
     pub default_looper_bars: u8,
     pub default_quantize_idx: usize,
+    pub recent_projects: Vec<PathBuf>,
     pub saved_layouts: Vec<SavedLayout>,
+}
+
+impl AppConfig {
+    /// Record a project path (`.alo` file or legacy folder) at the front of `recent_projects`.
+    pub fn push_recent(&mut self, path: PathBuf) {
+        self.recent_projects.retain(|p| p != &path);
+        self.recent_projects.insert(0, path);
+        self.recent_projects.truncate(MAX_RECENT_PROJECTS);
+    }
 }
 
 impl Default for AppConfig {
@@ -45,6 +57,7 @@ impl Default for AppConfig {
             looper_open: false,
             default_looper_bars: 4,
             default_quantize_idx: 0,
+            recent_projects: Vec::new(),
             saved_layouts: Vec::new(),
         }
     }
@@ -143,5 +156,15 @@ mod tests {
         assert_eq!(loaded_min.sample_rate, 96_000);
         assert_eq!(loaded_min.buffer_size, 128);
         assert!(!loaded_min.onboarding_complete);
+
+        let mut rec_cfg = AppConfig::default();
+        for i in 0..13 {
+            rec_cfg.push_recent(PathBuf::from(format!("/songs/song_{i}.alo")));
+        }
+        assert_eq!(rec_cfg.recent_projects.len(), MAX_RECENT_PROJECTS);
+        assert_eq!(rec_cfg.recent_projects[0], PathBuf::from("/songs/song_12.alo"));
+        rec_cfg.push_recent(PathBuf::from("/songs/song_10.alo"));
+        assert_eq!(rec_cfg.recent_projects[0], PathBuf::from("/songs/song_10.alo"));
+        assert_eq!(rec_cfg.recent_projects.len(), MAX_RECENT_PROJECTS);
     }
 }

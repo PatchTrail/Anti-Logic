@@ -106,6 +106,7 @@ fn load_external_plugin(
 struct TaktApp {
     project: Project,
     project_folder: Option<PathBuf>,
+    project_file: Option<PathBuf>,
     ids: IdGen,
     undo: UndoStack,
     audio: Option<AudioHost>,
@@ -141,6 +142,7 @@ struct TaktApp {
     manual_open: bool,
     manual_section: manual::ManualSection,
     settings_open: bool,
+    recent_menu_open: bool,
     app_config: config::AppConfig,
     layout_name_draft: String,
     plugin_path_draft: String,
@@ -157,6 +159,9 @@ struct TaktApp {
     fx_scope_master: bool,
     drawer_tab: DrawerTab,
     piano_low_pitch: i32,
+    piano_scroll_x_beats: f32,
+    piano_follow_playhead: bool,
+    timeline_follow_playhead: bool,
     scroll_x_beats: f32,
     scroll_y_px: f32,
     px_per_beat: f32,
@@ -224,6 +229,7 @@ impl TaktApp {
         let mut app = Self {
             project,
             project_folder: None,
+            project_file: None,
             ids,
             undo: UndoStack::new(),
             audio,
@@ -259,6 +265,7 @@ impl TaktApp {
             manual_open: false,
             manual_section: manual::ManualSection::Layout,
             settings_open: false,
+            recent_menu_open: false,
             keys_strip_open: app_config.keys_strip_open,
             looper_open: app_config.looper_open,
             looper_bars: app_config.default_looper_bars.clamp(1, 16),
@@ -275,6 +282,9 @@ impl TaktApp {
             fx_scope_master: false,
             drawer_tab: DrawerTab::PianoRoll,
             piano_low_pitch: 48,
+            piano_scroll_x_beats: 0.0,
+            piano_follow_playhead: true,
+            timeline_follow_playhead: true,
             scroll_x_beats: 0.0,
             scroll_y_px: 0.0,
             px_per_beat: 52.0,
@@ -301,8 +311,8 @@ impl TaktApp {
             last_autosave: Instant::now(),
             dirty: false,
         };
-        if let Some(dir) = open_folder {
-            app.load_folder(&dir);
+        if let Some(target) = open_folder {
+            app.load_folder(&target);
         }
         app.auto_frame_piano_roll();
         app
@@ -346,10 +356,17 @@ impl TaktApp {
     }
 
     fn load_folder(&mut self, dir: &std::path::Path) {
-        match project_io::load_project_folder(dir) {
+        match project_io::load_project_any(dir) {
             Ok(loaded) => {
                 self.project = loaded.project;
-                self.project_folder = Some(loaded.folder);
+                self.project_folder = Some(loaded.folder.clone());
+                self.project_file = loaded.alo_file.clone();
+                let recent_entry = loaded.alo_file.clone().unwrap_or_else(|| loaded.folder.clone());
+                self.app_config.push_recent(recent_entry);
+                let _ = config::save_config(&self.app_config);
+                self.piano_scroll_x_beats = 0.0;
+                self.scroll_x_beats = 0.0;
+                self.recent_menu_open = false;
                 self.ids = self.project.next_id_gen();
                 self.undo.clear();
                 self.selected_track = self.project.tracks.first().map(|t| t.id);
@@ -1112,32 +1129,90 @@ impl TaktApp {
                 self.notice = "New project created".into();
             }
             Message::SaveProject => {
-                let target = if let Some(dir) = self.project_folder.clone() {
-                    Some(dir)
-                } else {
-                    rfd::FileDialog::new()
-                        .set_title("Choose Project Folder to Save")
-                        .pick_folder()
-                };
-                if let Some(dir) = target {
-                    self.capture_all_clap_states();
+                self.capture_all_clap_states();
+                if let Some(alo_path) = self.project_file.clone() {
+                    match project_io::save_alo_file(&alo_path, &self.project, self.project_folder.as_deref()) {
+                        Ok(saved) => {
+                            self.project_folder = saved.parent().map(PathBuf::from);
+                            self.project_file = Some(saved.clone());
+                            self.app_config.push_recent(saved.clone());
+                            let _ = config::save_config(&self.app_config);
+                            self.dirty = false;
+                            self.notice = format!("Saved {}", saved.display());
+                        }
+                        Err(e) => self.notice = format!("Save error: {e}"),
+                    }
+                } else if let Some(dir) = self.project_folder.clone() {
                     match project_io::save_project_folder(&dir, &self.project) {
                         Ok(()) => {
-                            self.project_folder = Some(dir.clone());
+                            self.app_config.push_recent(dir.clone());
+                            let _ = config::save_config(&self.app_config);
                             self.dirty = false;
-                            self.notice = format!("Saved to {}", dir.display());
+                            self.notice = format!("Saved legacy project {} (click .alo to save as .alo)", dir.display());
+                        }
+                        Err(e) => self.notice = format!("Save error: {e}"),
+                    }
+                } else {
+                    return self.update(Message::SaveProjectAs);
+                }
+            }
+            Message::SaveProjectAs => {
+                let default_name = format!(
+                    "{}.alo",
+                    self.project
+                        .name
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                        .collect::<String>()
+                        .trim_matches('-')
+                );
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Save Anti-Logic Project (.alo)")
+                    .add_filter("Anti-Logic Project (.alo)", &["alo"])
+                    .set_file_name(if default_name == ".alo" { "Untitled.alo".to_string() } else { default_name });
+                if let Some(dir) = &self.project_folder {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(path) = dlg.save_file() {
+                    self.capture_all_clap_states();
+                    match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
+                        Ok(saved) => {
+                            self.project_folder = saved.parent().map(PathBuf::from);
+                            self.project_file = Some(saved.clone());
+                            self.app_config.push_recent(saved.clone());
+                            let _ = config::save_config(&self.app_config);
+                            self.dirty = false;
+                            self.notice = format!("Saved {}", saved.display());
                         }
                         Err(e) => self.notice = format!("Save error: {e}"),
                     }
                 }
             }
             Message::OpenProject => {
-                if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Open Anti-Logic Project Folder")
-                    .pick_folder()
-                {
-                    self.load_folder(&dir);
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Open Anti-Logic Project (.alo or project.json)")
+                    .add_filter("Anti-Logic Projects", &["alo", "json"]);
+                if let Some(dir) = &self.project_folder {
+                    dlg = dlg.set_directory(dir);
                 }
+                if let Some(file) = dlg.pick_file() {
+                    self.load_folder(&file);
+                }
+            }
+            Message::ToggleRecentMenu => {
+                self.recent_menu_open = !self.recent_menu_open;
+            }
+            Message::OpenRecentProject(path) => {
+                self.recent_menu_open = false;
+                if path.exists() {
+                    self.load_folder(&path);
+                } else {
+                    self.notice = format!("Project not found: {}", path.display());
+                }
+            }
+            Message::RemoveRecentProject(path) => {
+                self.app_config.recent_projects.retain(|p| p != &path);
+                let _ = config::save_config(&self.app_config);
             }
             Message::ImportAudio => {
                 if let Some(src) = rfd::FileDialog::new()
@@ -2037,7 +2112,11 @@ impl TaktApp {
             }
             Message::ScanClapPlugins => {
                 if let Some(bin) = daw_plugins::locate_scanner_binary() {
-                    let (plugins, failures) = daw_plugins::scan_all_out_of_process(&bin);
+                    let (plugins, failures) = daw_plugins::scan_all_out_of_process_with_paths(
+                        &bin,
+                        &self.app_config.custom_clap_paths,
+                        &self.app_config.custom_vst3_paths,
+                    );
                     self.notice = if failures.is_empty() {
                         format!("Scanned {} plugin(s) (CLAP & VST3)", plugins.len())
                     } else {
@@ -2055,7 +2134,11 @@ impl TaktApp {
                     if self.scanned_plugins.is_empty()
                         && let Some(bin) = daw_plugins::locate_scanner_binary()
                     {
-                        let (plugins, failures) = daw_plugins::scan_all_out_of_process(&bin);
+                        let (plugins, failures) = daw_plugins::scan_all_out_of_process_with_paths(
+                            &bin,
+                            &self.app_config.custom_clap_paths,
+                            &self.app_config.custom_vst3_paths,
+                        );
                         self.notice = if failures.is_empty() {
                             format!("Scanned {} plugin(s) (CLAP & VST3)", plugins.len())
                         } else {
@@ -2479,7 +2562,22 @@ impl TaktApp {
                     };
                     let avail = (self.win_size.width - insp - 110.0).max(320.0);
                     self.piano_px_per_beat = (avail / beats).clamp(24.0, 260.0);
+                    self.piano_scroll_x_beats = 0.0;
                 }
+            }
+            Message::ToggleTimelineFollow => {
+                self.timeline_follow_playhead = !self.timeline_follow_playhead;
+                self.notice = format!(
+                    "Timeline Follow Playhead: {}",
+                    if self.timeline_follow_playhead { "ON" } else { "OFF" }
+                );
+            }
+            Message::TogglePianoFollow => {
+                self.piano_follow_playhead = !self.piano_follow_playhead;
+                self.notice = format!(
+                    "Piano Roll Follow Playhead: {}",
+                    if self.piano_follow_playhead { "ON" } else { "OFF" }
+                );
             }
             Message::ToggleIsolateNotes => {
                 if self.piano_isolate_notes {
@@ -2584,6 +2682,7 @@ impl TaktApp {
                     self.selected_track = Some(tid);
                     self.selected_clip = Some(cid);
                     self.clear_note_selection();
+                    self.piano_scroll_x_beats = 0.0;
                     self.drawer_open = true;
                     self.auto_frame_piano_roll();
                     self.sync_drafts();
@@ -2795,6 +2894,9 @@ impl TaktApp {
                 PianoRollMsg::ScrollPitch(delta) => {
                     let max_low = (108 - self.piano_pitch_span).clamp(12, 96);
                     self.piano_low_pitch = (self.piano_low_pitch + delta).clamp(12, max_low);
+                }
+                PianoRollMsg::ScrollX(beats) => {
+                    self.piano_scroll_x_beats = beats.max(0.0);
                 }
                 PianoRollMsg::ZoomX(factor) => {
                     self.piano_px_per_beat = (self.piano_px_per_beat * factor).clamp(24.0, 260.0);
@@ -3062,6 +3164,45 @@ impl TaktApp {
                         self.editor_mode = PanelMode::Docked;
                     }
                     self.drawer_tab = DrawerTab::Instrument;
+                }
+                // Auto-follow playhead in Timeline and/or Piano Roll during playback (page-turn catch)
+                if self.playing {
+                    let ph_tick = self.tempo_map.samples_to_tick(self.playhead_samples, DEFAULT_SR);
+                    let ph_beats = ph_tick.as_beats_f64() as f32;
+                    if self.timeline_follow_playhead {
+                        let vis_tl = self.timeline_visible_beats();
+                        if ph_beats < self.scroll_x_beats {
+                            self.scroll_x_beats = (ph_beats - 0.5).max(0.0);
+                            self.invalidate_timeline();
+                        } else if ph_beats > self.scroll_x_beats + vis_tl * 0.94 {
+                            self.scroll_x_beats = (ph_beats - vis_tl * 0.1).max(0.0);
+                            self.invalidate_timeline();
+                        }
+                    }
+                    if self.piano_follow_playhead
+                        && self.drawer_open
+                        && self.drawer_tab == DrawerTab::PianoRoll
+                        && let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
+                        && let Some(track) = self.project.tracks.iter().find(|t| t.id == tid)
+                        && let Some(Clip::Midi { start, length, .. }) = track.clips.iter().find(|c| c.id() == cid)
+                    {
+                        let rel_b = (ph_tick.0 - start.0) as f32 / daw_core::TICKS_PER_QUARTER as f32;
+                        let clip_b = length.as_beats_f64() as f32;
+                        if rel_b >= 0.0 && rel_b <= clip_b + 0.5 {
+                            let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                                self.inspector_w + 14.0
+                            } else {
+                                0.0
+                            };
+                            let avail_w = (self.win_size.width - insp - 104.0).max(200.0);
+                            let vis_pr = avail_w / self.piano_px_per_beat.max(1.0);
+                            if rel_b < self.piano_scroll_x_beats {
+                                self.piano_scroll_x_beats = (rel_b - 0.5).max(0.0);
+                            } else if rel_b > self.piano_scroll_x_beats + vis_pr * 0.94 {
+                                self.piano_scroll_x_beats = (rel_b - vis_pr * 0.1).max(0.0);
+                            }
+                        }
+                    }
                 }
                 // Periodic autosave to separate recovery file every 20 seconds when dirty.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {

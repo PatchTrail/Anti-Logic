@@ -63,8 +63,8 @@ pub(crate) fn run_headless_soak(seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn run_headless_bounce(folder: &std::path::Path, out_wav: &std::path::Path) -> Result<(), String> {
-    let loaded = project_io::load_project_folder(folder)?;
+pub(crate) fn run_headless_bounce(path: &std::path::Path, out_wav: &std::path::Path) -> Result<(), String> {
+    let loaded = project_io::load_project_any(path)?;
     if !loaded.missing_assets.is_empty() {
         eprintln!("Warning: missing assets: {}", loaded.missing_assets.join(", "));
     }

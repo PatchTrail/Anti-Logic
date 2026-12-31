@@ -6,9 +6,14 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.7.2)
+## Highlights (v1.8.0)
 
-- **Free & Resizable Loop Range**: Drag the Timeline yellow Cycle bar's **edges** to resize (bar-snapped, min 1 bar), drag its **body** to slide, **right-click** it (or click **`Free Loop`** in the Looper bar) to disable & clear the loop range; toggling `Cycle` back on auto-seeds a clean range.
+- **Validated `.alo` Project Format**: Single-file `.alo` projects with `"format": "anti-logic-project"`, format version check, canonical FNV-64 integrity checksum, `../` asset path-traversal guards, atomic write, and Linux MIME type (`scripts/anti-logic.xml` / `.desktop`). Click **`.alo`** to Save As `.alo`; **`Open`** and `--open` accept both `.alo` files and legacy `project.json` folders (copying referenced project assets cleanly when migrating).
+- **Recent Projects Menu**: Up to 10 recent `.alo` files / legacy folders persisted in `config.json`, accessible from **`Recent`** in the topbar with `ALO` / `LEGACY` badges.
+- **Piano Roll Horizontal Scroll + Dual `Follow` Playhead Catch**: Pan left/right across long clips with **`Shift + Wheel`**, horizontal trackpad scroll, or the draggable **bottom scrollbar** beneath Pitch Bend. Toggle **`Follow`** independently in **both** the **Timeline** and **Piano Roll** toolbars to page-turn during playback.
+- **Custom Plugin Folders Wired**: User-configured CLAP and VST3 paths from **`Settings`** now feed directly into `daw-scan` out-of-process discovery.
+
+- **Free & Resizable Loop Range (v1.7.2)**: Drag the Timeline yellow Cycle bar's **edges** to resize (bar-snapped, min 1 bar), drag its **body** to slide, **right-click** it (or click **`Free Loop`** in the Looper bar) to disable & clear the loop range; toggling `Cycle` back on auto-seeds a clean range.
 - **Piano Roll Pro Editing**:
   - **Independent Zoom**: `-` / `+` / `Fit` buttons + **`Ctrl + Wheel`** horizontal zoom & **`Alt + Wheel`** pitch-span zoom (independent of Timeline zoom).
   - **In-Editor Playhead Scrubbing**: Live vertical playhead drawn inside the Piano Roll; click/drag its top mini-ruler to seek directly.

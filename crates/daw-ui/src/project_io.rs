@@ -1,20 +1,86 @@
-//! Atomic project folder persistence (`project.json` + `assets/`), autosave recovery,
-//! and bundled asset path resolution.
+//! Atomic project persistence supporting both validated single-file `.alo` projects
+//! (magic header, format version, FNV-64 integrity checksum, path-traversal guards)
+//! and legacy `project.json` project folders, plus autosave recovery and bundled asset lookup.
 
 use daw_core::{AssetKind, AssetLocation, Project};
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const PROJECT_FILE: &str = "project.json";
 pub const RECOVERY_FILE: &str = "recovery.json";
 pub const ASSETS_DIR: &str = "assets";
+pub const ALO_EXT: &str = "alo";
+pub const ALO_FORMAT_MAGIC: &str = "anti-logic-project";
+pub const ALO_FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone)]
 pub struct LoadedProject {
     pub project: Project,
     pub folder: PathBuf,
+    pub alo_file: Option<PathBuf>,
     pub missing_assets: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct AloEnvelope {
+    format: String,
+    format_version: u32,
+    app_version: String,
+    checksum_fnv64: String,
+    project: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct AloEnvelopeRaw {
+    format: Option<String>,
+    format_version: Option<u32>,
+    checksum_fnv64: Option<String>,
+    project: Option<serde_json::Value>,
+}
+
+/// Deterministic 64-bit FNV-1a checksum formatted as 16 lowercase hex characters.
+fn fnv64_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Reject absolute paths or `..` traversal components inside relative project asset paths.
+fn validate_asset_paths(project: &Project) -> Result<(), String> {
+    for asset in &project.assets {
+        if let AssetLocation::Project { path } = &asset.location {
+            let p = Path::new(path);
+            if p.is_absolute() {
+                return Err(format!("Unsafe absolute asset path rejected: '{path}'"));
+            }
+            for comp in p.components() {
+                if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+                    return Err(format!("Unsafe asset path traversal rejected: '{path}'"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ensure a path ends with `.alo` (preserving existing extension case-insensitively).
+pub fn ensure_alo_extension(path: &Path) -> PathBuf {
+    let is_alo = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ALO_EXT));
+    if is_alo {
+        path.to_path_buf()
+    } else {
+        let mut s = path.as_os_str().to_os_string();
+        s.push(".alo");
+        PathBuf::from(s)
+    }
 }
 
 /// Write a file atomically: write temp file, fsync, then rename over target.
@@ -45,16 +111,113 @@ pub fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Save a project into a folder holding `project.json` and `assets/`.
+/// Serialize a validated project into an `.alo` envelope with canonical checksum.
+pub fn encode_alo_bytes(project: &Project) -> Result<Vec<u8>, String> {
+    project.validate()?;
+    validate_asset_paths(project)?;
+    let val = serde_json::to_value(project)
+        .map_err(|e| format!("Failed to encode project JSON: {e}"))?;
+    let canonical = serde_json::to_string(&val)
+        .map_err(|e| format!("Failed to canonicalize project JSON: {e}"))?;
+    let checksum = fnv64_hex(canonical.as_bytes());
+    let env = AloEnvelope {
+        format: ALO_FORMAT_MAGIC.to_string(),
+        format_version: ALO_FORMAT_VERSION,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        checksum_fnv64: checksum,
+        project: val,
+    };
+    serde_json::to_vec_pretty(&env).map_err(|e| format!("Failed to serialize .alo file: {e}"))
+}
+
+/// Parse and strictly validate `.alo` bytes against magic header, version, checksum,
+/// asset path safety, and project invariants.
+pub fn decode_alo_bytes(bytes: &[u8]) -> Result<Project, String> {
+    let raw: AloEnvelopeRaw = serde_json::from_slice(bytes)
+        .map_err(|_| "Not a valid Anti-Logic (.alo) project file (corrupt or non-JSON data)".to_string())?;
+    if raw.format.as_deref() != Some(ALO_FORMAT_MAGIC) {
+        return Err("Not a valid Anti-Logic (.alo) project file (missing format header)".to_string());
+    }
+    let version = raw
+        .format_version
+        .ok_or_else(|| "Invalid .alo project file (missing format_version)".to_string())?;
+    if version == 0 || version > ALO_FORMAT_VERSION {
+        return Err(format!(
+            "Unsupported .alo format version {version} (this build supports v{ALO_FORMAT_VERSION})"
+        ));
+    }
+    let expected_sum = raw
+        .checksum_fnv64
+        .ok_or_else(|| "Invalid .alo project file (missing checksum)".to_string())?;
+    let proj_val = raw
+        .project
+        .ok_or_else(|| "Invalid .alo project file (missing project payload)".to_string())?;
+    let canonical = serde_json::to_string(&proj_val)
+        .map_err(|e| format!("Failed to verify .alo payload: {e}"))?;
+    let actual_sum = fnv64_hex(canonical.as_bytes());
+    if !actual_sum.eq_ignore_ascii_case(&expected_sum) {
+        return Err("Project checksum mismatch — this .alo file may be corrupted or modified externally".to_string());
+    }
+    let project: Project = serde_json::from_value(proj_val)
+        .map_err(|e| format!("Invalid project structure inside .alo file: {e}"))?;
+    validate_asset_paths(&project)?;
+    project.validate()?;
+    Ok(project)
+}
+
+/// Save a project atomically to an `.alo` file. When migrating from a legacy/different source folder,
+/// any referenced project-local assets are copied into `<alo_parent>/assets/` so links never break.
+pub fn save_alo_file(
+    target_path: &Path,
+    project: &Project,
+    source_folder: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let dest = ensure_alo_extension(target_path);
+    let dest_dir = dest
+        .parent()
+        .ok_or_else(|| format!("Invalid destination path: {}", dest.display()))?;
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create destination folder: {e}"))?;
+
+    if let Some(src_dir) = source_folder
+        && src_dir != dest_dir
+    {
+        for asset in &project.assets {
+            if let AssetLocation::Project { path } = &asset.location {
+                let src_asset = src_dir.join(path);
+                let dst_asset = dest_dir.join(path);
+                if src_asset.exists() && !dst_asset.exists() {
+                    if let Some(p) = dst_asset.parent() {
+                        fs::create_dir_all(p)
+                            .map_err(|e| format!("Failed to create asset dir: {e}"))?;
+                    }
+                    fs::copy(&src_asset, &dst_asset)
+                        .map_err(|e| format!("Failed to copy asset '{path}': {e}"))?;
+                }
+            }
+        }
+    }
+
+    let bytes = encode_alo_bytes(project)?;
+    write_file_atomic(&dest, &bytes)?;
+
+    let recovery = dest_dir.join(RECOVERY_FILE);
+    if recovery.exists() {
+        let _ = fs::remove_file(recovery);
+    }
+    Ok(dest)
+}
+
+/// Save a project into a legacy folder holding `project.json` and `assets/`.
 pub fn save_project_folder(folder: &Path, project: &Project) -> Result<(), String> {
     project.validate()?;
+    validate_asset_paths(project)?;
     fs::create_dir_all(folder.join(ASSETS_DIR))
         .map_err(|e| format!("Failed to create assets dir: {e}"))?;
     let json = project
         .to_json()
         .map_err(|e| format!("Failed to serialize project: {e}"))?;
     write_file_atomic(&folder.join(PROJECT_FILE), json.as_bytes())?;
-    // Remove stale recovery file after a clean explicit save.
     let recovery = folder.join(RECOVERY_FILE);
     if recovery.exists() {
         let _ = fs::remove_file(recovery);
@@ -62,7 +225,7 @@ pub fn save_project_folder(folder: &Path, project: &Project) -> Result<(), Strin
     Ok(())
 }
 
-/// Autosave to a separate recovery file without overwriting `project.json`.
+/// Autosave to a separate recovery file without overwriting the explicit project file.
 pub fn autosave_recovery(folder: &Path, project: &Project) -> Result<PathBuf, String> {
     let json = project
         .to_json()
@@ -100,7 +263,7 @@ pub fn bundled_data_dir() -> PathBuf {
     }
 }
 
-/// Resolve a bundled asset key (e.g. `generaluser-gs`, `drums/acoustic/00_kick.wav`)
+/// Resolve a bundled asset key (e.g. `generaluser-gs`, `drums/acoustic/00_kick.wav`, `kit:lofi/...`)
 /// to an existing path on disk if present.
 pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
     if let Some(rest) = key.strip_prefix("kit:") {
@@ -143,13 +306,7 @@ pub fn resolve_asset_path(folder: &Path, loc: &AssetLocation) -> Option<PathBuf>
     }
 }
 
-/// Load a project folder, validate invariants, and report any missing assets without failing
-/// so the user keeps all track/device settings intact (missing tracks simply stay silent).
-pub fn load_project_folder(folder: &Path) -> Result<LoadedProject, String> {
-    let json_path = folder.join(PROJECT_FILE);
-    let raw = fs::read_to_string(&json_path)
-        .map_err(|e| format!("Failed to read {}: {e}", json_path.display()))?;
-    let project = Project::from_json(&raw)?;
+fn collect_missing_assets(folder: &Path, project: &Project) -> Vec<String> {
     let mut missing_assets = Vec::new();
     for asset in &project.assets {
         if resolve_asset_path(folder, &asset.location).is_none() {
@@ -165,11 +322,61 @@ pub fn load_project_folder(folder: &Path) -> Result<LoadedProject, String> {
             missing_assets.push(label);
         }
     }
+    missing_assets
+}
+
+/// Load a single-file `.alo` project and report any missing assets without aborting.
+pub fn load_alo_file(path: &Path) -> Result<LoadedProject, String> {
+    let raw = fs::read(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let project = decode_alo_bytes(&raw)?;
+    let folder = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let missing_assets = collect_missing_assets(&folder, &project);
+    Ok(LoadedProject {
+        project,
+        folder,
+        alo_file: Some(path.to_path_buf()),
+        missing_assets,
+    })
+}
+
+/// Load a legacy project folder holding `project.json`.
+pub fn load_project_folder(folder: &Path) -> Result<LoadedProject, String> {
+    let json_path = folder.join(PROJECT_FILE);
+    let raw = fs::read_to_string(&json_path)
+        .map_err(|e| format!("Failed to read {}: {e}", json_path.display()))?;
+    let project = Project::from_json(&raw)?;
+    validate_asset_paths(&project)?;
+    let missing_assets = collect_missing_assets(folder, &project);
     Ok(LoadedProject {
         project,
         folder: folder.to_path_buf(),
+        alo_file: None,
         missing_assets,
     })
+}
+
+/// Open either an `.alo` project file, a legacy `project.json` file, or a legacy project folder.
+pub fn load_project_any(path: &Path) -> Result<LoadedProject, String> {
+    if path.is_dir() {
+        return load_project_folder(path);
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == ALO_EXT {
+        load_alo_file(path)
+    } else if path.file_name().and_then(|n| n.to_str()) == Some(PROJECT_FILE) {
+        load_project_folder(path.parent().unwrap_or_else(|| Path::new(".")))
+    } else {
+        // Attempt strict `.alo` validation even if renamed, so random JSON files are cleanly rejected.
+        load_alo_file(path)
+    }
 }
 
 /// Copy an external audio or SoundFont file into `<project_folder>/assets/` with a unique filename,
@@ -239,5 +446,58 @@ mod tests {
         save_project_folder(&dir, &proj).unwrap();
         assert!(!rec.exists(), "explicit save clears recovery file");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alo_roundtrip_and_strict_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proj = Project::new_starter();
+        proj.name = "Plastic Pier Test".into();
+
+        // Saves cleanly with auto `.alo` extension and opens via `load_project_any`
+        let target = tmp.path().join("MySong");
+        let saved_path = save_alo_file(&target, &proj, None).unwrap();
+        assert_eq!(saved_path.extension().and_then(|e| e.to_str()), Some("alo"));
+        let loaded = load_project_any(&saved_path).unwrap();
+        assert_eq!(loaded.project.name, "Plastic Pier Test");
+        assert_eq!(loaded.alo_file.as_deref(), Some(saved_path.as_path()));
+
+        // Random renamed JSON must be rejected
+        let fake = tmp.path().join("fake.alo");
+        fs::write(&fake, r#"{"hello":"world"}"#).unwrap();
+        assert!(load_alo_file(&fake).unwrap_err().contains("missing format header"));
+
+        // Tampered payload fails checksum check
+        let mut raw_text = fs::read_to_string(&saved_path).unwrap();
+        raw_text = raw_text.replace("Plastic Pier Test", "Hacked Name!!!!!!");
+        let bad = tmp.path().join("tampered.alo");
+        fs::write(&bad, raw_text).unwrap();
+        assert!(load_alo_file(&bad).unwrap_err().contains("checksum mismatch"));
+
+        // Unsupported version fails cleanly
+        let future = serde_json::json!({
+            "format": ALO_FORMAT_MAGIC,
+            "format_version": 99,
+            "app_version": "9.0.0",
+            "checksum_fnv64": "0000000000000000",
+            "project": {}
+        });
+        let future_path = tmp.path().join("future.alo");
+        fs::write(&future_path, future.to_string()).unwrap();
+        assert!(load_alo_file(&future_path).unwrap_err().contains("Unsupported .alo format version"));
+
+        // Path traversal inside asset location is rejected on save and load
+        let mut bad_proj = Project::new_starter();
+        bad_proj.assets.push(Asset {
+            id: AssetId(7),
+            location: AssetLocation::Project {
+                path: "../secret.wav".into(),
+            },
+            kind: AssetKind::Audio {
+                sample_rate: 48_000,
+                frames: 10,
+            },
+        });
+        assert!(encode_alo_bytes(&bad_proj).unwrap_err().contains("traversal"));
     }
 }

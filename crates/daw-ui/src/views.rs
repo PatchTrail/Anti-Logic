@@ -17,7 +17,15 @@ impl TaktApp {
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::FileNew, theme::TEXT_SECONDARY, Message::NewProject, theme::btn_ghost, [5, 6]),
             icon_btn(IconKind::FolderOpen, theme::TEXT_SECONDARY, Message::OpenProject, theme::btn_ghost, [5, 6]),
+            button(text("Recent").size(10))
+                .style(theme::btn_tab(self.recent_menu_open))
+                .padding([5, 6])
+                .on_press(Message::ToggleRecentMenu),
             icon_btn(IconKind::Save, theme::TEXT_SECONDARY, Message::SaveProject, theme::btn_ghost, [5, 6]),
+            button(text(".alo").size(10))
+                .style(theme::btn_control)
+                .padding([5, 6])
+                .on_press(Message::SaveProjectAs),
             icon_btn(IconKind::ImportAudio, theme::TEXT_SECONDARY, Message::ImportAudio, theme::btn_ghost, [5, 6]),
             icon_btn(IconKind::Bounce, theme::TEXT_SECONDARY, Message::BounceWav, theme::btn_ghost, [5, 6]),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
@@ -472,6 +480,10 @@ impl TaktApp {
                         .size(9.5)
                         .color(theme::TEXT_MUTED),
                     space::horizontal(),
+                    button(text("Follow").size(10.0))
+                        .style(theme::btn_tab(self.timeline_follow_playhead))
+                        .padding([3, 7])
+                        .on_press(Message::ToggleTimelineFollow),
                     button(text("Del Clip").size(10.5))
                         .style(theme::btn_control)
                         .padding([3, 8])
@@ -562,6 +574,12 @@ impl TaktApp {
                 let del_label = if sel_count > 1 { format!("Del ({sel_count})") } else { "Del Note".into() };
                 let iso_on = self.piano_isolate_notes && sel_count > 0;
                 tab_bar = tab_bar
+                    .push(
+                        button(text("Follow").size(10.0))
+                            .style(theme::btn_tab(self.piano_follow_playhead))
+                            .padding([4, 7])
+                            .on_press(Message::TogglePianoFollow),
+                    )
                     .push(button(text("-").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomOut))
                     .push(button(text("+").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomIn))
                     .push(button(text("Fit").size(10.0)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomFit))
@@ -586,7 +604,7 @@ impl TaktApp {
 
             let helper_bar: Element<'_, Message> = row![
                 text(match self.drawer_tab {
-                    DrawerTab::PianoRoll => "Click empty = add · Drag = move/group · Edge = resize · Shift+drag = select box · Alt+drag = quick mute · Ruler = seek · Ctrl+wheel = zoom · Right-click = del",
+                    DrawerTab::PianoRoll => "Click empty = add · Drag = move/group · Shift+drag = select · Alt+drag = mute · Shift+wheel / bottom bar = scroll · Ctrl+wheel = zoom · Ruler = seek",
                     DrawerTab::Automation => "Automation: Click = add node · Drag = reshape curve · Right-click = delete node",
                     DrawerTab::Instrument => "Smart Controls: Edit active instrument parameters, choose SoundFont presets, or insert/toggle FX on the right",
                 })
@@ -626,6 +644,7 @@ impl TaktApp {
                                 playhead_tick,
                                 recording: self.recording,
                                 modifiers: self.kb_modifiers,
+                                scroll_x_beats: self.piano_scroll_x_beats,
                                 px_per_beat: self.piano_px_per_beat,
                                 time_sig: self.project.time_sig,
                                 accent: theme::track_color(track.color_index),
@@ -1554,6 +1573,96 @@ impl TaktApp {
                 ]
                 .width(Length::Fill)
                 .height(Length::Fill),
+            );
+        }
+
+        if self.recent_menu_open {
+            let mut list_col = column![].spacing(4);
+            if self.app_config.recent_projects.is_empty() {
+                list_col = list_col.push(
+                    text("No recent projects yet. Open or save a .alo project to see it here.")
+                        .size(11)
+                        .color(theme::TEXT_MUTED),
+                );
+            } else {
+                for p in &self.app_config.recent_projects {
+                    let is_alo = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case(project_io::ALO_EXT));
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.display().to_string());
+                    let badge = if is_alo { "ALO" } else { "LEGACY" };
+                    let badge_col = if is_alo { theme::LCD_TEAL } else { theme::ACCENT_AMBER };
+                    let exists = p.exists();
+                    let full_str = p.display().to_string();
+                    list_col = list_col.push(
+                        row![
+                            button(
+                                row![
+                                    container(text(badge).size(8.5).color(iced::Color::from_rgb(0.06, 0.07, 0.09)))
+                                        .padding([2, 5])
+                                        .style(move |_| container::Style {
+                                            background: Some(iced::Background::Color(badge_col)),
+                                            border: iced::Border { radius: 3.0.into(), ..Default::default() },
+                                            ..Default::default()
+                                        }),
+                                    column![
+                                        text(name).size(11.5).color(if exists { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED }),
+                                        text(full_str).size(9.0).color(theme::TEXT_MUTED),
+                                    ]
+                                    .spacing(1),
+                                ]
+                                .spacing(8)
+                                .align_y(iced::Alignment::Center),
+                            )
+                            .style(theme::btn_neutral)
+                            .padding([6, 9])
+                            .width(Length::Fill)
+                            .on_press(Message::OpenRecentProject(p.clone())),
+                            icon_btn(
+                                IconKind::Close,
+                                theme::TEXT_MUTED,
+                                Message::RemoveRecentProject(p.clone()),
+                                theme::btn_ghost,
+                                [4, 6],
+                            ),
+                        ]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                    );
+                }
+            }
+            let card = container(
+                column![
+                    row![
+                        text("RECENT PROJECTS").size(12.5).color(theme::TEXT_PRIMARY),
+                        space::horizontal(),
+                        button(text("Close").size(10.5))
+                            .style(theme::btn_neutral)
+                            .padding([4, 8])
+                            .on_press(Message::ToggleRecentMenu),
+                    ]
+                    .align_y(iced::Alignment::Center),
+                    scrollable(list_col).height(Length::Fixed(280.0)),
+                ]
+                .spacing(10),
+            )
+            .padding(14)
+            .width(Length::Fixed(520.0))
+            .style(theme::panel_style);
+            layers = layers.push(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
+                        ..Default::default()
+                    }),
             );
         }
 
