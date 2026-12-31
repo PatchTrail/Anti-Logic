@@ -81,7 +81,7 @@ impl std::fmt::Display for TrackAddChoice {
             Self::ElectronicDrums => f.write_str("Electronic Drums (16-Pad)"),
             Self::SoundFont => f.write_str("SoundFont Player (GS)"),
             Self::AudioTrack => f.write_str("Audio Track (empty)"),
-            Self::Clap(c) => write!(f, "CLAP: {}", c.name),
+            Self::Clap(c) => write!(f, "Plugin: {}", c.name),
         }
     }
 }
@@ -104,7 +104,7 @@ impl std::fmt::Display for InstrumentChoice {
             Self::ElectronicDrums => f.write_str("Electronic Drums"),
             Self::SoundFont => f.write_str("SoundFont (GS)"),
             Self::AudioOnly => f.write_str("Audio (No Instrument)"),
-            Self::Clap(c) => write!(f, "CLAP: {}", c.name),
+            Self::Clap(c) => write!(f, "Plugin: {}", c.name),
         }
     }
 }

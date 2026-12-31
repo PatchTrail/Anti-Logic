@@ -27,9 +27,9 @@ impl TaktApp {
                 row![
                     icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
                     text(if self.scanned_plugins.is_empty() {
-                        "CLAP".to_string()
+                        "Plugins".to_string()
                     } else {
-                        format!("CLAP ({})", self.scanned_plugins.len())
+                        format!("Plugins ({})", self.scanned_plugins.len())
                     })
                     .size(11),
                 ]
@@ -849,14 +849,14 @@ impl TaktApp {
                                 }
                                 left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
-                            DeviceKind::Clap { plugin_name, .. } => {
+                            DeviceKind::Clap { plugin_name, format, .. } => {
                                 let dev_id = inst.id;
                                 let ed_open = self.clap_instances.get(&dev_id).is_some_and(|c| c.is_editor_open());
                                 let loaded = self.clap_instances.contains_key(&dev_id);
                                 let mut card = column![
                                     row![
                                         icon(IconKind::ClapPlug, 14.0, if loaded { theme::LCD_TEAL } else { theme::ACCENT_RED }),
-                                        text(format!("CLAP: {plugin_name}")).size(11.5).color(if loaded {
+                                        text(format!("{}: {plugin_name}", format.label())).size(11.5).color(if loaded {
                                             theme::TEXT_PRIMARY
                                         } else {
                                             theme::ACCENT_RED
@@ -876,7 +876,7 @@ impl TaktApp {
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
-                                    text("X11 CLAP plugins float in a separate window while audio runs inside Anti-Logic.")
+                                    text("X11 CLAP/VST3 plugins float in a wrapped dark window while audio runs inside Anti-Logic.")
                                         .size(9.5)
                                         .color(theme::TEXT_MUTED),
                                 ]
@@ -1049,7 +1049,7 @@ impl TaktApp {
                                     }
                                     fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
                                 }
-                                DeviceKind::Clap { plugin_name, .. } => {
+                                DeviceKind::Clap { plugin_name, format, .. } => {
                                     let ed_open = self.clap_instances.get(&fx_id).is_some_and(|c| c.is_editor_open());
                                     let loaded = self.clap_instances.contains_key(&fx_id);
                                     let mut card = column![
@@ -1061,7 +1061,7 @@ impl TaktApp {
                                                 if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                 [3, 5],
                                             ),
-                                            text(format!("CLAP: {plugin_name}")).size(11).color(if loaded { theme::TEXT_PRIMARY } else { theme::ACCENT_RED }),
+                                            text(format!("{}: {plugin_name}", format.label())).size(11).color(if loaded { theme::TEXT_PRIMARY } else { theme::ACCENT_RED }),
                                             space::horizontal(),
                                             icon_btn(IconKind::ExternalUi, if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY }, Message::ToggleClapEditor(fx_id), if ed_open { theme::btn_blue } else { theme::btn_neutral }, [3, 5]),
                                             icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
@@ -1153,7 +1153,7 @@ impl TaktApp {
                                         }
                                         fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
                                     }
-                                    DeviceKind::Clap { plugin_name, .. } => {
+                                    DeviceKind::Clap { plugin_name, format, .. } => {
                                         let ed_open = self.clap_instances.get(&fx_id).is_some_and(|c| c.is_editor_open());
                                         let loaded = self.clap_instances.contains_key(&fx_id);
                                         let mut card = column![
@@ -1165,7 +1165,7 @@ impl TaktApp {
                                                     if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                     [3, 5],
                                                 ),
-                                                text(format!("CLAP: {plugin_name}")).size(11).color(if loaded {
+                                                text(format!("{}: {plugin_name}", format.label())).size(11).color(if loaded {
                                                     theme::TEXT_PRIMARY
                                                 } else {
                                                     theme::ACCENT_RED
@@ -1217,9 +1217,9 @@ impl TaktApp {
                         row![
                             icon(IconKind::ClapPlug, 12.0, theme::LCD_TEAL),
                             text(if self.scanned_plugins.is_empty() {
-                                "CLAP PLUGINS".to_string()
+                                "PLUGINS (CLAP / VST3)".to_string()
                             } else {
-                                format!("CLAP PLUGINS ({})", self.scanned_plugins.len())
+                                format!("PLUGINS ({})", self.scanned_plugins.len())
                             })
                             .size(10.5)
                             .color(theme::TEXT_PRIMARY),
@@ -1252,7 +1252,7 @@ impl TaktApp {
                                     .style(theme::pick_list_style)
                                     .menu_style(theme::menu_style)
                                     .text_size(10.5)
-                                    .placeholder("+ Add CLAP Instrument Track...")
+                                    .placeholder("+ Add Plugin Instrument Track...")
                                     .width(Length::Fill),
                             );
                         }
@@ -1262,13 +1262,13 @@ impl TaktApp {
                                     .style(theme::pick_list_style)
                                     .menu_style(theme::menu_style)
                                     .text_size(10.5)
-                                    .placeholder(if self.fx_scope_master { "+ Add Master CLAP Effect..." } else { "+ Add Track CLAP Effect..." })
+                                    .placeholder(if self.fx_scope_master { "+ Add Master Plugin Effect..." } else { "+ Add Track Plugin Effect..." })
                                     .width(Length::Fill),
                             );
                         }
                     } else {
                         clap_card = clap_card.push(
-                            text("Click Scan... to discover installed CLAP synths & effects.").size(9.5).color(theme::TEXT_MUTED),
+                            text("Click Scan... to discover installed CLAP & VST3 synths & effects.").size(9.5).color(theme::TEXT_MUTED),
                         );
                     }
                     fx_col = fx_col.push(container(clap_card).padding(8).style(theme::well_style));

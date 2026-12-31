@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 license = "MIT"
 authors = ["PatchTrail"]
@@ -26,6 +26,7 @@ hound = "3.5.1"
 rubato = "5.2.0"
 rustysynth = { git = "https://github.com/rrgmc/rustysynth", rev = "234bd0e63ee6243009e5f25810057f23823cb22c" }
 clack-host = "=0.2.0"
+vst3-host = { version = "0.13.1", default-features = false, features = ["native-embed"] }
 clack-extensions = { version = "=0.2.0", features = [
     "clack-host",
     "audio-ports",

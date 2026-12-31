@@ -1,7 +1,8 @@
-//! CLAP plugin discovery and out-of-process scanning via `daw-scan`.
-//! Scans `~/.clap`, `/usr/lib/clap`, and `CLAP_PATH` with no DRM or allowlist added.
+//! CLAP and VST3 plugin discovery and out-of-process scanning via `daw-scan`.
+//! Scans `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`, `~/.vst3`, `/usr/lib/vst3`, and `VST3_PATH`.
 
 use clack_host::entry::PluginEntry;
+use daw_core::PluginFormat;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,8 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScannedPlugin {
     pub id: String,
+    #[serde(default)]
+    pub format: PluginFormat,
     pub name: String,
     pub vendor: String,
     pub version: String,
@@ -33,38 +36,61 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
     dirs.into_iter().collect()
 }
 
+/// Default VST3 search directories: `~/.vst3`, `/usr/lib/vst3`, and colon-separated `VST3_PATH`.
+pub fn vst3_search_paths() -> Vec<PathBuf> {
+    let mut dirs = BTreeSet::new();
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.insert(PathBuf::from(home).join(".vst3"));
+    }
+    dirs.insert(PathBuf::from("/usr/lib/vst3"));
+    if let Ok(extra) = std::env::var("VST3_PATH") {
+        for part in extra.split(':').filter(|s| !s.is_empty()) {
+            dirs.insert(PathBuf::from(part));
+        }
+    }
+    dirs.into_iter().collect()
+}
+
 /// Recursively collect `.clap` bundle files under the configured search paths.
 pub fn discover_clap_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
+    discover_by_ext(paths, "clap")
+}
+
+/// Recursively collect `.vst3` bundle directories under the configured search paths.
+pub fn discover_vst3_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
+    discover_by_ext(paths, "vst3")
+}
+
+fn discover_by_ext(paths: &[PathBuf], ext: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in paths {
-        walk_dir(root, &mut out);
+        walk_dir(root, ext, &mut out);
     }
     out.sort();
     out.dedup();
     out
 }
 
-fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) {
+fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            if path.extension().and_then(|e| e.to_str()) == Some("clap") {
-                out.push(path);
-            } else {
-                walk_dir(&path, out);
-            }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("clap") {
+        if path.extension().and_then(|e| e.to_str()) == Some(ext) {
             out.push(path);
+        } else if path.is_dir() {
+            walk_dir(&path, ext, out);
         }
     }
 }
 
-/// Load and inspect a single `.clap` bundle in the current process.
+/// Load and inspect a single `.clap` or `.vst3` bundle in the current process.
 /// Intended to be invoked inside the isolated `daw-scan` executable.
 pub fn scan_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String> {
+    if path.extension().and_then(|e| e.to_str()) == Some("vst3") {
+        return scan_vst3_bundle_in_process(path);
+    }
     let entry = unsafe { PluginEntry::load(path) }
         .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
     let factory = entry
@@ -99,6 +125,7 @@ pub fn scan_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String>
         let is_instrument = features.iter().any(|f| f == "instrument");
         plugins.push(ScannedPlugin {
             id,
+            format: PluginFormat::Clap,
             name,
             vendor,
             version,
@@ -110,10 +137,35 @@ pub fn scan_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String>
     Ok(plugins)
 }
 
-/// Scan every discovered `.clap` bundle by spawning `scanner_bin <bundle>` in a separate
-/// child process so a crashing or buggy plugin never takes down the DAW.
+fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String> {
+    let info = vst3_host::discovery::get_plugin_info(path)
+        .map_err(|e| format!("Failed to inspect VST3 {}: {e}", path.display()))?;
+    let cat_lower = info.category.to_lowercase();
+    let is_instrument = cat_lower.contains("instrument") || cat_lower.contains("synth");
+    let features: Vec<String> = info
+        .category
+        .split('|')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    Ok(vec![ScannedPlugin {
+        id: format!("vst3:{}", info.uid),
+        format: PluginFormat::Vst3,
+        name: info.name,
+        vendor: info.vendor,
+        version: info.version,
+        path: path.to_path_buf(),
+        is_instrument,
+        features,
+    }])
+}
+
+/// Scan every discovered `.clap` and `.vst3` bundle in isolated `daw-scan` child processes.
 pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<String>) {
-    let bundles = discover_clap_bundles(&clap_search_paths());
+    let mut bundles = discover_clap_bundles(&clap_search_paths());
+    bundles.extend(discover_vst3_bundles(&vst3_search_paths()));
+    bundles.sort();
+    bundles.dedup();
     let mut found = Vec::new();
     let mut failures = Vec::new();
 
@@ -142,7 +194,12 @@ pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<S
             }
         }
     }
-    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    found.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.format.label().cmp(b.format.label()))
+    });
     (found, failures)
 }
 

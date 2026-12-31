@@ -776,6 +776,7 @@ mod tests {
             bypassed: false,
             kind: DeviceKind::Clap {
                 plugin_id: synth.plugin_id.clone(),
+                format: daw_core::PluginFormat::Clap,
                 plugin_name: synth.plugin_name.clone(),
                 state: saved_synth_state,
                 param_values: Vec::new(),
@@ -786,6 +787,7 @@ mod tests {
             bypassed: false,
             kind: DeviceKind::Clap {
                 plugin_id: fx.plugin_id.clone(),
+                format: daw_core::PluginFormat::Clap,
                 plugin_name: fx.plugin_name.clone(),
                 state: saved_fx_state,
                 param_values: vec![(fx_params[0].id, fx_params[0].default)],

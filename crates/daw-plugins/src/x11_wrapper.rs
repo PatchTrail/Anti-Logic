@@ -401,6 +401,29 @@ impl X11WrapperWindow {
         let _ = self.conn.flush();
     }
 
+    /// Resize both the outer wrapper window and embedded plugin child window to hug a reported plugin size.
+    pub fn resize_to_plugin(&mut self, plugin_w: u16, plugin_h: u16) {
+        let pw = plugin_w.max(320);
+        let ph = plugin_h.max(200);
+        let header_h = if self.embedded { WRAPPER_HEADER_H } else { 0 };
+        self.width = pw;
+        self.height = ph.saturating_add(header_h);
+        let _ = self.conn.configure_window(
+            self.outer_id,
+            &ConfigureWindowAux::new()
+                .width(self.width as u32)
+                .height(self.height as u32),
+        );
+        if self.embedded {
+            let _ = self.conn.configure_window(
+                self.child_id,
+                &ConfigureWindowAux::new().width(pw as u32).height(ph as u32),
+            );
+            self.draw_header();
+        }
+        let _ = self.conn.flush();
+    }
+
     /// Destroy wrapper X11 resources after the embedded plugin has hidden and destroyed its GUI.
     pub fn close(self) {
         let _ = self.conn.free_gc(self.gc);

@@ -1,5 +1,5 @@
-//! Cohesive dark-charcoal CLAP Plugin Browser overlay.
-//! Triggered from the top Control Bar `CLAP` button so scanning and loading
+//! Cohesive dark-charcoal CLAP & VST3 Plugin Browser overlay.
+//! Triggered from the top Control Bar `Plugins` button so scanning and loading
 //! third-party instruments/effects is obvious and one-click.
 
 use crate::icons::{IconKind, icon};
@@ -20,7 +20,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let header = row![
         icon(IconKind::ClapPlug, 16.0, theme::LCD_TEAL),
-        text(format!("CLAP PLUGIN BROWSER ({})", plugins.len())).size(13).color(theme::TEXT_PRIMARY),
+        text(format!("PLUGIN BROWSER — CLAP & VST3 ({})", plugins.len())).size(13).color(theme::TEXT_PRIMARY),
         space::horizontal(),
         button(text("Rescan").size(11))
             .style(theme::btn_control)
@@ -48,7 +48,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
 
     if insts.is_empty() {
         inst_col = inst_col.push(
-            text("No CLAP instruments found in /usr/lib/clap/.").size(11).color(theme::TEXT_MUTED),
+            text("No CLAP or VST3 instruments found in /usr/lib/{clap,vst3}/ or ~/.{clap,vst3}/.").size(11).color(theme::TEXT_MUTED),
         );
     } else {
         for p in insts {
@@ -71,7 +71,14 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 container(
                     row![
                         column![
-                            text(&p.name).size(12).color(theme::TEXT_PRIMARY),
+                            row![
+                                container(text(p.format.label()).size(8.5).color(theme::LCD_TEAL))
+                                    .padding([1, 4])
+                                    .style(theme::lcd_style),
+                                text(&p.name).size(12).color(theme::TEXT_PRIMARY),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
                             text(&p.id).size(9).color(theme::TEXT_MUTED),
                         ]
                         .spacing(1),
@@ -94,7 +101,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
 
     if fxs.is_empty() {
         fx_col = fx_col.push(
-            text("No CLAP effects found in /usr/lib/clap/.").size(11).color(theme::TEXT_MUTED),
+            text("No CLAP or VST3 effects found in /usr/lib/{clap,vst3}/ or ~/.{clap,vst3}/.").size(11).color(theme::TEXT_MUTED),
         );
     } else {
         for p in fxs {
@@ -117,7 +124,14 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 container(
                     row![
                         column![
-                            text(&p.name).size(12).color(theme::TEXT_PRIMARY),
+                            row![
+                                container(text(p.format.label()).size(8.5).color(theme::LCD_TEAL))
+                                    .padding([1, 4])
+                                    .style(theme::lcd_style),
+                                text(&p.name).size(12).color(theme::TEXT_PRIMARY),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
                             text(&p.id).size(9).color(theme::TEXT_MUTED),
                         ]
                         .spacing(1),

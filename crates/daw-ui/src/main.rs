@@ -1,6 +1,6 @@
 //! Anti-Logic — Cohesive Logic Pro-inspired dark studio composition environment
 //! (timeline with cached layers & inline M/S, auto-framed piano roll + drum lanes,
-//! automation curves, instrument & FX smart controls, CLAP hosting, atomic project I/O).
+//! automation curves, instrument & FX smart controls, CLAP & VST3 hosting, atomic project I/O).
 
 mod audio_files;
 mod headless;
@@ -24,15 +24,18 @@ use daw_audio::AudioHost;
 use daw_core::{
     Asset, AssetId, AssetKind, AssetLocation, AutomationCurve, AutomationLane, AutomationPoint,
     Clip, ClipId, DRUM_BASE_NOTE, Device, DeviceId, DeviceKind, DrumPadParamId, EffectParams,
-    IdGen, MidiNote, NoteId, ParamId, Project, SOUNDFONT_PARAMS, SYNTH_PARAMS, SYNTH_WAVEFORMS,
-    SoundFontParamId, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent, TempoMap, Tick,
-    Track, TrackId, UndoStack,
+    IdGen, MidiNote, NoteId, ParamId, PluginFormat, Project, SOUNDFONT_PARAMS, SYNTH_PARAMS,
+    SYNTH_WAVEFORMS, SoundFontParamId, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent,
+    TempoMap, Tick, Track, TrackId, UndoStack,
 };
 use daw_engine::{
     ArrangementSnapshot, AudioBuffer, BuiltinEffectDsp, DrumSampler, ExternalAudioProcessor,
     LiveMidiMsg, LiveProcessorPayload, PadBuffer, SubtractiveSynth, TransportCmd,
 };
-use daw_plugins::{ClapHostedInstance, ClapParamInfo, EditorAction, ScannedPlugin};
+use daw_plugins::{
+    ClapHostedInstance, ClapParamInfo, EditorAction, HostedPlugin, ScannedPlugin,
+    Vst3HostedInstance,
+};
 use automation_view::{AutomationCanvas, AutomationMsg};
 use icons::{IconKind, icon};
 use iced::event::{self, Event};
@@ -61,6 +64,41 @@ use timeline::{TimelineCanvas, TimelineMsg, TimelineOverviewCanvas, WaveformPeak
 const DEFAULT_SR: u32 = 48_000;
 const DEFAULT_BUFFER: u32 = 128;
 
+
+fn load_external_plugin(
+    meta: &ScannedPlugin,
+    is_instrument: bool,
+    saved_state: &[u8],
+    param_values: &[(u32, f64)],
+) -> Result<(HostedPlugin, Vec<ClapParamInfo>, Box<dyn ExternalAudioProcessor>), String> {
+    match meta.format {
+        PluginFormat::Clap => {
+            let mut inst = ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, is_instrument)?;
+            let _ = inst.load_state(saved_state);
+            let params = inst.params(512);
+            let mut proc = inst.activate_processor(DEFAULT_SR)?;
+            for &(pid, val) in param_values {
+                proc.set_param(pid, val);
+            }
+            Ok((HostedPlugin::Clap(inst), params, Box::new(proc)))
+        }
+        PluginFormat::Vst3 => {
+            let (mut inst, mut proc) = Vst3HostedInstance::load_split(
+                &meta.path,
+                &meta.id,
+                &meta.name,
+                is_instrument,
+                DEFAULT_SR,
+                saved_state,
+            )?;
+            let params = inst.params(512);
+            for &(pid, val) in param_values {
+                proc.set_param(pid, val);
+            }
+            Ok((HostedPlugin::Vst3(inst), params, Box::new(proc)))
+        }
+    }
+}
 
 struct TaktApp {
     project: Project,
@@ -117,7 +155,7 @@ struct TaktApp {
     audio_assets: HashMap<AssetId, AudioBuffer>,
     soundfonts: HashMap<AssetId, Arc<rustysynth::SoundFont>>,
     scanned_plugins: Vec<ScannedPlugin>,
-    clap_instances: HashMap<DeviceId, ClapHostedInstance>,
+    clap_instances: HashMap<DeviceId, HostedPlugin>,
     clap_params: HashMap<DeviceId, Vec<ClapParamInfo>>,
     device_latencies: HashMap<DeviceId, u32>,
     auto_target_idx: usize,
@@ -520,7 +558,7 @@ impl TaktApp {
                     if let Some(params) = self.clap_params.get(&inst.id) {
                         for p in params.iter().take(24) {
                             out.push(AutoTargetChoice {
-                                label: format!("CLAP: {}", p.name),
+                                label: format!("FX: {}", p.name),
                                 target: ParamId::Device { device: inst.id, param: p.id },
                                 min_bits: (p.min as f32).to_bits(),
                                 max_bits: (p.max as f32).to_bits(),
@@ -604,26 +642,13 @@ impl TaktApp {
                     }
                     DeviceKind::Clap { plugin_id, state, param_values, .. } => {
                         if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-                            && let Ok(mut inst_clap) = ClapHostedInstance::load(
-                                &meta.path,
-                                &meta.id,
-                                &meta.name,
-                                meta.is_instrument,
-                            )
+                            && let Ok((hosted, params, proc)) =
+                                load_external_plugin(&meta, meta.is_instrument, state, param_values)
                         {
-                            let _ = inst_clap.load_state(state);
-                            let params = inst_clap.params(512);
-                            if let Ok(proc) = inst_clap.activate_processor(DEFAULT_SR) {
-                                let lat = proc.latency_samples();
-                                self.device_latencies.insert(inst.id, lat);
-                                let mut p = proc;
-                                for &(pid, val) in param_values {
-                                    p.set_param(pid, val);
-                                }
-                                a.install_processor(inst.id, LiveProcessorPayload::External(Box::new(p)));
-                                self.clap_params.insert(inst.id, params);
-                                self.clap_instances.insert(inst.id, inst_clap);
-                            }
+                            self.device_latencies.insert(inst.id, proc.latency_samples());
+                            a.install_processor(inst.id, LiveProcessorPayload::External(proc));
+                            self.clap_params.insert(inst.id, params);
+                            self.clap_instances.insert(inst.id, hosted);
                         }
                     }
                     _ => {}
@@ -642,25 +667,13 @@ impl TaktApp {
                     }
                     DeviceKind::Clap { plugin_id, state, param_values, .. } => {
                         if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-                            && let Ok(mut inst_clap) = ClapHostedInstance::load(
-                                &meta.path,
-                                &meta.id,
-                                &meta.name,
-                                false,
-                            )
+                            && let Ok((hosted, params, proc)) =
+                                load_external_plugin(&meta, false, state, param_values)
                         {
-                            let _ = inst_clap.load_state(state);
-                            let params = inst_clap.params(512);
-                            if let Ok(mut proc) = inst_clap.activate_processor(DEFAULT_SR) {
-                                let lat = proc.latency_samples();
-                                self.device_latencies.insert(fx.id, lat);
-                                for &(pid, val) in param_values {
-                                    proc.set_param(pid, val);
-                                }
-                                a.install_processor(fx.id, LiveProcessorPayload::External(Box::new(proc)));
-                                self.clap_params.insert(fx.id, params);
-                                self.clap_instances.insert(fx.id, inst_clap);
-                            }
+                            self.device_latencies.insert(fx.id, proc.latency_samples());
+                            a.install_processor(fx.id, LiveProcessorPayload::External(proc));
+                            self.clap_params.insert(fx.id, params);
+                            self.clap_instances.insert(fx.id, hosted);
                         }
                     }
                     _ => {}
@@ -1289,35 +1302,27 @@ impl TaktApp {
                         let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == c.id).cloned() else {
                             return iced::Task::none();
                         };
-                        match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, true) {
-                            Ok(mut inst_clap) => {
-                                let params = inst_clap.params(512);
-                                match inst_clap.activate_processor(DEFAULT_SR) {
-                                    Ok(proc) => {
-                                        let dev_id = self.ids.device();
-                                        self.device_latencies.insert(dev_id, proc.latency_samples());
-                                        if let Some(a) = &mut self.audio {
-                                            a.install_processor(dev_id, LiveProcessorPayload::External(Box::new(proc)));
-                                        }
-                                        let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
-                                        self.clap_params.insert(dev_id, params);
-                                        self.clap_instances.insert(dev_id, inst_clap);
-                                        Some(Device {
-                                            id: dev_id,
-                                            bypassed: false,
-                                            kind: DeviceKind::Clap {
-                                                plugin_id: meta.id,
-                                                plugin_name: meta.name,
-                                                state: Vec::new(),
-                                                param_values: pvals,
-                                            },
-                                        })
-                                    }
-                                    Err(e) => {
-                                        self.notice = e;
-                                        return iced::Task::none();
-                                    }
+                        match load_external_plugin(&meta, true, &[], &[]) {
+                            Ok((hosted, params, proc)) => {
+                                let dev_id = self.ids.device();
+                                self.device_latencies.insert(dev_id, proc.latency_samples());
+                                if let Some(a) = &mut self.audio {
+                                    a.install_processor(dev_id, LiveProcessorPayload::External(proc));
                                 }
+                                let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
+                                self.clap_params.insert(dev_id, params);
+                                self.clap_instances.insert(dev_id, hosted);
+                                Some(Device {
+                                    id: dev_id,
+                                    bypassed: false,
+                                    kind: DeviceKind::Clap {
+                                        plugin_id: meta.id,
+                                        format: meta.format,
+                                        plugin_name: meta.name,
+                                        state: Vec::new(),
+                                        param_values: pvals,
+                                    },
+                                })
                             }
                             Err(e) => {
                                 self.notice = e;
@@ -1848,9 +1853,9 @@ impl TaktApp {
                 if let Some(bin) = daw_plugins::locate_scanner_binary() {
                     let (plugins, failures) = daw_plugins::scan_all_out_of_process(&bin);
                     self.notice = if failures.is_empty() {
-                        format!("Scanned {} CLAP plugin(s)", plugins.len())
+                        format!("Scanned {} plugin(s) (CLAP & VST3)", plugins.len())
                     } else {
-                        format!("Found {} CLAP ({} skipped)", plugins.len(), failures.len())
+                        format!("Found {} plugin(s) ({} skipped)", plugins.len(), failures.len())
                     };
                     self.scanned_plugins = plugins;
                 } else {
@@ -1866,9 +1871,9 @@ impl TaktApp {
                     {
                         let (plugins, failures) = daw_plugins::scan_all_out_of_process(&bin);
                         self.notice = if failures.is_empty() {
-                            format!("Scanned {} CLAP plugin(s)", plugins.len())
+                            format!("Scanned {} plugin(s) (CLAP & VST3)", plugins.len())
                         } else {
-                            format!("Found {} CLAP ({} skipped)", plugins.len(), failures.len())
+                            format!("Found {} plugin(s) ({} skipped)", plugins.len(), failures.len())
                         };
                         self.scanned_plugins = plugins;
                     }
@@ -1957,38 +1962,33 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
-                match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, false) {
-                    Ok(mut inst_clap) => {
-                        let params = inst_clap.params(512);
-                        match inst_clap.activate_processor(DEFAULT_SR) {
-                            Ok(proc) => {
-                                let before = self.project.clone();
-                                let dev_id = self.ids.device();
-                                self.device_latencies.insert(dev_id, proc.latency_samples());
-                                if let Some(a) = &mut self.audio {
-                                    a.install_processor(dev_id, LiveProcessorPayload::External(Box::new(proc)));
-                                }
-                                let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
-                                self.clap_params.insert(dev_id, params);
-                                self.clap_instances.insert(dev_id, inst_clap);
-                                self.project.master.effects.push(Device {
-                                    id: dev_id,
-                                    bypassed: false,
-                                    kind: DeviceKind::Clap {
-                                        plugin_id: meta.id,
-                                        plugin_name: meta.name,
-                                        state: Vec::new(),
-                                        param_values: pvals,
-                                    },
-                                });
-                                self.fx_scope_master = true;
-                                self.drawer_open = true;
-                                self.drawer_tab = DrawerTab::Instrument;
-                                self.clap_browser_open = false;
-                                self.commit_edit("Add Master CLAP Effect", before);
-                            }
-                            Err(e) => self.notice = e,
+                match load_external_plugin(&meta, false, &[], &[]) {
+                    Ok((hosted, params, proc)) => {
+                        let before = self.project.clone();
+                        let dev_id = self.ids.device();
+                        self.device_latencies.insert(dev_id, proc.latency_samples());
+                        if let Some(a) = &mut self.audio {
+                            a.install_processor(dev_id, LiveProcessorPayload::External(proc));
                         }
+                        let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
+                        self.clap_params.insert(dev_id, params);
+                        self.clap_instances.insert(dev_id, hosted);
+                        self.project.master.effects.push(Device {
+                            id: dev_id,
+                            bypassed: false,
+                            kind: DeviceKind::Clap {
+                                plugin_id: meta.id,
+                                format: meta.format,
+                                plugin_name: meta.name,
+                                state: Vec::new(),
+                                param_values: pvals,
+                            },
+                        });
+                        self.fx_scope_master = true;
+                        self.drawer_open = true;
+                        self.drawer_tab = DrawerTab::Instrument;
+                        self.clap_browser_open = false;
+                        self.commit_edit("Add Master Plugin Effect", before);
                     }
                     Err(e) => self.notice = e,
                 }
@@ -2021,55 +2021,46 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
-                match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, true) {
-                    Ok(mut inst_clap) => {
-                        let params = inst_clap.params(512);
-                        match inst_clap.activate_processor(DEFAULT_SR) {
-                            Ok(proc) => {
-                                let before = self.project.clone();
-                                let tid = self.ids.track();
-                                let dev_id = self.ids.device();
-                                let lat = proc.latency_samples();
-                                self.device_latencies.insert(dev_id, lat);
-                                if let Some(a) = &mut self.audio {
-                                    a.install_processor(
-                                        dev_id,
-                                        LiveProcessorPayload::External(Box::new(proc)),
-                                    );
-                                }
-                                let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
-                                self.clap_params.insert(dev_id, params);
-                                self.clap_instances.insert(dev_id, inst_clap);
-                                let idx = self.project.tracks.len();
-                                self.project.tracks.push(Track {
-                                    id: tid,
-                                    name: meta.name.clone(),
-                                    strip: Default::default(),
-                                    solo: false,
-                                    instrument: Some(Device {
-                                        id: dev_id,
-                                        bypassed: false,
-                                        kind: DeviceKind::Clap {
-                                            plugin_id: meta.id,
-                                            plugin_name: meta.name,
-                                            state: Vec::new(),
-                                            param_values: pvals,
-                                        },
-                                    }),
-                                    clips: Vec::new(),
-                                    automation: Vec::new(),
-                                    color_index: (idx % 6) as u8,
-                                });
-                                self.selected_track = Some(tid);
-                                self.selected_clip = None;
-                                self.drawer_open = true;
-                                self.drawer_tab = DrawerTab::Instrument;
-                                self.sync_drafts();
-                                self.commit_edit("Add CLAP Instrument", before);
-                                self.invalidate_timeline();
-                            }
-                            Err(e) => self.notice = e,
+                match load_external_plugin(&meta, true, &[], &[]) {
+                    Ok((hosted, params, proc)) => {
+                        let before = self.project.clone();
+                        let tid = self.ids.track();
+                        let dev_id = self.ids.device();
+                        self.device_latencies.insert(dev_id, proc.latency_samples());
+                        if let Some(a) = &mut self.audio {
+                            a.install_processor(dev_id, LiveProcessorPayload::External(proc));
                         }
+                        let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
+                        self.clap_params.insert(dev_id, params);
+                        self.clap_instances.insert(dev_id, hosted);
+                        let idx = self.project.tracks.len();
+                        self.project.tracks.push(Track {
+                            id: tid,
+                            name: meta.name.clone(),
+                            strip: Default::default(),
+                            solo: false,
+                            instrument: Some(Device {
+                                id: dev_id,
+                                bypassed: false,
+                                kind: DeviceKind::Clap {
+                                    plugin_id: meta.id,
+                                    format: meta.format,
+                                    plugin_name: meta.name,
+                                    state: Vec::new(),
+                                    param_values: pvals,
+                                },
+                            }),
+                            clips: Vec::new(),
+                            automation: Vec::new(),
+                            color_index: (idx % 6) as u8,
+                        });
+                        self.selected_track = Some(tid);
+                        self.selected_clip = None;
+                        self.drawer_open = true;
+                        self.drawer_tab = DrawerTab::Instrument;
+                        self.sync_drafts();
+                        self.commit_edit("Add Plugin Instrument", before);
+                        self.invalidate_timeline();
                     }
                     Err(e) => self.notice = e,
                 }
@@ -2081,42 +2072,33 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return iced::Task::none();
                 };
-                match ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, false) {
-                    Ok(mut inst_clap) => {
-                        let params = inst_clap.params(512);
-                        match inst_clap.activate_processor(DEFAULT_SR) {
-                            Ok(proc) => {
-                                let before = self.project.clone();
-                                let dev_id = self.ids.device();
-                                let lat = proc.latency_samples();
-                                self.device_latencies.insert(dev_id, lat);
-                                if let Some(a) = &mut self.audio {
-                                    a.install_processor(
-                                        dev_id,
-                                        LiveProcessorPayload::External(Box::new(proc)),
-                                    );
-                                }
-                                let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
-                                self.clap_params.insert(dev_id, params);
-                                self.clap_instances.insert(dev_id, inst_clap);
-                                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
-                                    t.strip.effects.push(Device {
-                                        id: dev_id,
-                                        bypassed: false,
-                                        kind: DeviceKind::Clap {
-                                            plugin_id: meta.id,
-                                            plugin_name: meta.name,
-                                            state: Vec::new(),
-                                            param_values: pvals,
-                                        },
-                                    });
-                                }
-                                self.drawer_open = true;
-                                self.drawer_tab = DrawerTab::Instrument;
-                                self.commit_edit("Add CLAP Effect", before);
-                            }
-                            Err(e) => self.notice = e,
+                match load_external_plugin(&meta, false, &[], &[]) {
+                    Ok((hosted, params, proc)) => {
+                        let before = self.project.clone();
+                        let dev_id = self.ids.device();
+                        self.device_latencies.insert(dev_id, proc.latency_samples());
+                        if let Some(a) = &mut self.audio {
+                            a.install_processor(dev_id, LiveProcessorPayload::External(proc));
                         }
+                        let pvals: Vec<(u32, f64)> = params.iter().map(|p| (p.id, p.current)).collect();
+                        self.clap_params.insert(dev_id, params);
+                        self.clap_instances.insert(dev_id, hosted);
+                        if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                            t.strip.effects.push(Device {
+                                id: dev_id,
+                                bypassed: false,
+                                kind: DeviceKind::Clap {
+                                    plugin_id: meta.id,
+                                    format: meta.format,
+                                    plugin_name: meta.name,
+                                    state: Vec::new(),
+                                    param_values: pvals,
+                                },
+                            });
+                        }
+                        self.drawer_open = true;
+                        self.drawer_tab = DrawerTab::Instrument;
+                        self.commit_edit("Add Plugin Effect", before);
                     }
                     Err(e) => self.notice = e,
                 }
@@ -2143,7 +2125,7 @@ impl TaktApp {
                         self.notice = format!("Editor error: {e}");
                     }
                 } else {
-                    self.notice = "CLAP plugin not loaded (missing or open CLAP browser first)".into();
+                    self.notice = "Plugin not loaded (missing or open Plugins browser first)".into();
                 }
             }
             Message::ClapParamChanged(dev_id, pid, val) => {
@@ -2183,7 +2165,7 @@ impl TaktApp {
             Message::SaveClapStates => {
                 self.capture_all_clap_states();
                 self.dirty = true;
-                self.notice = "Captured CLAP plugin states".into();
+                self.notice = "Captured plugin states".into();
             }
             Message::OctaveDown => self.kb.octave = (self.kb.octave - 1).clamp(1, 7),
             Message::OctaveUp => self.kb.octave = (self.kb.octave + 1).clamp(1, 7),
@@ -2686,7 +2668,7 @@ impl TaktApp {
                 if need_save {
                     self.capture_all_clap_states();
                     self.dirty = true;
-                    self.notice = "Captured CLAP plugin state".into();
+                    self.notice = "Captured plugin state".into();
                 }
                 if show_controls {
                     self.drawer_open = true;

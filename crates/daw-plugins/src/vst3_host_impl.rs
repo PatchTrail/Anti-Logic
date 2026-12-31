@@ -1,0 +1,322 @@
+//! Linux VST3 plugin host wrapper built on `vst3-host 0.13.1` (MIT) and shared `x11_wrapper`.
+//!
+//! Uses `Vst3Host` in-process (matching `ClapHostedInstance`) with `ControlLink` for lock-free
+//! main-thread parameter/state/editor access while `Vst3AudioProc` runs inside `daw-engine`.
+
+use crate::host::ClapParamInfo;
+use crate::x11_wrapper::{EditorAction, X11WrapperWindow};
+use daw_engine::{ExternalAudioProcessor, MAX_CHUNK_FRAMES};
+use std::path::Path;
+use vst3_host::{
+    AudioBuffers, ControlLink, MidiChannel, MidiEvent, Plugin, Vst3Host, WindowHandle,
+};
+
+/// Real-time audio processor handed to `daw-engine` (implements `ExternalAudioProcessor`).
+pub struct Vst3AudioProc {
+    plugin: Plugin,
+    bufs: AudioBuffers,
+    is_instrument: bool,
+    latency: u32,
+}
+
+impl Vst3AudioProc {
+    fn new(plugin: Plugin, sample_rate: u32, is_instrument: bool) -> Self {
+        let latency = plugin.latency_samples();
+        let in_ch = if is_instrument { 0 } else { 2 };
+        let bufs = AudioBuffers::new(in_ch, 2, MAX_CHUNK_FRAMES, sample_rate as f64);
+        Self {
+            plugin,
+            bufs,
+            is_instrument,
+            latency,
+        }
+    }
+}
+
+impl ExternalAudioProcessor for Vst3AudioProc {
+    fn note_on(&mut self, pitch: u8, velocity: u8) {
+        let _ = self.plugin.send_midi_event_at(
+            MidiEvent::NoteOn {
+                channel: MidiChannel::Ch1,
+                note: pitch,
+                velocity: velocity.max(1),
+            },
+            0,
+        );
+    }
+
+    fn note_off(&mut self, pitch: u8) {
+        let _ = self.plugin.send_midi_event_at(
+            MidiEvent::NoteOff {
+                channel: MidiChannel::Ch1,
+                note: pitch,
+                velocity: 0,
+            },
+            0,
+        );
+    }
+
+    fn pitch_bend(&mut self, value: i16) {
+        let mapped = (value as i32 + 8192).clamp(0, 16_383) as u16;
+        let _ = self.plugin.send_midi_event_at(
+            MidiEvent::PitchBend {
+                channel: MidiChannel::Ch1,
+                value: mapped,
+            },
+            0,
+        );
+    }
+
+    fn set_param(&mut self, param_id: u32, value: f64) {
+        let _ = self.plugin.set_parameter(param_id, value.clamp(0.0, 1.0));
+    }
+
+    fn all_notes_off(&mut self) {
+        let _ = self.plugin.midi_panic();
+    }
+
+    fn reset(&mut self) {
+        let _ = self.plugin.reset_processing();
+    }
+
+    fn process(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _is_playing: bool,
+        _sample_pos: u64,
+        _tempo_bpm: f64,
+    ) {
+        let n = left.len().min(right.len()).min(MAX_CHUNK_FRAMES);
+        if n == 0 {
+            return;
+        }
+        self.bufs.block_size = n;
+        if !self.is_instrument && self.bufs.inputs.len() >= 2 {
+            self.bufs.inputs[0][..n].copy_from_slice(&left[..n]);
+            self.bufs.inputs[1][..n].copy_from_slice(&right[..n]);
+            for s in &mut self.bufs.inputs[0][n..] {
+                *s = 0.0;
+            }
+            for s in &mut self.bufs.inputs[1][n..] {
+                *s = 0.0;
+            }
+        }
+        for out in &mut self.bufs.outputs {
+            out[..n].fill(0.0);
+        }
+        if self.plugin.process_audio(&mut self.bufs).is_ok() && self.bufs.outputs.len() >= 2 {
+            if self.is_instrument {
+                for i in 0..n {
+                    left[i] += self.bufs.outputs[0][i];
+                    right[i] += self.bufs.outputs[1][i];
+                }
+            } else {
+                left[..n].copy_from_slice(&self.bufs.outputs[0][..n]);
+                right[..n].copy_from_slice(&self.bufs.outputs[1][..n]);
+            }
+        }
+    }
+
+    fn latency_samples(&self) -> u32 {
+        self.latency
+    }
+}
+
+/// Main-thread owner of a VST3 plugin's `ControlLink` and optional shared X11 wrapper window.
+pub struct Vst3HostedInstance {
+    link: ControlLink,
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub is_instrument: bool,
+    pub latency: u32,
+    editor: Option<X11WrapperWindow>,
+}
+
+impl Vst3HostedInstance {
+    /// Load, restore optional saved state, activate processing, and split into `(main_thread, audio_proc)`.
+    pub fn load_split(
+        path: &Path,
+        plugin_id: &str,
+        plugin_name: &str,
+        is_instrument: bool,
+        sample_rate: u32,
+        saved_state: &[u8],
+    ) -> Result<(Self, Vst3AudioProc), String> {
+        let mut host = Vst3Host::builder()
+            .sample_rate(sample_rate as f64)
+            .block_size(MAX_CHUNK_FRAMES)
+            .with_process_isolation(false)
+            .build()
+            .map_err(|e| format!("VST3 host init failed: {e}"))?;
+        let mut plugin = host
+            .load_plugin(path)
+            .map_err(|e| format!("Failed to load VST3 {}: {e}", path.display()))?;
+        if !saved_state.is_empty() {
+            let _ = plugin.load_state(saved_state);
+        }
+        plugin
+            .start_processing()
+            .map_err(|e| format!("Failed to start VST3 {plugin_name}: {e}"))?;
+        let link = plugin
+            .control_link()
+            .ok_or_else(|| format!("VST3 {plugin_name} exposed no control link"))?;
+        let latency = plugin.latency_samples();
+        let proc = Vst3AudioProc::new(plugin, sample_rate, is_instrument);
+        let inst = Self {
+            link,
+            plugin_id: plugin_id.to_string(),
+            plugin_name: plugin_name.to_string(),
+            is_instrument,
+            latency,
+            editor: None,
+        };
+        Ok((inst, proc))
+    }
+
+    pub fn params(&mut self, max_count: usize) -> Vec<ClapParamInfo> {
+        let Ok(list) = self.link.get_parameters() else {
+            return Vec::new();
+        };
+        list.into_iter()
+            .take(max_count)
+            .map(|p| ClapParamInfo {
+                id: p.id,
+                name: p.name,
+                min: p.min,
+                max: p.max,
+                default: p.default,
+                current: p.value,
+            })
+            .collect()
+    }
+
+    pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
+        self.link
+            .save_state()
+            .map_err(|e| format!("VST3 state save failed for {}: {e}", self.plugin_name))
+    }
+
+    pub fn open_editor_with_meta(&mut self, track_name: &str, accent_rgb: u32) -> Result<(), String> {
+        if self.editor.is_some() {
+            return Ok(());
+        }
+        let track_label = if track_name.trim().is_empty() {
+            format!("ANTI-LOGIC  |  {}  [VST3]", self.plugin_name)
+        } else {
+            format!("ANTI-LOGIC  |  {}  -  {}  [VST3]", track_name.trim(), self.plugin_name)
+        };
+        let title = if track_name.trim().is_empty() {
+            format!("Anti-Logic - {} [VST3]", self.plugin_name)
+        } else {
+            format!("Anti-Logic - {} ({}) [VST3]", self.plugin_name, track_name.trim())
+        };
+        let mut ed = X11WrapperWindow::open(&title, track_label, accent_rgb, 900, 560, true)?;
+        let handle = WindowHandle::from_x11(ed.child_window_id());
+        if let Err(e) = self.link.open_editor(handle) {
+            ed.close();
+            return Err(format!("VST3 GUI open failed for {}: {e}", self.plugin_name));
+        }
+        if let Some(Ok((w, h))) = self.link.editor_size()
+            && w >= 200
+            && h >= 120
+        {
+            ed.resize_to_plugin(w as u16, h as u16);
+        }
+        self.editor = Some(ed);
+        Ok(())
+    }
+
+    pub fn poll_editor(&mut self) -> Vec<EditorAction> {
+        let mut actions = Vec::new();
+        // Drive Linux IRunLoop timers & FDs so VSTGUI editors paint and respond cleanly.
+        self.link.service_run_loop();
+        let _ = self.link.service();
+
+        let Some(ed) = self.editor.as_mut() else {
+            return actions;
+        };
+        if let Some((rw, rh)) = self.link.take_editor_resize_request()
+            && rw >= 200
+            && rh >= 120
+        {
+            ed.resize_to_plugin(rw as u16, rh as u16);
+        }
+        let outcome = ed.poll_events(&[]);
+        actions.extend(outcome.actions);
+        if outcome.should_close {
+            self.close_editor();
+            actions.push(EditorAction::Closed);
+            return actions;
+        }
+        if let Some((w, h)) = outcome.resize_to {
+            ed.resize_child(w, h);
+        }
+        actions
+    }
+
+    pub fn close_editor(&mut self) {
+        if let Some(ed) = self.editor.take() {
+            let _ = self.link.close_editor();
+            ed.close();
+        }
+    }
+
+    pub fn is_editor_open(&self) -> bool {
+        self.editor.is_some()
+    }
+}
+
+impl Drop for Vst3HostedInstance {
+    fn drop(&mut self) {
+        self.close_editor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vst3_round_trip_if_installed() {
+        let dexed = Path::new("/usr/lib/vst3/Dexed.vst3");
+        let hall = Path::new("/usr/lib/vst3/DragonflyHallReverb.vst3");
+        if !dexed.exists() || !hall.exists() {
+            return;
+        }
+        let (mut synth, mut synth_proc) =
+            Vst3HostedInstance::load_split(dexed, "vst3.dexed", "Dexed", true, 48_000, &[])
+                .expect("load Dexed VST3");
+        assert!(!synth.params(16).is_empty(), "Dexed VST3 should expose params");
+        synth_proc.note_on(60, 100);
+        let mut l = [0.0f32; MAX_CHUNK_FRAMES];
+        let mut r = [0.0f32; MAX_CHUNK_FRAMES];
+        let mut energy = 0.0f32;
+        for _ in 0..24 {
+            l.fill(0.0);
+            r.fill(0.0);
+            synth_proc.process(&mut l, &mut r, true, 0, 120.0);
+            energy += l.iter().map(|s| s * s).sum::<f32>();
+        }
+        assert!(energy > 1e-4, "Dexed VST3 should generate audio after NoteOn (energy={energy})");
+        let state = synth.save_state().expect("save Dexed VST3 state");
+        assert!(!state.is_empty(), "saved VST3 state should be non-empty");
+
+        let (mut fx, mut fx_proc) =
+            Vst3HostedInstance::load_split(hall, "vst3.hall", "Dragonfly Hall Reverb", false, 48_000, &[])
+                .expect("load Dragonfly Hall VST3");
+        assert!(!fx.params(16).is_empty(), "Dragonfly Hall VST3 should expose params");
+        l[0] = 0.8;
+        r[0] = 0.8;
+        fx_proc.process(&mut l, &mut r, true, 0, 120.0);
+        let mut fx_energy = 0.0f32;
+        for _ in 0..8 {
+            l.fill(0.0);
+            r.fill(0.0);
+            fx_proc.process(&mut l, &mut r, true, 0, 120.0);
+            fx_energy += l.iter().map(|s| s * s).sum::<f32>();
+        }
+        assert!(fx_energy > 1e-6, "Dragonfly Hall VST3 should produce reverb tail (energy={fx_energy})");
+        let _ = fx.save_state();
+    }
+}

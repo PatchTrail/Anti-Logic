@@ -91,7 +91,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             bullet("Add a Track", "Use the '+ Add Track' dropdown at the top of the Inspector to create a Subtractive Synth, Acoustic 16-Pad Drums, Electronic 16-Pad Drums, SoundFont Player (GS), Audio Track, or any scanned CLAP instrument."),
             bullet("Switch an Instrument", "Select a track, then use the 'Instrument' dropdown inside the Channel Strip to swap its instrument in place while keeping its MIDI clips, volume, pan, automation, and insert effects."),
             bullet("SoundFont Presets", "When a SoundFont track is selected, open 'Instrument & FX' and use the 'Preset' dropdown to pick sounds by name (Steel Guitar, 12-String Guitar, Mandolin, Grand Piano, Slow Strings, Finger Bass, Warm Pad, etc.)."),
-            bullet("CLAP Plugins", "Click 'CLAP' in the top bar to scan installed plugins in /usr/lib/clap/. Third-party X11 plugins (such as Surge XT or Dexed) float in a separate OS window via 'Pop-out UI' because they require X11 while Anti-Logic runs natively on Wayland."),
+            bullet("CLAP & VST3 Plugins", "Click 'Plugins' in the top bar to scan installed CLAP and VST3 plugins in /usr/lib/{clap,vst3}/ and ~/.{clap,vst3}/. Third-party X11 plugins (such as Surge XT or Dexed) float in Anti-Logic's dark wrapped X11 window via 'Pop-out UI' with Controls, Save, Pin, and Close buttons."),
         ]
         .spacing(8)
         .into(),

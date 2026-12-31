@@ -6,7 +6,12 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.5.0)
+## Highlights (v1.6.0)
+
+- **Linux VST3 Hosting (`vst3-host` + shared `x11_wrapper.rs`)**:
+  - Unified out-of-process discovery (`daw-scan`) across `~/.clap`, `/usr/lib/clap`, `~/.vst3`, and `/usr/lib/vst3` (`CLAP_PATH` / `VST3_PATH`).
+  - Both **CLAP** and **VST3** instruments & effects share the `ExternalAudioProcessor` real-time seam, searchable dark Controls view, state persistence, and cohesive Anti-Logic wrapped X11 editor chrome (`Controls` / `Save` / `Pin` / `X`).
+  - Backwards-compatible `PluginFormat` field in project files (existing projects default cleanly to `CLAP`).
 
 - **Live MIDI Looper / Groovebox Workflow (`looper.rs`)**:
   - Toggle the compact **`Looper`** bar next to **`Keys`** (or press **`R`**) to record and layer loops (`1 / 2 / 4 / 8` bars) like a standalone MIDI board.

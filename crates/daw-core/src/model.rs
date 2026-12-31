@@ -303,6 +303,23 @@ pub struct Device {
     pub kind: DeviceKind,
 }
 
+/// External plugin ABI format stored on plugin devices so project files stay backwards-compatible.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum PluginFormat {
+    #[default]
+    Clap,
+    Vst3,
+}
+
+impl PluginFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clap => "CLAP",
+            Self::Vst3 => "VST3",
+        }
+    }
+}
+
 impl Device {
     pub fn display_name(&self) -> String {
         match &self.kind {
@@ -310,9 +327,9 @@ impl Device {
             DeviceKind::DrumSampler { .. } => "Drum Sampler".into(),
             DeviceKind::SoundFont { .. } => "SoundFont Player".into(),
             DeviceKind::BuiltinEffect(fx) => fx.kind_name().into(),
-            DeviceKind::Clap { plugin_name, .. } => {
+            DeviceKind::Clap { plugin_name, format, .. } => {
                 if plugin_name.is_empty() {
-                    "CLAP Plugin".into()
+                    format!("{} Plugin", format.label())
                 } else {
                     plugin_name.clone()
                 }
@@ -345,6 +362,8 @@ pub enum DeviceKind {
     BuiltinEffect(EffectParams),
     Clap {
         plugin_id: String,
+        #[serde(default)]
+        format: PluginFormat,
         #[serde(default)]
         plugin_name: String,
         #[serde(default)]
