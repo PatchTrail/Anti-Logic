@@ -356,6 +356,7 @@ pub enum PluginFormat {
     #[default]
     Clap,
     Vst3,
+    Lv2,
 }
 
 impl PluginFormat {
@@ -363,6 +364,7 @@ impl PluginFormat {
         match self {
             Self::Clap => "CLAP",
             Self::Vst3 => "VST3",
+            Self::Lv2 => "LV2",
         }
     }
 }

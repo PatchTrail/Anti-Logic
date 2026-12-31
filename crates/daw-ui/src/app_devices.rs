@@ -36,6 +36,21 @@ pub(crate) fn load_external_plugin(
             }
             Ok((HostedPlugin::Vst3(inst), params, Box::new(proc)))
         }
+        PluginFormat::Lv2 => {
+            let (mut inst, mut proc) = Lv2HostedInstance::load_split(
+                &meta.path,
+                &meta.id,
+                &meta.name,
+                is_instrument,
+                sample_rate,
+                saved_state,
+            )?;
+            let params = inst.params(usize::MAX);
+            for &(pid, val) in param_values {
+                proc.set_param(pid, val);
+            }
+            Ok((HostedPlugin::Lv2(inst), params, Box::new(proc)))
+        }
     }
 }
 

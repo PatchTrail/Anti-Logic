@@ -1,5 +1,6 @@
-//! CLAP and VST3 plugin discovery and out-of-process scanning via `daw-scan`.
-//! Scans `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`, `~/.vst3`, `/usr/lib/vst3`, and `VST3_PATH`.
+//! CLAP, VST3, and LV2 plugin discovery and out-of-process scanning via `daw-scan`.
+//! Scans `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`, `~/.vst3`, `/usr/lib/vst3`, `VST3_PATH`,
+//! `~/.lv2`, `/usr/lib/lv2`, `/usr/local/lib/lv2`, and `LV2_PATH`.
 
 use clack_host::entry::PluginEntry;
 use daw_core::PluginFormat;
@@ -81,6 +82,37 @@ pub fn vst3_search_paths() -> Vec<PathBuf> {
     dirs.into_iter().collect()
 }
 
+/// Default LV2 search directories:
+/// - Unix: `~/.lv2`, `/usr/lib/lv2`, `/usr/local/lib/lv2`, `LV2_PATH`
+/// - Windows: `%COMMONPROGRAMFILES%\LV2`, `%LOCALAPPDATA%\Programs\Common\LV2`, `LV2_PATH`
+pub fn lv2_search_paths() -> Vec<PathBuf> {
+    let mut dirs = BTreeSet::new();
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.insert(PathBuf::from(home).join(".lv2"));
+        }
+        dirs.insert(PathBuf::from("/usr/lib/lv2"));
+        dirs.insert(PathBuf::from("/usr/local/lib/lv2"));
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(cf) = std::env::var("COMMONPROGRAMFILES") {
+            dirs.insert(PathBuf::from(cf).join("LV2"));
+        }
+        if let Ok(la) = std::env::var("LOCALAPPDATA") {
+            dirs.insert(PathBuf::from(la).join("Programs").join("Common").join("LV2"));
+        }
+    }
+    if let Ok(extra) = std::env::var("LV2_PATH") {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for part in extra.split(sep).filter(|s| !s.is_empty()) {
+            dirs.insert(PathBuf::from(part));
+        }
+    }
+    dirs.into_iter().collect()
+}
+
 /// Recursively collect `.clap` bundle files under the configured search paths.
 pub fn discover_clap_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
     discover_by_ext(paths, "clap")
@@ -89,6 +121,14 @@ pub fn discover_clap_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// Recursively collect `.vst3` bundle directories under the configured search paths.
 pub fn discover_vst3_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
     discover_by_ext(paths, "vst3")
+}
+
+/// Collect `.lv2` bundle directories containing `manifest.ttl` under the configured search paths.
+pub fn discover_lv2_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let raw = discover_by_ext(paths, "lv2");
+    raw.into_iter()
+        .filter(|p| p.is_dir() && p.join("manifest.ttl").is_file())
+        .collect()
 }
 
 fn discover_by_ext(paths: &[PathBuf], ext: &str) -> Vec<PathBuf> {
@@ -115,11 +155,13 @@ fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Load and inspect a single `.clap` or `.vst3` bundle in the current process.
+/// Load and inspect a single `.clap`, `.vst3`, or `.lv2` bundle in the current process.
 /// Intended to be invoked inside the isolated `daw-scan` executable.
 pub fn scan_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String> {
-    if path.extension().and_then(|e| e.to_str()) == Some("vst3") {
-        return scan_vst3_bundle_in_process(path);
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("vst3") => return scan_vst3_bundle_in_process(path),
+        Some("lv2") => return crate::lv2_host_impl::scan_lv2_bundle_in_process(path),
+        _ => {}
     }
     let entry = unsafe { PluginEntry::load(path) }
         .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
@@ -190,23 +232,27 @@ fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String
     }])
 }
 
-/// Scan every discovered `.clap` and `.vst3` bundle in isolated `daw-scan` child processes.
+/// Scan every discovered `.clap`, `.vst3`, and `.lv2` bundle in isolated `daw-scan` child processes.
 pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<String>) {
-    scan_all_out_of_process_with_paths(scanner_bin, &[], &[])
+    scan_all_out_of_process_with_paths(scanner_bin, &[], &[], &[])
 }
 
-/// Scan default plus user-configured CLAP and VST3 search directories via `daw-scan`.
+/// Scan default plus user-configured CLAP, VST3, and LV2 search directories via `daw-scan`.
 pub fn scan_all_out_of_process_with_paths(
     scanner_bin: &Path,
     extra_clap_dirs: &[PathBuf],
     extra_vst3_dirs: &[PathBuf],
+    extra_lv2_dirs: &[PathBuf],
 ) -> (Vec<ScannedPlugin>, Vec<String>) {
     let mut clap_dirs = clap_search_paths();
     clap_dirs.extend(extra_clap_dirs.iter().cloned());
     let mut vst3_dirs = vst3_search_paths();
     vst3_dirs.extend(extra_vst3_dirs.iter().cloned());
+    let mut lv2_dirs = lv2_search_paths();
+    lv2_dirs.extend(extra_lv2_dirs.iter().cloned());
     let mut bundles = discover_clap_bundles(&clap_dirs);
     bundles.extend(discover_vst3_bundles(&vst3_dirs));
+    bundles.extend(discover_lv2_bundles(&lv2_dirs));
     bundles.sort();
     bundles.dedup();
     let mut found = Vec::new();

@@ -749,9 +749,10 @@ impl TaktApp {
                         &bin,
                         &self.app_config.custom_clap_paths,
                         &self.app_config.custom_vst3_paths,
+                        &self.app_config.custom_lv2_paths,
                     );
                     self.notice = if failures.is_empty() {
-                        format!("Scanned {} plugin(s) (CLAP & VST3)", plugins.len())
+                        format!("Scanned {} plugin(s) (CLAP, VST3 & LV2)", plugins.len())
                     } else {
                         format!("Found {} plugin(s) ({} skipped)", plugins.len(), failures.len())
                     };
@@ -763,6 +764,7 @@ impl TaktApp {
             Message::ToggleClapBrowser => {
                 if self.clap_browser_open {
                     self.clap_browser_open = false;
+                    self.kb.enabled = true;
                 } else {
                     if self.scanned_plugins.is_empty()
                         && let Some(bin) = daw_plugins::locate_scanner_binary()
@@ -771,9 +773,10 @@ impl TaktApp {
                             &bin,
                             &self.app_config.custom_clap_paths,
                             &self.app_config.custom_vst3_paths,
+                            &self.app_config.custom_lv2_paths,
                         );
                         self.notice = if failures.is_empty() {
-                            format!("Scanned {} plugin(s) (CLAP & VST3)", plugins.len())
+                            format!("Scanned {} plugin(s) (CLAP, VST3 & LV2)", plugins.len())
                         } else {
                             format!("Found {} plugin(s) ({} skipped)", plugins.len(), failures.len())
                         };
@@ -781,6 +784,20 @@ impl TaktApp {
                     }
                     self.clap_browser_open = true;
                 }
+            }
+            Message::PluginBrowserSearchChanged(s) => {
+                self.kb.enabled = s.is_empty();
+                self.clap_browser_search = s;
+            }
+            Message::PluginBrowserSearchSubmit => {
+                self.kb.enabled = true;
+            }
+            Message::ClearPluginBrowserSearch => {
+                self.clap_browser_search.clear();
+                self.kb.enabled = true;
+            }
+            Message::PluginBrowserFormatSelected(fmt) => {
+                self.clap_browser_format = fmt;
             }
             Message::ClapFilterChanged(s) => {
                 self.kb.enabled = s.is_empty();

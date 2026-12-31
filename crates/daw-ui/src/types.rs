@@ -226,6 +226,10 @@ pub(crate) enum Message {
     ClapFilterChanged(String),
     ClearClapFilter,
     ClapFilterSubmit,
+    PluginBrowserSearchChanged(String),
+    PluginBrowserSearchSubmit,
+    ClearPluginBrowserSearch,
+    PluginBrowserFormatSelected(Option<daw_core::PluginFormat>),
     ToggleClapShowAll,
     SaveClapStates,
     // Master Bus FX

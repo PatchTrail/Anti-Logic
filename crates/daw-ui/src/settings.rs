@@ -120,14 +120,14 @@ pub(crate) fn render_settings<'a>(
             .spacing(6)
             .align_y(Alignment::Center),
             row![
-                text_input("Add extra CLAP/VST3 folder path...", plugin_path_draft)
+                text_input("Add extra CLAP/VST3/LV2 folder path...", plugin_path_draft)
                     .style(theme::text_input_style)
                     .on_input(Message::PluginPathDraftChanged)
                     .on_submit(Message::AddCustomPluginDir)
                     .size(11)
                     .padding([4, 6])
                     .width(Length::Fill),
-                button(text("+ CLAP/VST3").size(10.5))
+                button(text("+ CLAP/VST3/LV2").size(10.5))
                     .style(theme::btn_control)
                     .padding([4, 8])
                     .on_press(Message::AddCustomPluginDir),
@@ -135,9 +135,10 @@ pub(crate) fn render_settings<'a>(
             .spacing(6)
             .align_y(Alignment::Center),
             text(format!(
-                "Custom dirs: {} CLAP, {} VST3  (auto-saved to config.json)",
+                "Custom dirs: {} CLAP, {} VST3, {} LV2  (auto-saved to config.json)",
                 cfg.custom_clap_paths.len(),
-                cfg.custom_vst3_paths.len()
+                cfg.custom_vst3_paths.len(),
+                cfg.custom_lv2_paths.len()
             ))
             .size(9.5)
             .color(theme::TEXT_MUTED),

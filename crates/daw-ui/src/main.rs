@@ -50,7 +50,7 @@ use daw_engine::{
     LiveMidiMsg, LiveProcessorPayload, PadBuffer, SubtractiveSynth, TransportCmd,
 };
 use daw_plugins::{
-    ClapHostedInstance, ClapParamInfo, EditorAction, HostedPlugin, ScannedPlugin,
+    ClapHostedInstance, ClapParamInfo, EditorAction, HostedPlugin, Lv2HostedInstance, ScannedPlugin,
     Vst3HostedInstance,
 };
 use automation_view::{AutomationCanvas, AutomationMsg};
@@ -155,6 +155,8 @@ struct TaktApp {
     prev_melodic_oct: Option<i8>,
     last_note_label: String,
     clap_browser_open: bool,
+    clap_browser_search: String,
+    clap_browser_format: Option<PluginFormat>,
     clap_param_filter: String,
     clap_show_all_params: bool,
     fx_scope_master: bool,
@@ -325,6 +327,8 @@ impl TaktApp {
             prev_melodic_oct: None,
             last_note_label: "--".into(),
             clap_browser_open: false,
+            clap_browser_search: String::new(),
+            clap_browser_format: None,
             clap_param_filter: String::new(),
             clap_show_all_params: false,
             fx_scope_master: false,
@@ -576,7 +580,10 @@ impl TaktApp {
                         self.app_config.custom_clap_paths.push(p.clone());
                     }
                     if !self.app_config.custom_vst3_paths.contains(&p) {
-                        self.app_config.custom_vst3_paths.push(p);
+                        self.app_config.custom_vst3_paths.push(p.clone());
+                    }
+                    if !self.app_config.custom_lv2_paths.contains(&p) {
+                        self.app_config.custom_lv2_paths.push(p);
                     }
                     self.plugin_path_draft.clear();
                     let _ = config::save_config(&self.app_config);

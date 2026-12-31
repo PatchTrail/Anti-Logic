@@ -1,8 +1,9 @@
-//! Plugin hosting (CLAP & VST3), out-of-process discovery, state persistence, parameter modulation,
+//! Plugin hosting (CLAP, VST3 & LV2), out-of-process discovery, state persistence, parameter modulation,
 //! latency reporting (PDC), and shared X11/XWayland floating wrapper windows.
 
 pub mod host;
 pub mod hosted;
+pub mod lv2_host_impl;
 pub mod scanner;
 pub mod vst3_host_impl;
 #[cfg(unix)]
@@ -18,6 +19,7 @@ pub enum EditorAction {
 
 pub use host::*;
 pub use hosted::*;
+pub use lv2_host_impl::*;
 pub use scanner::*;
 pub use vst3_host_impl::*;
 #[cfg(unix)]

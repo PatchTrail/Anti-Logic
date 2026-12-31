@@ -2107,7 +2107,13 @@ impl TaktApp {
             layers = layers.push(
                 container(clap_browser::render_clap_browser(
                     &self.scanned_plugins,
+                    &self.clap_browser_search,
+                    self.clap_browser_format,
                     has_track,
+                    Message::PluginBrowserSearchChanged,
+                    Message::PluginBrowserSearchSubmit,
+                    Message::ClearPluginBrowserSearch,
+                    Message::PluginBrowserFormatSelected,
                     Message::ScanClapPlugins,
                     Message::ToggleClapBrowser,
                     |id, name| Message::AddClapInstrument(ClapChoice { id, name }),

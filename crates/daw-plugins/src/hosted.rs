@@ -1,13 +1,15 @@
-//! Unified main-thread handle for hosted CLAP and VST3 plugins.
+//! Unified main-thread handle for hosted CLAP, VST3, and LV2 plugins.
 
 use crate::EditorAction;
 use crate::host::{ClapHostedInstance, ClapParamInfo};
+use crate::lv2_host_impl::Lv2HostedInstance;
 use crate::vst3_host_impl::Vst3HostedInstance;
 use daw_core::PluginFormat;
 
 pub enum HostedPlugin {
     Clap(ClapHostedInstance),
     Vst3(Vst3HostedInstance),
+    Lv2(Lv2HostedInstance),
 }
 
 impl HostedPlugin {
@@ -15,6 +17,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(_) => PluginFormat::Clap,
             Self::Vst3(_) => PluginFormat::Vst3,
+            Self::Lv2(_) => PluginFormat::Lv2,
         }
     }
 
@@ -22,6 +25,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(c) => c.params(max_count),
             Self::Vst3(v) => v.params(max_count),
+            Self::Lv2(l) => l.params(max_count),
         }
     }
 
@@ -29,6 +33,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(c) => c.save_state(),
             Self::Vst3(v) => v.save_state(),
+            Self::Lv2(l) => l.save_state(),
         }
     }
 
@@ -36,6 +41,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(c) => c.open_editor_with_meta(track_name, accent_rgb),
             Self::Vst3(v) => v.open_editor_with_meta(track_name, accent_rgb),
+            Self::Lv2(l) => l.open_editor_with_meta(track_name, accent_rgb),
         }
     }
 
@@ -43,6 +49,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(c) => c.poll_editor(),
             Self::Vst3(v) => v.poll_editor(),
+            Self::Lv2(l) => l.poll_editor(),
         }
     }
 
@@ -50,6 +57,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(c) => c.close_editor(),
             Self::Vst3(v) => v.close_editor(),
+            Self::Lv2(l) => l.close_editor(),
         }
     }
 
@@ -57,6 +65,7 @@ impl HostedPlugin {
         match self {
             Self::Clap(c) => c.is_editor_open(),
             Self::Vst3(v) => v.is_editor_open(),
+            Self::Lv2(l) => l.is_editor_open(),
         }
     }
 }
