@@ -37,7 +37,6 @@ struct AloEnvelopeRaw {
     format: Option<String>,
     format_version: Option<u32>,
     checksum_fnv64: Option<String>,
-    project: Option<serde_json::Value>,
 }
 
 /// Deterministic 64-bit FNV-1a checksum formatted as 16 lowercase hex characters.
@@ -111,26 +110,168 @@ pub fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Serialize a validated project into an `.alo` envelope with canonical checksum.
+/// Return `bytes` with ASCII JSON whitespace removed outside quoted string literals.
+fn strip_json_ws(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut in_str = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_str {
+            out.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+            out.push(b);
+        } else if !matches!(b, b' ' | b'\n' | b'\r' | b'\t') {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// Extract the exact raw UTF-8 slice for a top-level JSON object field without re-parsing floats.
+fn extract_top_level_json_field<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
+    let mut i = 0usize;
+    let n = bytes.len();
+    let skip_ws = |idx: &mut usize| {
+        while *idx < n && matches!(bytes[*idx], b' ' | b'\n' | b'\r' | b'\t') {
+            *idx += 1;
+        }
+    };
+    let scan_string = |idx: &mut usize| -> Option<&'a [u8]> {
+        if *idx >= n || bytes[*idx] != b'"' {
+            return None;
+        }
+        let start = *idx + 1;
+        *idx += 1;
+        while *idx < n {
+            let b = bytes[*idx];
+            if b == b'\\' {
+                *idx += 2;
+            } else if b == b'"' {
+                let end = *idx;
+                *idx += 1;
+                return Some(&bytes[start..end]);
+            } else {
+                *idx += 1;
+            }
+        }
+        None
+    };
+    let scan_value = |idx: &mut usize| -> Option<&'a [u8]> {
+        skip_ws(idx);
+        let start = *idx;
+        if *idx >= n {
+            return None;
+        }
+        match bytes[*idx] {
+            b'"' => {
+                scan_string(idx)?;
+                Some(&bytes[start..*idx])
+            }
+            b'{' | b'[' => {
+                let mut depth = 0i32;
+                let mut in_str = false;
+                let mut escaped = false;
+                while *idx < n {
+                    let b = bytes[*idx];
+                    *idx += 1;
+                    if in_str {
+                        if escaped {
+                            escaped = false;
+                        } else if b == b'\\' {
+                            escaped = true;
+                        } else if b == b'"' {
+                            in_str = false;
+                        }
+                    } else {
+                        match b {
+                            b'"' => in_str = true,
+                            b'{' | b'[' => depth += 1,
+                            b'}' | b']' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    return Some(&bytes[start..*idx]);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                None
+            }
+            _ => {
+                while *idx < n && !matches!(bytes[*idx], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
+                    *idx += 1;
+                }
+                Some(&bytes[start..*idx])
+            }
+        }
+    };
+
+    skip_ws(&mut i);
+    if i >= n || bytes[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    loop {
+        skip_ws(&mut i);
+        if i >= n || bytes[i] == b'}' {
+            return None;
+        }
+        let key = scan_string(&mut i)?;
+        skip_ws(&mut i);
+        if i >= n || bytes[i] != b':' {
+            return None;
+        }
+        i += 1;
+        let val = scan_value(&mut i)?;
+        if key == field.as_bytes() {
+            return Some(val);
+        }
+        skip_ws(&mut i);
+        if i < n && bytes[i] == b',' {
+            i += 1;
+        }
+    }
+}
+
+/// Serialize a validated project into an `.alo` envelope whose checksum covers the exact
+/// emitted raw JSON bytes of the `project` field (immune to float re-parse rounding drift).
 pub fn encode_alo_bytes(project: &Project) -> Result<Vec<u8>, String> {
     project.validate()?;
     validate_asset_paths(project)?;
     let val = serde_json::to_value(project)
         .map_err(|e| format!("Failed to encode project JSON: {e}"))?;
-    let canonical = serde_json::to_string(&val)
-        .map_err(|e| format!("Failed to canonicalize project JSON: {e}"))?;
-    let checksum = fnv64_hex(canonical.as_bytes());
+    let placeholder = "0000000000000000".to_string();
     let env = AloEnvelope {
         format: ALO_FORMAT_MAGIC.to_string(),
         format_version: ALO_FORMAT_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        checksum_fnv64: checksum,
+        checksum_fnv64: placeholder.clone(),
         project: val,
     };
-    serde_json::to_vec_pretty(&env).map_err(|e| format!("Failed to serialize .alo file: {e}"))
+    let mut bytes = serde_json::to_vec_pretty(&env)
+        .map_err(|e| format!("Failed to serialize .alo file: {e}"))?;
+    let proj_slice = extract_top_level_json_field(&bytes, "project")
+        .ok_or_else(|| "Internal error: missing project field in encoded .alo".to_string())?;
+    let checksum = fnv64_hex(&strip_json_ws(proj_slice));
+    // Replace the 16-hex placeholder in place (outside `project`, identical byte length).
+    let needle = format!("\"checksum_fnv64\": \"{placeholder}\"");
+    let replacement = format!("\"checksum_fnv64\": \"{checksum}\"");
+    if let Some(pos) = bytes.windows(needle.len()).position(|w| w == needle.as_bytes()) {
+        bytes[pos..pos + needle.len()].copy_from_slice(replacement.as_bytes());
+    }
+    Ok(bytes)
 }
 
-/// Parse and strictly validate `.alo` bytes against magic header, version, checksum,
+/// Parse and strictly validate `.alo` bytes against magic header, version, raw-byte checksum,
 /// asset path safety, and project invariants.
 pub fn decode_alo_bytes(bytes: &[u8]) -> Result<Project, String> {
     let raw: AloEnvelopeRaw = serde_json::from_slice(bytes)
@@ -149,16 +290,13 @@ pub fn decode_alo_bytes(bytes: &[u8]) -> Result<Project, String> {
     let expected_sum = raw
         .checksum_fnv64
         .ok_or_else(|| "Invalid .alo project file (missing checksum)".to_string())?;
-    let proj_val = raw
-        .project
+    let proj_slice = extract_top_level_json_field(bytes, "project")
         .ok_or_else(|| "Invalid .alo project file (missing project payload)".to_string())?;
-    let canonical = serde_json::to_string(&proj_val)
-        .map_err(|e| format!("Failed to verify .alo payload: {e}"))?;
-    let actual_sum = fnv64_hex(canonical.as_bytes());
+    let actual_sum = fnv64_hex(&strip_json_ws(proj_slice));
     if !actual_sum.eq_ignore_ascii_case(&expected_sum) {
         return Err("Project checksum mismatch — this .alo file may be corrupted or modified externally".to_string());
     }
-    let project: Project = serde_json::from_value(proj_val)
+    let project: Project = serde_json::from_slice(proj_slice)
         .map_err(|e| format!("Invalid project structure inside .alo file: {e}"))?;
     validate_asset_paths(&project)?;
     project.validate()?;
@@ -453,6 +591,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut proj = Project::new_starter();
         proj.name = "Plastic Pier Test".into();
+        // Regression guard: `0.46_f32` triggered a 1-ULP re-parse mismatch under `serde_json` (`zmij`).
+        proj.master.effects.push(daw_core::Device {
+            id: daw_core::DeviceId(999),
+            bypassed: false,
+            kind: daw_core::DeviceKind::BuiltinEffect(daw_core::EffectParams::Reverb {
+                room_size: 0.82,
+                damping: 0.46,
+                mix: 0.28,
+            }),
+        });
 
         // Saves cleanly with auto `.alo` extension and opens via `load_project_any`
         let target = tmp.path().join("MySong");
