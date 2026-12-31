@@ -1726,6 +1726,7 @@ fn main() -> iced::Result {
         .and_then(|pos| args.get(pos + 1))
         .map(PathBuf::from);
     let _ = TaktApp::new;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut win = iced::window::Settings {
         size: Size::new(1440.0, 860.0),
         exit_on_close_request: false,

@@ -7,8 +7,8 @@
 //! - Real-time-safe `ExternalAudioProcessor` implementation for `daw-engine`
 
 #[cfg(unix)]
-use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, Window};
-use clack_extensions::gui::{HostGui, HostGuiImpl, PluginGui};
+use clack_extensions::gui::{GuiApiType, GuiConfiguration, Window};
+use clack_extensions::gui::{GuiSize, HostGui, HostGuiImpl, PluginGui};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
 use clack_extensions::params::{
@@ -133,6 +133,7 @@ impl HostParamsImplShared for TaktShared {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 struct TimerEntry {
     period: Duration,
     next_fire: Instant,
