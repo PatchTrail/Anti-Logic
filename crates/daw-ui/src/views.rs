@@ -102,9 +102,14 @@ impl TaktApp {
                 .align_x(iced::Alignment::Center),
                 column![
                     text("SIG").size(8).color(theme::LCD_MUTED),
-                    text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
-                        .size(13)
-                        .color(theme::LCD_TEAL),
+                    button(
+                        text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
+                            .size(12.5)
+                            .color(theme::LCD_TEAL),
+                    )
+                    .style(theme::btn_ghost)
+                    .padding([0, 3])
+                    .on_press(Message::CycleTimeSig),
                 ]
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
@@ -156,6 +161,10 @@ impl TaktApp {
             ),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 7]),
+            button(text("Settings").size(10.5))
+                .style(theme::btn_tab(self.settings_open))
+                .padding([5, 8])
+                .on_press(Message::ToggleSettings),
             icon_label_btn(
                 IconKind::Help,
                 "Guide",
@@ -578,7 +587,7 @@ impl TaktApp {
                         && matches!(clip, Clip::Midi { .. })
                     {
                         let drum_pads = match track.instrument.as_ref().map(|d| &d.kind) {
-                            Some(DeviceKind::DrumSampler { pads }) => Some(pads.as_slice()),
+                            Some(DeviceKind::DrumSampler { pads, .. }) => Some(pads.as_slice()),
                             _ => None,
                         };
                         let (lo, hi) = if drum_pads.is_some() {
@@ -722,14 +731,21 @@ impl TaktApp {
                                 }
                                 left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
-                            DeviceKind::DrumSampler { pads } => {
+                            DeviceKind::DrumSampler { kit_id, pads } => {
+                                let all_kits = kit_library::discover_drum_kits();
+                                let cur_id = if kit_id.is_empty() { "acoustic" } else { kit_id.as_str() };
+                                let cur_kit = all_kits.iter().find(|k| k.id == cur_id).cloned();
                                 let mut card = column![
                                     row![
                                         icon(IconKind::DrumPads, 14.0, accent),
                                         text("16-PAD DRUM SAMPLER").size(11.5).color(theme::TEXT_PRIMARY),
                                         space::horizontal(),
-                                        button(text("Acoustic Kit").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(false)),
-                                        button(text("Electronic Kit").size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::SwitchDrumKit(true)),
+                                        text("Kit:").size(10).color(theme::TEXT_SECONDARY),
+                                        pick_list(all_kits, cur_kit, |k| Message::SelectDrumKitById(k.id))
+                                            .style(theme::pick_list_style)
+                                            .menu_style(theme::menu_style)
+                                            .text_size(10.5)
+                                            .width(Length::Fixed(168.0)),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
@@ -759,7 +775,7 @@ impl TaktApp {
                                     let pi = pad.index;
                                     card = card.push(
                                         row![
-                                            text(format!("Pad {} ({}) choke={:?}  |  Keys: 1-8 / Numpad 1-8 · Numpad.+1-8 or Shift+1-8 (9-16) · 9 Switch Kit · A-P", pi + 1, pad.name, pad.choke_group)).size(10).color(theme::TEXT_MUTED),
+                                            text(format!("Pad {} ({}) choke={:?}  |  Keys: 1-8 / Numpad 1-8 · Numpad.+1-8 or Shift+1-8 (9-16) · 9 Next Kit · A-P", pi + 1, pad.name, pad.choke_group)).size(10).color(theme::TEXT_MUTED),
                                             space::horizontal(),
                                             button(text(if pad.muted { "Unmute" } else { "Mute" }).size(10.5))
                                                 .style(theme::btn_mute(pad.muted))
@@ -788,6 +804,7 @@ impl TaktApp {
                                 left_col = left_col.push(container(card).padding(9).style(theme::card_style));
                             }
                             DeviceKind::SoundFont {
+                                asset,
                                 bank,
                                 program,
                                 volume,
@@ -798,12 +815,28 @@ impl TaktApp {
                                 gain_db,
                                 ..
                             } => {
-                                let preset_choices: Vec<SfPresetChoice> = kits::SOUNDFONT_PRESETS
+                                let raw_presets = self
+                                    .soundfonts
+                                    .get(asset)
+                                    .map(|sf| kits::soundfont_presets_from_sf(sf))
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or_else(|| {
+                                        kits::SOUNDFONT_PRESETS
+                                            .iter()
+                                            .map(|&(name, b, p)| (name.to_string(), b, p))
+                                            .collect()
+                                    });
+                                let cur_name = raw_presets
                                     .iter()
-                                    .map(|&(name, b, p)| SfPresetChoice { name: name.to_string(), bank: b, program: p })
+                                    .find(|(_, b, p)| *b == *bank && *p == *program)
+                                    .map(|(n, _, _)| n.clone())
+                                    .unwrap_or_else(|| kits::soundfont_preset_name(*bank, *program));
+                                let preset_choices: Vec<SfPresetChoice> = raw_presets
+                                    .into_iter()
+                                    .map(|(name, b, p)| SfPresetChoice { name, bank: b, program: p })
                                     .collect();
                                 let cur_preset = SfPresetChoice {
-                                    name: kits::soundfont_preset_name(*bank, *program),
+                                    name: cur_name,
                                     bank: *bank,
                                     program: *program,
                                 };
@@ -1391,7 +1424,7 @@ impl TaktApp {
                 .map(|t| theme::track_color(t.color_index))
                 .unwrap_or(theme::ACCENT_BLUE);
             let drum_labels = sel_track.and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                Some(DeviceKind::DrumSampler { pads }) => {
+                Some(DeviceKind::DrumSampler { pads, .. }) => {
                     let mut v = vec![String::new(); 16];
                     for p in pads {
                         if (p.index as usize) < 16 {
@@ -1511,6 +1544,24 @@ impl TaktApp {
                     |id, name| Message::SwitchTrackInstrument(InstrumentChoice::Clap(ClapChoice { id, name })),
                     |id, name| Message::AddClapEffect(ClapChoice { id, name }),
                     |id, name| Message::AddClapMasterEffect(ClapChoice { id, name }),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
+                    ..Default::default()
+                }),
+            );
+        }
+
+        if self.settings_open {
+            layers = layers.push(
+                container(settings::render_settings(
+                    &self.app_config,
+                    &self.layout_name_draft,
+                    &self.plugin_path_draft,
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)

@@ -6,14 +6,17 @@ mod audio_files;
 mod headless;
 mod automation_view;
 mod clap_browser;
+mod config;
 mod icons;
 mod keyboard;
 mod keys_strip;
+mod kit_library;
 mod kits;
 mod looper;
 mod manual;
 mod piano_roll;
 mod project_io;
+mod settings;
 mod theme;
 mod timeline;
 mod types;
@@ -26,7 +29,7 @@ use daw_core::{
     Clip, ClipId, DRUM_BASE_NOTE, Device, DeviceId, DeviceKind, DrumPadParamId, EffectParams,
     IdGen, MidiNote, NoteId, ParamId, PluginFormat, Project, SOUNDFONT_PARAMS, SYNTH_PARAMS,
     SYNTH_WAVEFORMS, SoundFontParamId, SynthParamId, SynthParams, TICKS_PER_QUARTER, TempoEvent,
-    TempoMap, Tick, Track, TrackId, UndoStack,
+    TempoMap, Tick, Track, TrackId, UndoStack, ticks_per_bar,
 };
 use daw_engine::{
     ArrangementSnapshot, AudioBuffer, BuiltinEffectDsp, DrumSampler, ExternalAudioProcessor,
@@ -75,7 +78,7 @@ fn load_external_plugin(
         PluginFormat::Clap => {
             let mut inst = ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, is_instrument)?;
             let _ = inst.load_state(saved_state);
-            let params = inst.params(512);
+            let params = inst.params(usize::MAX);
             let mut proc = inst.activate_processor(DEFAULT_SR)?;
             for &(pid, val) in param_values {
                 proc.set_param(pid, val);
@@ -91,7 +94,7 @@ fn load_external_plugin(
                 DEFAULT_SR,
                 saved_state,
             )?;
-            let params = inst.params(512);
+            let params = inst.params(usize::MAX);
             for &(pid, val) in param_values {
                 proc.set_param(pid, val);
             }
@@ -133,6 +136,10 @@ struct TaktApp {
     cursor_pos: Point,
     manual_open: bool,
     manual_section: manual::ManualSection,
+    settings_open: bool,
+    app_config: config::AppConfig,
+    layout_name_draft: String,
+    plugin_path_draft: String,
     keys_strip_open: bool,
     looper_open: bool,
     looper_bars: u8,
@@ -175,6 +182,7 @@ impl TaktApp {
     }
 
     fn new_with_open(open_folder: Option<PathBuf>) -> Self {
+        let app_config = config::load_config();
         let project = Project::new_starter();
         let ids = project.next_id_gen();
         let selected_track = project.tracks.first().map(|t| t.id);
@@ -197,7 +205,7 @@ impl TaktApp {
             &HashMap::new(),
             &HashMap::new(),
         ));
-        let (audio, status_line) = match AudioHost::start(DEFAULT_SR, DEFAULT_BUFFER, snap) {
+        let (audio, status_line) = match AudioHost::start(app_config.sample_rate, app_config.buffer_size, snap) {
             Ok(host) => {
                 let info = host.info();
                 let st = format!(
@@ -242,11 +250,15 @@ impl TaktApp {
             cursor_pos: Point::ORIGIN,
             manual_open: false,
             manual_section: manual::ManualSection::Layout,
-            keys_strip_open: true,
-            looper_open: false,
-            looper_bars: 4,
+            settings_open: false,
+            keys_strip_open: app_config.keys_strip_open,
+            looper_open: app_config.looper_open,
+            looper_bars: app_config.default_looper_bars.clamp(1, 16),
             metronome_on: false,
-            quantize_idx: 0,
+            quantize_idx: app_config.default_quantize_idx.min(looper::QUANTIZE_OPTIONS.len().saturating_sub(1)),
+            app_config,
+            layout_name_draft: String::new(),
+            plugin_path_draft: String::new(),
             prev_melodic_oct: None,
             last_note_label: "--".into(),
             clap_browser_open: false,
@@ -439,7 +451,7 @@ impl TaktApp {
             cid
         } else {
             let cid = self.ids.clip();
-            let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
+            let bar_ticks = ticks_per_bar(self.project.time_sig);
             let clip_start = Tick((tick.0 / bar_ticks) * bar_ticks);
             if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
                 t.clips.push(Clip::Midi {
@@ -615,7 +627,7 @@ impl TaktApp {
                             ))),
                         );
                     }
-                    DeviceKind::DrumSampler { pads } => {
+                    DeviceKind::DrumSampler { pads, .. } => {
                         let mut ds = DrumSampler::new(DEFAULT_SR as f32);
                         ds.apply_pad_configs(pads);
                         for pad in pads {
@@ -776,7 +788,7 @@ impl TaktApp {
                     self.recording = false;
                     self.notice = "Loop overdub stopped — playback continuing".into();
                 } else {
-                    let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
+                    let bar_ticks = ticks_per_bar(self.project.time_sig);
                     let loop_len = Tick(bar_ticks * self.looper_bars.max(1) as i64);
                     let before = self.project.clone();
                     self.project.loop_enabled = true;
@@ -834,13 +846,109 @@ impl TaktApp {
             }
             Message::SetLooperBars(bars) => {
                 self.looper_bars = bars.clamp(1, 16);
-                let bar_ticks = self.project.time_sig.0 as i64 * TICKS_PER_QUARTER;
+                let bar_ticks = ticks_per_bar(self.project.time_sig);
                 let before = self.project.clone();
                 self.project.loop_enabled = true;
                 self.project.loop_start = Tick::ZERO;
                 self.project.loop_end = Tick(bar_ticks * self.looper_bars as i64);
                 self.commit_edit("Set Loop Length", before);
                 self.notice = format!("Loop length: {} bar(s)", self.looper_bars);
+            }
+            Message::CycleTimeSig => {
+                const SIGS: &[(u8, u8)] = &[(4, 4), (3, 4), (6, 8), (5, 4), (7, 8), (2, 4)];
+                let idx = SIGS.iter().position(|&s| s == self.project.time_sig).unwrap_or(0);
+                let next = SIGS[(idx + 1) % SIGS.len()];
+                let before = self.project.clone();
+                self.project.time_sig = next;
+                self.commit_edit("Change Time Signature", before);
+                self.invalidate_timeline();
+                self.notice = format!("Time signature: {}/{}", next.0, next.1);
+            }
+            Message::CycleQuantizeGrid => {
+                self.quantize_idx = (self.quantize_idx + 1) % looper::QUANTIZE_OPTIONS.len();
+                let label = looper::QUANTIZE_OPTIONS[self.quantize_idx].0;
+                self.app_config.default_quantize_idx = self.quantize_idx;
+                let _ = config::save_config(&self.app_config);
+                self.notice = format!("Quantize grid: {label}");
+            }
+            Message::ToggleSettings => {
+                self.settings_open = !self.settings_open;
+                self.kb.enabled = !self.settings_open;
+            }
+            Message::SetConfigSampleRate(sr) => {
+                self.app_config.sample_rate = sr;
+                let _ = config::save_config(&self.app_config);
+                self.notice = format!("Saved sample rate {sr} Hz (restart to apply)");
+            }
+            Message::SetConfigBufferSize(buf) => {
+                self.app_config.buffer_size = buf;
+                let _ = config::save_config(&self.app_config);
+                self.notice = format!("Saved buffer {buf} frames (restart to apply)");
+            }
+            Message::PickExportDir => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Choose Default Export Folder").pick_folder() {
+                    self.app_config.export_dir = Some(dir.clone());
+                    let _ = config::save_config(&self.app_config);
+                    self.notice = format!("Default export folder: {}", dir.display());
+                }
+            }
+            Message::PluginPathDraftChanged(s) => {
+                self.kb.enabled = false;
+                self.plugin_path_draft = s;
+            }
+            Message::AddCustomPluginDir => {
+                let raw = self.plugin_path_draft.trim().to_string();
+                if !raw.is_empty() {
+                    let p = PathBuf::from(&raw);
+                    if !self.app_config.custom_clap_paths.contains(&p) {
+                        self.app_config.custom_clap_paths.push(p.clone());
+                    }
+                    if !self.app_config.custom_vst3_paths.contains(&p) {
+                        self.app_config.custom_vst3_paths.push(p);
+                    }
+                    self.plugin_path_draft.clear();
+                    let _ = config::save_config(&self.app_config);
+                    self.notice = format!("Added custom plugin folder: {raw}");
+                }
+            }
+            Message::LayoutNameDraftChanged(s) => {
+                self.kb.enabled = false;
+                self.layout_name_draft = s;
+            }
+            Message::SaveCurrentLayout => {
+                let name = self.layout_name_draft.trim().to_string();
+                if !name.is_empty() {
+                    self.app_config.saved_layouts.retain(|l| l.name != name);
+                    self.app_config.saved_layouts.push(config::SavedLayout {
+                        name: name.clone(),
+                        inspector_open: self.inspector_open,
+                        drawer_open: self.drawer_open,
+                        inspector_w: self.inspector_w,
+                        drawer_ratio: self.drawer_ratio,
+                        keys_strip_open: self.keys_strip_open,
+                        looper_open: self.looper_open,
+                    });
+                    self.layout_name_draft.clear();
+                    let _ = config::save_config(&self.app_config);
+                    self.notice = format!("Saved layout '{name}'");
+                }
+            }
+            Message::LoadSavedLayout(name) => {
+                if let Some(lay) = self.app_config.saved_layouts.iter().find(|l| l.name == name).cloned() {
+                    self.inspector_open = lay.inspector_open;
+                    self.drawer_open = lay.drawer_open;
+                    self.inspector_w = lay.inspector_w.clamp(205.0, 420.0);
+                    self.drawer_ratio = lay.drawer_ratio.clamp(0.28, 0.80);
+                    self.keys_strip_open = lay.keys_strip_open;
+                    self.looper_open = lay.looper_open;
+                    self.invalidate_timeline();
+                    self.notice = format!("Loaded layout '{name}'");
+                }
+            }
+            Message::DeleteSavedLayout(name) => {
+                self.app_config.saved_layouts.retain(|l| l.name != name);
+                let _ = config::save_config(&self.app_config);
+                self.notice = format!("Deleted layout '{name}'");
             }
             Message::ToggleMetronome => {
                 self.metronome_on = !self.metronome_on;
@@ -1253,7 +1361,10 @@ impl TaktApp {
                         Some(Device {
                             id: dev_id,
                             bypassed: false,
-                            kind: DeviceKind::DrumSampler { pads },
+                            kind: DeviceKind::DrumSampler {
+                                kit_id: if elec { "electronic".into() } else { "acoustic".into() },
+                                pads,
+                            },
                         })
                     }
                     InstrumentChoice::SoundFont => {
@@ -1427,7 +1538,10 @@ impl TaktApp {
                     instrument: Some(Device {
                         id: dev_id,
                         bypassed: false,
-                        kind: DeviceKind::DrumSampler { pads },
+                        kind: DeviceKind::DrumSampler {
+                            kit_id: if electronic { "electronic".into() } else { "acoustic".into() },
+                            pads,
+                        },
                     }),
                     clips: Vec::new(),
                     automation: Vec::new(),
@@ -1544,17 +1658,18 @@ impl TaktApp {
                     }
                 }
             }
-            Message::SwitchDrumKit(electronic) => {
+            Message::SelectDrumKitById(kit_id) => {
                 if let Some(tid) = self.selected_track {
                     let before = self.project.clone();
-                    let (pads, _) = kits::load_drum_kit(
+                    let (pads, _) = kit_library::load_kit_by_id(
                         &mut self.project,
                         &mut self.ids,
                         &mut self.audio_assets,
                         &mut self.peaks,
                         DEFAULT_SR,
-                        electronic,
+                        &kit_id,
                     );
+                    let kit_name = kit_library::find_kit(&kit_id).name;
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                         && let Some(inst) = &mut t.instrument
                         && matches!(inst.kind, DeviceKind::DrumSampler { .. })
@@ -1574,9 +1689,13 @@ impl TaktApp {
                                 );
                             }
                         }
-                        inst.kind = DeviceKind::DrumSampler { pads };
+                        inst.kind = DeviceKind::DrumSampler {
+                            kit_id: kit_id.clone(),
+                            pads,
+                        };
                     }
                     self.commit_edit("Switch Drum Kit", before);
+                    self.notice = format!("Loaded drum kit: {kit_name}");
                 }
             }
             Message::TriggerDrumPad(idx) => {
@@ -1597,7 +1716,7 @@ impl TaktApp {
                 if let Some(tid) = self.selected_track
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
-                    && let DeviceKind::DrumSampler { ref mut pads } = inst.kind
+                    && let DeviceKind::DrumSampler { ref mut pads, .. } = inst.kind
                     && let Some(p) = pads.iter_mut().find(|p| p.index == pad_idx)
                 {
                     match param_id {
@@ -1617,7 +1736,7 @@ impl TaktApp {
                 if let Some(tid) = self.selected_track
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
-                    && let DeviceKind::DrumSampler { ref mut pads } = inst.kind
+                    && let DeviceKind::DrumSampler { ref mut pads, .. } = inst.kind
                     && let Some(p) = pads.iter_mut().find(|p| p.index == pad_idx)
                 {
                     p.muted = !p.muted;
@@ -2569,23 +2688,30 @@ impl TaktApp {
                     if is_drum_track {
                         match self.kb.handle_drum_press(physical_key, modifiers.shift(), repeat) {
                             DrumKeyAction::ToggleKit => {
-                                let is_elec = self.selected_track.is_some_and(|tid| {
+                                let cur_id = self.selected_track.and_then(|tid| {
                                     self.project
                                         .tracks
                                         .iter()
                                         .find(|t| t.id == tid)
-                                        .is_some_and(|t| matches!(
-                                            t.instrument.as_ref().map(|d| &d.kind),
-                                            Some(DeviceKind::DrumSampler { pads }) if pads.iter().any(|p| p.name.contains("808"))
-                                        ))
-                                });
-                                return self.update(Message::SwitchDrumKit(!is_elec));
+                                        .and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
+                                            Some(DeviceKind::DrumSampler { kit_id, .. }) => {
+                                                if kit_id.is_empty() {
+                                                    Some("acoustic".to_string())
+                                                } else {
+                                                    Some(kit_id.clone())
+                                                }
+                                            }
+                                            _ => None,
+                                        })
+                                }).unwrap_or_else(|| "acoustic".into());
+                                let next = kit_library::next_kit_id(&cur_id);
+                                return self.update(Message::SelectDrumKitById(next));
                             }
                             DrumKeyAction::TriggerPad(idx) => {
                                 let pitch = DRUM_BASE_NOTE + idx;
                                 let pad_name = self.selected_track.and_then(|tid| {
                                     self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                                        Some(DeviceKind::DrumSampler { pads }) => pads.iter().find(|p| p.index == idx).map(|p| p.name.clone()),
+                                        Some(DeviceKind::DrumSampler { pads, .. }) => pads.iter().find(|p| p.index == idx).map(|p| p.name.clone()),
                                         _ => None,
                                     })
                                 }).unwrap_or_else(|| format!("Pad {}", idx + 1));
@@ -2612,7 +2738,7 @@ impl TaktApp {
                             let label = if is_drum_track && (36..=51).contains(&pitch) {
                                 self.selected_track.and_then(|tid| {
                                     self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                                        Some(DeviceKind::DrumSampler { pads }) => pads.iter().find(|p| p.index == pitch - 36).map(|p| p.name.clone()),
+                                        Some(DeviceKind::DrumSampler { pads, .. }) => pads.iter().find(|p| p.index == pitch - 36).map(|p| p.name.clone()),
                                         _ => None,
                                     })
                                 }).unwrap_or_else(|| TypingKeyboard::note_name(pitch))
@@ -2739,8 +2865,8 @@ impl TaktApp {
     fn current_instrument_choice(&self, track: &Track) -> InstrumentChoice {
         match track.instrument.as_ref().map(|d| &d.kind) {
             Some(DeviceKind::BuiltinSynth(_)) => InstrumentChoice::Synth,
-            Some(DeviceKind::DrumSampler { pads }) => {
-                if pads.iter().any(|p| p.name.contains("808")) {
+            Some(DeviceKind::DrumSampler { kit_id, .. }) => {
+                if kit_id == "electronic" {
                     InstrumentChoice::ElectronicDrums
                 } else {
                     InstrumentChoice::AcousticDrums

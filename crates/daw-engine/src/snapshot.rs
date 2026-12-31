@@ -152,7 +152,7 @@ impl ArrangementSnapshot {
                 }
                 let cfg = match &dev.kind {
                     DeviceKind::BuiltinSynth(p) => InstrumentConfig::Synth(*p),
-                    DeviceKind::DrumSampler { pads } => {
+                    DeviceKind::DrumSampler { pads, .. } => {
                         InstrumentConfig::DrumSampler { pads: pads.clone() }
                     }
                     DeviceKind::SoundFont {

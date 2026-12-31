@@ -223,7 +223,7 @@ impl Project {
 }
 
 fn validate_device(device: &Device) -> Result<(), String> {
-    if let DeviceKind::DrumSampler { pads } = &device.kind {
+    if let DeviceKind::DrumSampler { pads, .. } = &device.kind {
         let mut seen = HashSet::new();
         for pad in pads {
             if pad.index as usize >= DRUM_PAD_COUNT {
@@ -341,7 +341,11 @@ impl Device {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DeviceKind {
     BuiltinSynth(SynthParams),
-    DrumSampler { pads: Vec<DrumPad> },
+    DrumSampler {
+        #[serde(default)]
+        kit_id: String,
+        pads: Vec<DrumPad>,
+    },
     SoundFont {
         asset: AssetId,
         bank: u16,
@@ -808,6 +812,7 @@ mod tests {
             id: DeviceId(99),
             bypassed: false,
             kind: DeviceKind::DrumSampler {
+                kit_id: "acoustic".into(),
                 pads: vec![
                     DrumPad { index: 16, name: "Bad".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
                 ],
@@ -819,6 +824,7 @@ mod tests {
             id: DeviceId(99),
             bypassed: false,
             kind: DeviceKind::DrumSampler {
+                kit_id: "acoustic".into(),
                 pads: vec![
                     DrumPad { index: 3, name: "A".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },
                     DrumPad { index: 3, name: "B".into(), asset: None, gain_db: 0.0, pan: 0.0, tune_semitones: 0.0, muted: false, choke_group: None },

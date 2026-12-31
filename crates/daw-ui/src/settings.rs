@@ -1,0 +1,177 @@
+//! Audio, Plugin Path, Export Folder & Saved Workspace Layout Settings overlay modal.
+
+use crate::config::AppConfig;
+use crate::icons::{IconKind, icon};
+use crate::theme;
+use crate::types::Message;
+use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, text_input};
+use iced::{Alignment, Element, Length};
+
+const SAMPLE_RATES: &[u32] = &[44_100, 48_000, 96_000];
+const BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024];
+
+pub(crate) fn render_settings<'a>(
+    cfg: &'a AppConfig,
+    layout_name_draft: &'a str,
+    plugin_path_draft: &'a str,
+) -> Element<'a, Message> {
+    let header = row![
+        icon(IconKind::SmartControls, 15.0, theme::LCD_TEAL),
+        text("AUDIO, PATHS & LAYOUT SETTINGS").size(13).color(theme::TEXT_PRIMARY),
+        space::horizontal(),
+        button(
+            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .style(theme::btn_neutral)
+        .padding([4, 9])
+        .on_press(Message::ToggleSettings),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let sr_pick = pick_list(SAMPLE_RATES, Some(cfg.sample_rate), Message::SetConfigSampleRate)
+        .style(theme::pick_list_style)
+        .menu_style(theme::menu_style)
+        .text_size(11)
+        .width(Length::Fixed(110.0));
+    let buf_pick = pick_list(BUFFER_SIZES, Some(cfg.buffer_size), Message::SetConfigBufferSize)
+        .style(theme::pick_list_style)
+        .menu_style(theme::menu_style)
+        .text_size(11)
+        .width(Length::Fixed(110.0));
+
+    let audio_card = container(
+        column![
+            text("AUDIO ENGINE (restart app to apply rate/buffer)").size(10).color(theme::LCD_TEAL),
+            row![
+                text("Sample Rate (Hz):").size(11).color(theme::TEXT_SECONDARY),
+                sr_pick,
+                space::horizontal().width(Length::Fixed(12.0)),
+                text("Buffer Size (frames):").size(11).color(theme::TEXT_SECONDARY),
+                buf_pick,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::card_style);
+
+    let export_label = cfg
+        .export_dir
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Ask every time (default)".into());
+    let paths_card = container(
+        column![
+            text("EXPORT & CUSTOM PLUGIN FOLDERS").size(10).color(theme::LCD_TEAL),
+            row![
+                text("Default Export:").size(11).color(theme::TEXT_SECONDARY),
+                text(export_label).size(10.5).color(theme::TEXT_PRIMARY),
+                space::horizontal(),
+                button(text("Choose...").size(10.5))
+                    .style(theme::btn_control)
+                    .padding([3, 8])
+                    .on_press(Message::PickExportDir),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            row![
+                text_input("Add extra CLAP/VST3 folder path...", plugin_path_draft)
+                    .style(theme::text_input_style)
+                    .on_input(Message::PluginPathDraftChanged)
+                    .on_submit(Message::AddCustomPluginDir)
+                    .size(11)
+                    .padding([4, 6])
+                    .width(Length::Fill),
+                button(text("+ CLAP/VST3").size(10.5))
+                    .style(theme::btn_control)
+                    .padding([4, 8])
+                    .on_press(Message::AddCustomPluginDir),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(format!(
+                "Custom dirs: {} CLAP, {} VST3  (auto-saved to config.json)",
+                cfg.custom_clap_paths.len(),
+                cfg.custom_vst3_paths.len()
+            ))
+            .size(9.5)
+            .color(theme::TEXT_MUTED),
+        ]
+        .spacing(6),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::card_style);
+
+    let mut layouts_col = column![
+        text("SAVED WORKSPACE LAYOUTS").size(10).color(theme::LCD_TEAL),
+        row![
+            text_input("Layout name (e.g. Beatmaking)...", layout_name_draft)
+                .style(theme::text_input_style)
+                .on_input(Message::LayoutNameDraftChanged)
+                .on_submit(Message::SaveCurrentLayout)
+                .size(11)
+                .padding([4, 6])
+                .width(Length::Fill),
+            button(text("Save Layout").size(10.5))
+                .style(theme::btn_blue)
+                .padding([4, 9])
+                .on_press(Message::SaveCurrentLayout),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(5);
+
+    if cfg.saved_layouts.is_empty() {
+        layouts_col = layouts_col.push(
+            text("No saved layouts yet — resize panels/strips and click Save Layout.").size(10).color(theme::TEXT_MUTED),
+        );
+    } else {
+        for lay in &cfg.saved_layouts {
+            layouts_col = layouts_col.push(
+                row![
+                    text(&lay.name).size(11).color(theme::TEXT_PRIMARY),
+                    space::horizontal(),
+                    button(text("Load").size(10))
+                        .style(theme::btn_control)
+                        .padding([3, 8])
+                        .on_press(Message::LoadSavedLayout(lay.name.clone())),
+                    button(text("Del").size(10))
+                        .style(theme::btn_neutral)
+                        .padding([3, 6])
+                        .on_press(Message::DeleteSavedLayout(lay.name.clone())),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+
+    let layout_card = container(layouts_col)
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::card_style);
+
+    container(
+        column![
+            header,
+            scrollable(column![audio_card, paths_card, layout_card].spacing(8).width(Length::Fill))
+                .style(theme::scrollable_style)
+                .height(Length::Fill),
+        ]
+        .spacing(10)
+        .height(Length::Fill),
+    )
+    .padding(14)
+    .width(Length::Fixed(640.0))
+    .height(Length::Fixed(440.0))
+    .style(theme::panel_style)
+    .into()
+}

@@ -269,7 +269,7 @@ pub fn bounce_project_to_wav(
                         );
                     }
                 }
-                DeviceKind::DrumSampler { pads } => {
+                DeviceKind::DrumSampler { pads, .. } => {
                     for pad in pads {
                         if let Some(aid) = pad.asset
                             && let Some(buf) = audio_assets.get(&aid)

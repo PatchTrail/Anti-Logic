@@ -193,6 +193,26 @@ pub fn soundfont_preset_name(bank: u16, program: u8) -> String {
         .unwrap_or_else(|| format!("Bank {bank} · Prog {program}"))
 }
 
+/// Read every real preset (`name`, `bank`, `program`) directly from a loaded `.sf2` file.
+pub fn soundfont_presets_from_sf(sf: &rustysynth::SoundFont) -> Vec<(String, u16, u8)> {
+    let mut out: Vec<(String, u16, u8)> = sf
+        .get_presets()
+        .iter()
+        .filter_map(|p| {
+            let bank = u16::try_from(p.get_bank_number()).ok()?;
+            let prog = u8::try_from(p.get_patch_number()).ok()?;
+            let name = p.get_name().trim();
+            if name.is_empty() {
+                None
+            } else {
+                Some((name.to_string(), bank, prog))
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,7 +258,10 @@ mod tests {
             instrument: Some(Device {
                 id: ids.device(),
                 bypassed: false,
-                kind: DeviceKind::DrumSampler { pads },
+                kind: DeviceKind::DrumSampler {
+                    kit_id: "acoustic".into(),
+                    pads,
+                },
             }),
             clips: vec![Clip::Midi {
                 id: ids.clip(),
@@ -304,7 +327,7 @@ mod tests {
         assert_eq!(loaded.project.tracks[0].strip.effects.len(), 6);
         assert!(matches!(
             loaded.project.tracks[1].instrument.as_ref().unwrap().kind,
-            DeviceKind::DrumSampler { ref pads } if pads.len() == 16
+            DeviceKind::DrumSampler { ref pads, .. } if pads.len() == 16
         ));
     }
 }

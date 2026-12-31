@@ -250,7 +250,7 @@ impl AudioEngine {
             DeviceKind::BuiltinSynth(p) => {
                 self.ensure_instrument_slot(device_id, &InstrumentConfig::Synth(*p));
             }
-            DeviceKind::DrumSampler { pads } => {
+            DeviceKind::DrumSampler { pads, .. } => {
                 self.ensure_instrument_slot(
                     device_id,
                     &InstrumentConfig::DrumSampler { pads: pads.clone() },

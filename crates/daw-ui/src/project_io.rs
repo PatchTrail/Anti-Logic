@@ -103,6 +103,15 @@ pub fn bundled_data_dir() -> PathBuf {
 /// Resolve a bundled asset key (e.g. `generaluser-gs`, `drums/acoustic/00_kick.wav`)
 /// to an existing path on disk if present.
 pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
+    if let Some(rest) = key.strip_prefix("kit:") {
+        if let Some(kits_root) = bundled_data_dir().parent().map(|p| p.join("kits")) {
+            let candidate = kits_root.join(rest);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
     if key == "generaluser-gs" {
         let mut candidates = vec![
             bundled_data_dir().join("GeneralUser-GS.sf2"),

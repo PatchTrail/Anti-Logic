@@ -1,0 +1,147 @@
+//! Persistent user preferences, custom paths, and saved workspace layouts.
+//! Checks `anti-logic-portable.json` next to the binary first (USB/portable mode),
+//! otherwise uses `$XDG_CONFIG_HOME/anti-logic/config.json` (Linux) or `%APPDATA%\anti-logic\config.json` (Windows).
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedLayout {
+    pub name: String,
+    pub inspector_open: bool,
+    pub drawer_open: bool,
+    pub inspector_w: f32,
+    pub drawer_ratio: f32,
+    pub keys_strip_open: bool,
+    pub looper_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub sample_rate: u32,
+    pub buffer_size: u32,
+    pub custom_clap_paths: Vec<PathBuf>,
+    pub custom_vst3_paths: Vec<PathBuf>,
+    pub export_dir: Option<PathBuf>,
+    pub onboarding_complete: bool,
+    pub keys_strip_open: bool,
+    pub looper_open: bool,
+    pub default_looper_bars: u8,
+    pub default_quantize_idx: usize,
+    pub saved_layouts: Vec<SavedLayout>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            buffer_size: 128,
+            custom_clap_paths: Vec::new(),
+            custom_vst3_paths: Vec::new(),
+            export_dir: None,
+            onboarding_complete: false,
+            keys_strip_open: true,
+            looper_open: false,
+            default_looper_bars: 4,
+            default_quantize_idx: 0,
+            saved_layouts: Vec::new(),
+        }
+    }
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let portable = dir.join("anti-logic-portable.json");
+        if portable.exists() {
+            return Some(portable);
+        }
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("APPDATA")
+            .ok()
+            .map(|a| PathBuf::from(a).join("anti-logic").join("config.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("anti-logic").join("config.json"));
+        }
+        std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join(".config").join("anti-logic").join("config.json"))
+    }
+}
+
+pub fn load_config() -> AppConfig {
+    config_path()
+        .and_then(|p| load_config_from(&p).ok())
+        .unwrap_or_default()
+}
+
+pub fn load_config_from(path: &Path) -> Result<AppConfig, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("read config failed: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("parse config failed: {e}"))
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<PathBuf, String> {
+    let path = config_path().ok_or_else(|| "Could not determine config directory".to_string())?;
+    save_config_to(cfg, &path)?;
+    Ok(path)
+}
+
+pub fn save_config_to(cfg: &AppConfig, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir config dir failed: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config failed: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("write config tmp failed: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename config failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_roundtrips_and_tolerates_missing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let cfg = AppConfig {
+            sample_rate: 44_100,
+            buffer_size: 256,
+            custom_clap_paths: vec![PathBuf::from("/opt/my-clap")],
+            onboarding_complete: true,
+            saved_layouts: vec![SavedLayout {
+                name: "Beatmaking".into(),
+                inspector_open: true,
+                drawer_open: true,
+                inspector_w: 260.0,
+                drawer_ratio: 0.55,
+                keys_strip_open: true,
+                looper_open: true,
+            }],
+            ..Default::default()
+        };
+        save_config_to(&cfg, &path).unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        assert_eq!(loaded.sample_rate, 44_100);
+        assert_eq!(loaded.buffer_size, 256);
+        assert_eq!(loaded.saved_layouts.len(), 1);
+        assert!(loaded.onboarding_complete);
+
+        // Partial legacy JSON falls back safely to defaults for new fields.
+        let minimal = dir.path().join("minimal.json");
+        std::fs::write(&minimal, r#"{"sample_rate": 96000}"#).unwrap();
+        let loaded_min = load_config_from(&minimal).unwrap();
+        assert_eq!(loaded_min.sample_rate, 96_000);
+        assert_eq!(loaded_min.buffer_size, 128);
+        assert!(!loaded_min.onboarding_complete);
+    }
+}

@@ -6,7 +6,14 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.6.1)
+## Highlights (v1.7.0)
+
+- **De-hardcoding & Data-Driven Studio**:
+  - Persistent `config.json` (XDG / Windows `%APPDATA%` / optional portable `anti-logic-portable.json`) + **Settings** modal for **Sample Rate (`44.1 / 48 / 96 kHz`)**, **Buffer Size (`64–1024`)**, **Default Export Folder**, **Custom CLAP/VST3 Paths**, and **Saved Workspace Layouts**.
+  - **6 Royalty-Free Data-Driven Drum Kits** (*Acoustic*, *Electronic 808/909*, *Lo-Fi Dusty*, *Synthwave / Gated*, *Trap / Sub 808*, *Percussion / Brush*) + automatic user `kit.json` folder discovery; explicit `kit_id` replaces fragile name matching.
+  - **Dynamic `.sf2` Preset Reading** straight from loaded SoundFont files via `rustysynth` (no more static GeneralUser GS slice).
+  - **Removed `512`-parameter plugin cap** so large synths like Surge XT expose every parameter.
+  - **Exact `/8` Bar-Length Math** (`ticks_per_bar`) + clickable **Time Signature** LCD picker (`4/4`, `3/4`, `6/8`, `5/4`, `7/8`, `2/4`) + Looper **Grid** switcher (`1/16`, `1/8`, `1/4`).
 
 - **Clip Deletion & Always-Visible Metronome**:
   - Delete any timeline clip via **right-click**, **`Delete`/`Backspace`**, or the **`Del Clip`** toolbar button (all undoable).

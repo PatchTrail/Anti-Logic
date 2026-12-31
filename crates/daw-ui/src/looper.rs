@@ -186,6 +186,12 @@ pub(crate) fn render_looper_bar<'a>(
                 .on_press(Message::QuantizeActiveClip),
         )
         .push(
+            button(text("Grid").size(9.5))
+                .style(theme::btn_control)
+                .padding([3, 5])
+                .on_press(Message::CycleQuantizeGrid),
+        )
+        .push(
             button(text("Clear").size(10))
                 .style(theme::btn_control)
                 .padding([3, 7])

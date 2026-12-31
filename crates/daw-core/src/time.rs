@@ -45,6 +45,13 @@ impl Tick {
     }
 }
 
+/// Exact ticks per bar for any time signature (handles `/4`, `/8`, `/2`, etc. cleanly).
+pub fn ticks_per_bar(time_sig: (u8, u8)) -> i64 {
+    let num = time_sig.0.max(1) as i64;
+    let den = time_sig.1.max(1) as i64;
+    ((TICKS_PER_QUARTER * 4) / den) * num
+}
+
 impl Add for Tick {
     type Output = Tick;
     fn add(self, rhs: Tick) -> Tick {
