@@ -487,6 +487,14 @@ impl TaktApp {
                     .size(9.5)
                     .color(theme::TEXT_MUTED),
                 space::horizontal(),
+                button(text("+Chords").size(9.5))
+                    .style(theme::btn_blue)
+                    .padding([3, 6])
+                    .on_press(Message::InsertChordProgression(self.chord_mood)),
+                button(text(self.chord_mood.label()).size(9.0))
+                    .style(theme::btn_ghost)
+                    .padding([3, 5])
+                    .on_press(Message::CycleChordMood),
                 button(text("+MID").size(9.5))
                     .style(theme::btn_control)
                     .padding([3, 6])
@@ -2023,6 +2031,7 @@ impl TaktApp {
                 container(settings::render_settings(
                     &self.app_config,
                     &self.keymap,
+                    &self.installed_models,
                     &self.layout_name_draft,
                     &self.plugin_path_draft,
                 ))

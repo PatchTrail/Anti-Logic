@@ -13,6 +13,7 @@ const BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024];
 pub(crate) fn render_settings<'a>(
     cfg: &'a AppConfig,
     keymap: &'a crate::keymap::KeyMap,
+    installed_models: &'a [crate::neural_models::InstalledModel],
     layout_name_draft: &'a str,
     plugin_path_draft: &'a str,
 ) -> Element<'a, Message> {
@@ -210,10 +211,77 @@ pub(crate) fn render_settings<'a>(
         .width(Length::Fill)
         .style(theme::card_style);
 
+    let models_dir_lbl = cfg
+        .neural_models_dir
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Not set (optional — no weights bundled in repo)".into());
+    let mut models_col = column![
+        row![
+            text("NEURAL MODELS FOLDER (OPTIONAL — NO WEIGHTS IN GIT)").size(10).color(theme::LCD_TEAL),
+            space::horizontal(),
+            button(text("Rescan").size(9.5))
+                .style(theme::btn_neutral)
+                .padding([3, 7])
+                .on_press(Message::RescanModels),
+            button(text("Choose...").size(9.5))
+                .style(theme::btn_control)
+                .padding([3, 8])
+                .on_press(Message::PickModelsDir),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+        text(format!("Folder: {models_dir_lbl}  ·  Detected local models: {}", installed_models.len()))
+            .size(9.5)
+            .color(theme::TEXT_SECONDARY),
+    ]
+    .spacing(4);
+    for info in crate::neural_models::COMPATIBLE_MODELS {
+        models_col = models_col.push(
+            column![
+                row![
+                    text(info.name).size(9.5).color(theme::TEXT_PRIMARY).width(Length::FillPortion(2)),
+                    text(info.license).size(9.0).color(theme::ACCENT_YELLOW).width(Length::FillPortion(2)),
+                    text(info.status).size(9.0).color(theme::LCD_TEAL).width(Length::FillPortion(1)),
+                ]
+                .spacing(6),
+                text(format!("{} · {} · {}", info.task, info.backend, info.notes))
+                    .size(8.5)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(1),
+        );
+    }
+    if !installed_models.is_empty() {
+        models_col = models_col.push(text("DETECTED LOCAL PACKS").size(9.0).color(theme::LCD_TEAL));
+        for m in installed_models {
+            let short_hash = m.checksum_fnv64.get(..8).unwrap_or(&m.checksum_fnv64);
+            models_col = models_col.push(
+                text(format!(
+                    "{} ({:.1} KB, fnv64:{short_hash}) — {}",
+                    m.manifest.name,
+                    m.size_bytes as f64 / 1024.0,
+                    m.file_path.display()
+                ))
+                .size(8.5)
+                .color(theme::TEXT_SECONDARY),
+            );
+        }
+    }
+    models_col = models_col.push(
+        text("Outputs generated with optional GPU models cache inside .alo v2 neural_cache/ for GPU-free playback.")
+            .size(9.0)
+            .color(theme::TEXT_MUTED),
+    );
+    let models_card = container(models_col)
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::card_style);
+
     container(
         column![
             header,
-            scrollable(column![audio_card, paths_card, layout_card, keymap_card].spacing(8).width(Length::Fill))
+            scrollable(column![audio_card, paths_card, models_card, layout_card, keymap_card].spacing(8).width(Length::Fill))
                 .style(theme::scrollable_style)
                 .height(Length::Fill),
         ]
@@ -221,8 +289,8 @@ pub(crate) fn render_settings<'a>(
         .height(Length::Fill),
     )
     .padding(14)
-    .width(Length::Fixed(640.0))
-    .height(Length::Fixed(520.0))
+    .width(Length::Fixed(680.0))
+    .height(Length::Fixed(540.0))
     .style(theme::panel_style)
     .into()
 }

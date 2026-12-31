@@ -1,0 +1,38 @@
+# Maintainer: PatchTrail
+pkgname=anti-logic
+pkgver=2.1.0
+pkgrel=1
+pkgdesc="Native Rust DAW with CLAP/VST3 hosting, self-contained .alo projects, and built-in Pitch Correct FX"
+arch=('x86_64')
+url="https://github.com/PatchTrail/Anti-Logic"
+license=('MIT')
+depends=('pipewire' 'alsa-lib' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'gtk3' 'vulkan-icd-loader')
+optdepends=('ffmpeg: MP3, AAC/M4A, and FLAC export'
+            'clap-plugins: optional companion CLAP instruments & effects')
+makedepends=('cargo' 'clang' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "Anti-Logic-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p daw-ui -p daw-scan
+}
+
+check() {
+  cd "Anti-Logic-$pkgver"
+  cargo test --workspace --exclude phase0-spikes
+  cargo test -p daw-engine --features rt-check --test rt_check
+}
+
+package() {
+  cd "Anti-Logic-$pkgver"
+  install -Dm755 target/release/anti-logic "$pkgdir/usr/bin/anti-logic"
+  install -Dm755 target/release/daw-scan "$pkgdir/usr/bin/daw-scan"
+  install -Dm644 scripts/anti-logic.xml "$pkgdir/usr/share/mime/packages/anti-logic.xml"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 docs/USER_MANUAL.md "$pkgdir/usr/share/doc/$pkgname/USER_MANUAL.md"
+  install -Dm644 docs/plugin-dev.md "$pkgdir/usr/share/doc/$pkgname/plugin-dev.md"
+  install -Dm644 THIRD_PARTY_LICENSES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.txt"
+}

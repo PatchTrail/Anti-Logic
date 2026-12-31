@@ -6,6 +6,7 @@ mod audio_files;
 mod clip_ops;
 mod headless;
 mod automation_view;
+mod chords;
 mod clap_browser;
 mod config;
 mod icons;
@@ -17,6 +18,7 @@ mod kits;
 mod looper;
 mod manual;
 mod midi_io;
+mod neural_models;
 mod piano_roll;
 mod project_io;
 mod settings;
@@ -153,6 +155,8 @@ struct TaktApp {
     clip_menu: Option<(TrackId, ClipId, f32, f32)>,
     app_config: config::AppConfig,
     keymap: keymap::KeyMap,
+    installed_models: Vec<neural_models::InstalledModel>,
+    chord_mood: chords::ChordMoodPreset,
     missing_assets: Vec<String>,
     layout_name_draft: String,
     plugin_path_draft: String,
@@ -256,6 +260,11 @@ impl TaktApp {
             None
         };
 
+        let installed_models = app_config
+            .neural_models_dir
+            .as_deref()
+            .map(neural_models::scan_models_dir)
+            .unwrap_or_default();
         let mut app = Self {
             project,
             project_folder: None,
@@ -305,6 +314,8 @@ impl TaktApp {
             quantize_idx: app_config.default_quantize_idx.min(looper::QUANTIZE_OPTIONS.len().saturating_sub(1)),
             app_config,
             keymap: keymap::load_keymap(),
+            installed_models,
+            chord_mood: chords::ChordMoodPreset::DMajorMelancholy,
             missing_assets: Vec::new(),
             layout_name_draft: String::new(),
             plugin_path_draft: String::new(),
@@ -3280,6 +3291,41 @@ impl TaktApp {
             Message::DismissMissingAssets => self.missing_assets.clear(),
             Message::ResetKeyMap => self.reset_keymap(),
             Message::UpdateKeyBinding(act, spec) => self.update_key_binding(act, spec),
+            Message::PickModelsDir => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Choose Optional Neural Models Folder").pick_folder() {
+                    self.installed_models = neural_models::scan_models_dir(&dir);
+                    self.app_config.neural_models_dir = Some(dir.clone());
+                    let _ = config::save_config(&self.app_config);
+                    self.notice = format!("Found {} model(s) in {}", self.installed_models.len(), dir.display());
+                }
+            }
+            Message::RescanModels => {
+                self.installed_models = self
+                    .app_config
+                    .neural_models_dir
+                    .as_deref()
+                    .map(neural_models::scan_models_dir)
+                    .unwrap_or_default();
+                self.notice = format!("Detected {} local model(s)", self.installed_models.len());
+            }
+            Message::CycleChordMood => {
+                let all = chords::ChordMoodPreset::ALL;
+                let idx = all.iter().position(|&m| m == self.chord_mood).unwrap_or(0);
+                self.chord_mood = all[(idx + 1) % all.len()];
+            }
+            Message::InsertChordProgression(mood) => {
+                let prev = Self::project_device_kinds(&self.project);
+                let before = self.project.clone();
+                let start = Tick((self.current_tick().0 / ticks_per_bar(self.project.time_sig)) * ticks_per_bar(self.project.time_sig));
+                let added = chords::insert_chord_progression(&mut self.project, &mut self.ids, mood, start);
+                self.hydrate_missing_devices(&prev);
+                self.selected_track = self.project.tracks.last().map(|t| t.id);
+                self.selected_clip = self.project.tracks.last().and_then(|t| t.clips.first()).map(|c| c.id());
+                self.sync_drafts();
+                self.commit_edit("Insert Chord Progression", before);
+                self.invalidate_timeline();
+                self.notice = format!("Added {added} editable tracks ({})", mood.label());
+            }
             Message::DuplicateClip(tid, cid) => {
                 self.clip_menu = None;
                 let before = self.project.clone();

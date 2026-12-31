@@ -276,6 +276,10 @@ pub(crate) enum Message {
     DismissMissingAssets,
     ResetKeyMap,
     UpdateKeyBinding(crate::keymap::ShortcutAction, String),
+    PickModelsDir,
+    RescanModels,
+    InsertChordProgression(crate::chords::ChordMoodPreset),
+    CycleChordMood,
     // Automation
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),
