@@ -385,6 +385,15 @@ pub(crate) fn slide_loop_range(
     (Tick(start), Tick(start + len))
 }
 
+/// Lightweight rolling waveform preview rendered on the uncached Timeline overlay layer
+/// while live microphone recording is in progress (zero grid/region cache invalidation).
+pub struct LiveRecordingPreview<'a> {
+    pub track_id: TrackId,
+    pub start_tick: Tick,
+    pub end_tick: Tick,
+    pub bins: &'a [f32],
+}
+
 pub struct TimelineCanvas<'a> {
     pub project: &'a Project,
     pub tempo_map: &'a TempoMap,
@@ -399,6 +408,7 @@ pub struct TimelineCanvas<'a> {
     pub grid_cache: &'a Cache,
     pub clips_cache: &'a Cache,
     pub peaks: &'a HashMap<daw_core::AssetId, WaveformPeaks>,
+    pub live_rec_preview: Option<LiveRecordingPreview<'a>>,
 }
 
 /// Conservatively truncate `s` to stay strictly inside `max_px` for proportional UI canvas fonts.
@@ -1519,6 +1529,47 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     Size::new(le - ls, (bounds.height - RULER_HEIGHT).max(0.0)),
                     Color::from_rgba(0.90, 0.72, 0.16, 0.045),
                 );
+            }
+        }
+        if let Some(prev) = &self.live_rec_preview
+            && let Some(t_idx) = self.project.tracks.iter().position(|t| t.id == prev.track_id)
+        {
+            let rx = self.tick_to_x(prev.start_tick).max(HEADER_WIDTH);
+            let rx_end = self.tick_to_x(prev.end_tick).max(rx + 6.0).min(bounds.width);
+            let ry = RULER_HEIGHT + t_idx as f32 * TRACK_HEIGHT - self.scroll_y_px + 4.0;
+            let rh = TRACK_HEIGHT - 8.0;
+            if rx_end > HEADER_WIDTH && ry + rh > RULER_HEIGHT && ry < bounds.height {
+                let rw = (rx_end - rx).max(4.0);
+                let box_path = rounded_rect(rx, ry, rw, rh, 4.0);
+                dyn_frame.fill(&box_path, Color::from_rgba(0.88, 0.24, 0.27, 0.22));
+                dyn_frame.stroke(
+                    &box_path,
+                    Stroke::default().with_color(theme::ACCENT_RED).with_width(1.2),
+                );
+                let n = prev.bins.len();
+                if n > 0 {
+                    let mid_y = ry + rh * 0.5 + 6.0;
+                    let amp = (rh * 0.34).max(6.0);
+                    let step = rw / n.max(1) as f32;
+                    for (i, &pk) in prev.bins.iter().enumerate() {
+                        let bx = rx + i as f32 * step;
+                        let bh = (pk.clamp(0.02, 1.0) * amp).max(1.5);
+                        dyn_frame.fill_rectangle(
+                            Point::new(bx, mid_y - bh),
+                            Size::new((step * 0.8).max(1.2), bh * 2.0),
+                            Color::from_rgba(1.0, 0.62, 0.62, 0.82),
+                        );
+                    }
+                }
+                if rw > 48.0 {
+                    dyn_frame.fill_text(Text {
+                        content: truncate_canvas_text("REC · LIVE", rw - 10.0, 9.5),
+                        position: Point::new(rx + 6.0, ry + 3.0),
+                        color: Color::WHITE,
+                        size: 9.5.into(),
+                        ..Text::default()
+                    });
+                }
             }
         }
         let ph_x = self.tick_to_x(self.playhead_tick);

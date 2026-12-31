@@ -472,6 +472,16 @@ impl TaktApp {
         .width(Length::Fill)
         .height(Length::Fixed(32.0));
 
+        let live_rec_preview = if self.mic_rec_active {
+            self.mic_rec_target_track.map(|track_id| crate::timeline::LiveRecordingPreview {
+                track_id,
+                start_tick: self.mic_rec_start_tick,
+                end_tick: playhead_tick,
+                bins: &self.mic_live_bins,
+            })
+        } else {
+            None
+        };
         let timeline_canvas = Canvas::new(TimelineCanvas {
             project: &self.project,
             tempo_map: &self.tempo_map,
@@ -486,6 +496,7 @@ impl TaktApp {
             grid_cache: &self.grid_cache,
             clips_cache: &self.clips_cache,
             peaks: &self.peaks,
+            live_rec_preview,
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -1667,6 +1678,8 @@ impl TaktApp {
             base_col = base_col.push(app_mic::render_mic_bar(
                 self.mic_armed,
                 self.mic_rec_active,
+                self.mic_monitor_on,
+                self.app_config.mic_input_gain_db,
                 self.mic_level,
                 self.mic_peak_hold,
                 &self.mic_devices,

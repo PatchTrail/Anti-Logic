@@ -135,6 +135,8 @@ struct TaktApp {
     looper_bars: u8,
     mic_bar_open: bool,
     mic_armed: bool,
+    mic_monitor_on: bool,
+    mic_live_bins: Vec<f32>,
     mic_input: Option<daw_audio::AudioInputRecorder>,
     mic_devices: Vec<String>,
     mic_level: f32,
@@ -296,6 +298,8 @@ impl TaktApp {
             looper_bars: app_config.default_looper_bars.clamp(1, 16),
             mic_bar_open: false,
             mic_armed: false,
+            mic_monitor_on: false,
+            mic_live_bins: Vec::new(),
             mic_input: None,
             mic_devices: vec!["System Default".into()],
             mic_level: 0.0,
@@ -441,6 +445,8 @@ impl TaktApp {
                 self.notice = format!("Detected {} audio input option(s)", self.mic_devices.len());
             }
             Message::SelectMicDevice(name) => self.select_mic_device(name),
+            Message::SetMicGainDb(db) => self.set_mic_gain_db(db),
+            Message::ToggleMicMonitor => self.toggle_mic_monitor(),
             Message::ToggleLoopRecord => {
                 self.looper_open = true;
                 if self.recording {

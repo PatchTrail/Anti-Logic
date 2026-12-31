@@ -8,7 +8,7 @@ use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
 use daw_core::{DeviceId, ParamId, TrackId};
 use daw_engine::{
     ArrangementSnapshot, AudioEngine, EngineCommand, LiveMidiMsg, LiveProcessorPayload,
-    RetiredItem, TelemetryMsg, TransportCmd,
+    MonitorRing, RetiredItem, TelemetryMsg, TransportCmd,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
@@ -47,6 +47,7 @@ pub struct AudioHost {
     sched_nice: Arc<AtomicI32>,
     xrun_count: Arc<AtomicU64>,
     non_rt_warnings: Arc<AtomicU64>,
+    monitor_ring: Arc<MonitorRing>,
 }
 
 #[cfg(unix)]
@@ -132,6 +133,8 @@ impl AudioHost {
             Some(telemetry_tx),
             Some(retired_tx),
         );
+        let monitor_ring = Arc::new(MonitorRing::new());
+        engine.set_monitor_ring(monitor_ring.clone());
         engine.set_snapshot_direct(initial_snapshot);
 
         let sp = sched_policy.clone();
@@ -212,7 +215,13 @@ impl AudioHost {
             sched_nice,
             xrun_count,
             non_rt_warnings,
+            monitor_ring,
         })
+    }
+
+    /// Reusable lock-free monitor ring shared with `AudioInputRecorder`.
+    pub fn monitor_ring(&self) -> Arc<MonitorRing> {
+        self.monitor_ring.clone()
     }
 
     pub fn info(&self) -> AudioBackendInfo {

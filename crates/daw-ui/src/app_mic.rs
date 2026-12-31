@@ -8,7 +8,7 @@ use crate::types::Message;
 use crate::widgets::{MeterProgram, peak_db_label};
 use crate::*;
 use iced::widget::canvas::Canvas;
-use iced::widget::{button, container, pick_list, row, space, text};
+use iced::widget::{button, container, pick_list, row, slider, space, text};
 use iced::{Alignment, Element, Length};
 
 pub(crate) struct PreparedMicTake {
@@ -87,7 +87,13 @@ impl TaktApp {
 
     fn open_mic_stream(&mut self) -> Result<(), String> {
         let pref = self.app_config.preferred_input_device.as_deref();
-        match daw_audio::AudioInputRecorder::start(pref) {
+        let gain_lin = daw_core::db_to_linear(self.app_config.mic_input_gain_db);
+        let mon_ring = self.audio.as_ref().map(|a| a.monitor_ring());
+        if let Some(mr) = &mon_ring {
+            mr.set_enabled(self.mic_monitor_on);
+            mr.set_gain_linear(1.0);
+        }
+        match daw_audio::AudioInputRecorder::start(pref, gain_lin, mon_ring) {
             Ok(rec) => {
                 self.mic_rec_sr = rec.sample_rate();
                 self.mic_rec_channels = rec.channels();
@@ -105,6 +111,27 @@ impl TaktApp {
                 Err(e)
             }
         }
+    }
+
+    pub(crate) fn set_mic_gain_db(&mut self, gain_db: f32) {
+        let clamped = gain_db.clamp(-12.0, 18.0);
+        self.app_config.mic_input_gain_db = clamped;
+        let _ = config::save_config(&self.app_config);
+        if let Some(rec) = &self.mic_input {
+            rec.set_gain_linear(daw_core::db_to_linear(clamped));
+        }
+    }
+
+    pub(crate) fn toggle_mic_monitor(&mut self) {
+        self.mic_monitor_on = !self.mic_monitor_on;
+        if let Some(a) = &self.audio {
+            a.monitor_ring().set_enabled(self.mic_monitor_on);
+        }
+        self.notice = if self.mic_monitor_on {
+            "Mic Monitor ON — use headphones to avoid feedback!".into()
+        } else {
+            "Mic Monitor OFF".into()
+        };
     }
 
     pub(crate) fn toggle_mic_bar(&mut self) {
@@ -198,6 +225,7 @@ impl TaktApp {
         self.mic_rec_target_track = Some(target_tid);
         self.mic_rec_start_tick = self.current_tick();
         self.mic_rec_buffer.clear();
+        self.mic_live_bins.clear();
         self.mic_rec_active = true;
         self.notice = "Recording microphone… Press Stop or R to commit WAV clip".into();
     }
@@ -212,7 +240,22 @@ impl TaktApp {
         self.mic_level = p.max(self.mic_level * 0.82);
         self.mic_peak_hold = p.max(self.mic_peak_hold * 0.96);
         if self.mic_rec_active {
+            let prev_len = self.mic_rec_buffer.len();
             rec.drain_into(Some(&mut self.mic_rec_buffer));
+            if self.mic_rec_buffer.len() > prev_len {
+                let slice = &self.mic_rec_buffer[prev_len..];
+                let chunk_pk = slice.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+                if self.mic_live_bins.len() >= 256 {
+                    // Downsample rolling preview by 2x so the entire live take remains visible.
+                    let mut compacted = Vec::with_capacity(128);
+                    for pair in self.mic_live_bins.chunks(2) {
+                        let m = pair.iter().copied().fold(0.0f32, f32::max);
+                        compacted.push(m);
+                    }
+                    self.mic_live_bins = compacted;
+                }
+                self.mic_live_bins.push(chunk_pk);
+            }
         } else {
             rec.drain_into(None);
         }
@@ -223,6 +266,7 @@ impl TaktApp {
             return;
         }
         self.mic_rec_active = false;
+        self.mic_live_bins.clear();
         let dropped_delta = if let Some(rec) = &mut self.mic_input {
             rec.drain_into(Some(&mut self.mic_rec_buffer));
             rec.dropped_samples().saturating_sub(self.mic_rec_dropped)
@@ -323,6 +367,8 @@ impl TaktApp {
 pub(crate) fn render_mic_bar<'a>(
     mic_armed: bool,
     mic_rec_active: bool,
+    mic_monitor_on: bool,
+    mic_gain_db: f32,
     mic_level: f32,
     mic_peak_hold: f32,
     mic_devices: &'a [String],
@@ -341,7 +387,7 @@ pub(crate) fn render_mic_bar<'a>(
         .style(theme::pick_list_style)
         .menu_style(theme::menu_style)
         .text_size(10.0)
-        .width(Length::Fixed(210.0));
+        .width(Length::Fixed(185.0));
 
     let meter_color = if mic_peak_hold > 0.95 {
         theme::ACCENT_RED
@@ -375,30 +421,57 @@ pub(crate) fn render_mic_bar<'a>(
         })
         .padding([4, 9])
         .on_press(Message::ToggleMicArm),
-        text("INPUT:").size(9.5).color(theme::TEXT_MUTED),
+        text("IN:").size(9.5).color(theme::TEXT_MUTED),
         dev_pick,
-        button(text("Refresh").size(9.5))
+        button(text("↻").size(10.0))
             .style(theme::btn_neutral)
-            .padding([3, 7])
+            .padding([3, 6])
             .on_press(Message::RefreshMicDevices),
+        text(format!("GAIN {mic_gain_db:+.0}dB"))
+            .size(9.0)
+            .font(iced::Font::MONOSPACE)
+            .color(theme::TEXT_SECONDARY)
+            .width(Length::Fixed(64.0)),
+        slider(-12.0..=18.0, mic_gain_db, Message::SetMicGainDb)
+            .step(0.5_f32)
+            .width(Length::Fixed(72.0))
+            .style(theme::slider_style(theme::LCD_TEAL)),
+        button(text(if mic_monitor_on { "Mon ON" } else { "Mon" }).size(9.5))
+            .style(move |th, st| {
+                if mic_monitor_on {
+                    theme::btn_cycle(true)(th, st)
+                } else {
+                    theme::btn_control(th, st)
+                }
+            })
+            .padding([3, 7])
+            .on_press(Message::ToggleMicMonitor),
         Canvas::new(MeterProgram {
             peak_l: mic_level,
             peak_r: mic_level,
         })
-        .width(Length::Fixed(130.0))
+        .width(Length::Fixed(108.0))
         .height(Length::Fixed(16.0)),
         text(peak_db_label(mic_peak_hold))
             .size(9.5)
             .font(iced::Font::MONOSPACE)
             .color(meter_color)
-            .width(Length::Fixed(58.0)),
+            .width(Length::Fixed(54.0)),
     ]
-    .spacing(6)
+    .spacing(5)
     .align_y(Alignment::Center);
 
-    let hint = text("Headphones recommended · Stop writes 32-bit WAV clip")
-        .size(9.5)
-        .color(theme::TEXT_MUTED);
+    let hint = text(if mic_monitor_on {
+        "Headphones ON · Stop writes 32-bit WAV"
+    } else {
+        "Use headphones for Mon · Stop writes WAV"
+    })
+    .size(9.0)
+    .color(if mic_monitor_on {
+        theme::ACCENT_YELLOW
+    } else {
+        theme::TEXT_MUTED
+    });
 
     container(
         row![left, space::horizontal(), hint]

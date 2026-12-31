@@ -29,6 +29,99 @@ const MAX_ACTIVE_NOTES: usize = 128;
 const MAX_RETIRED_RETRY: usize = 32;
 const MAX_PDC_FRAMES: usize = 16_384;
 const AUDIO_OVERLAP_FADE_MS: f32 = 4.0;
+const MONITOR_RING_CAP: usize = 8192; // power of two (~170 ms @ 48 kHz mono)
+const MONITOR_RING_MASK: usize = MONITOR_RING_CAP - 1;
+
+/// Fixed-size lock-free SPSC ring for headphone-safe live microphone monitoring.
+/// Safe across unlimited mic arm/disarm/device-switch cycles with zero mutexes and
+/// zero allocation on either audio thread.
+pub struct MonitorRing {
+    buf: Box<[std::sync::atomic::AtomicU32]>,
+    write: std::sync::atomic::AtomicUsize,
+    read: std::sync::atomic::AtomicUsize,
+    enabled: AtomicBool,
+    gain_bits: std::sync::atomic::AtomicU32,
+}
+
+impl Default for MonitorRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MonitorRing {
+    pub fn new() -> Self {
+        let mut v = Vec::with_capacity(MONITOR_RING_CAP);
+        for _ in 0..MONITOR_RING_CAP {
+            v.push(std::sync::atomic::AtomicU32::new(0.0f32.to_bits()));
+        }
+        Self {
+            buf: v.into_boxed_slice(),
+            write: std::sync::atomic::AtomicUsize::new(0),
+            read: std::sync::atomic::AtomicUsize::new(0),
+            enabled: AtomicBool::new(false),
+            gain_bits: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+        }
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gain_linear(&self, gain: f32) {
+        self.gain_bits
+            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain_linear(&self) -> f32 {
+        f32::from_bits(self.gain_bits.load(Ordering::Relaxed)).clamp(0.0, 2.0)
+    }
+
+    #[inline]
+    pub fn push(&self, sample: f32) {
+        let w = self.write.load(Ordering::Relaxed);
+        let r = self.read.load(Ordering::Acquire);
+        if w.wrapping_sub(r) >= MONITOR_RING_CAP {
+            return;
+        }
+        self.buf[w & MONITOR_RING_MASK].store(sample.to_bits(), Ordering::Relaxed);
+        self.write.store(w.wrapping_add(1), Ordering::Release);
+    }
+
+    #[inline]
+    pub fn pop(&self) -> Option<f32> {
+        let r = self.read.load(Ordering::Relaxed);
+        let w = self.write.load(Ordering::Acquire);
+        if r == w {
+            return None;
+        }
+        let s = f32::from_bits(self.buf[r & MONITOR_RING_MASK].load(Ordering::Relaxed));
+        self.read.store(r.wrapping_add(1), Ordering::Release);
+        Some(s)
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        let w = self.write.load(Ordering::Acquire);
+        let r = self.read.load(Ordering::Relaxed);
+        w.wrapping_sub(r)
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn drain_discard(&self) {
+        let w = self.write.load(Ordering::Acquire);
+        self.read.store(w, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct ActiveNote {
@@ -163,6 +256,8 @@ pub struct AudioEngine {
     cmd_rx: Option<Consumer<EngineCommand>>,
     telemetry_tx: Option<Producer<TelemetryMsg>>,
     retired_tx: Option<Producer<RetiredItem>>,
+    // Headphone-safe live microphone monitor ring (reusable across unlimited arm/disarm cycles)
+    monitor_ring: Option<Arc<MonitorRing>>,
 }
 
 impl AudioEngine {
@@ -220,7 +315,13 @@ impl AudioEngine {
             cmd_rx,
             telemetry_tx,
             retired_tx,
+            monitor_ring: None,
         }
+    }
+
+    /// Attach a lock-free reusable monitor ring before moving the engine onto the audio thread.
+    pub fn set_monitor_ring(&mut self, ring: Arc<MonitorRing>) {
+        self.monitor_ring = Some(ring);
     }
 
     /// Preallocate built-in synth/drum/effect DSP slots off the audio thread for a snapshot.
@@ -1247,6 +1348,28 @@ impl AudioEngine {
                 self.metronome_last_beat = -1;
             }
 
+            // 7b. Lock-free headphone-safe live microphone monitor (bounded latency, zero alloc).
+            if let Some(mring) = &self.monitor_ring {
+                if mring.is_enabled() {
+                    // Keep monitor queue latency bounded under clock drift between input and output devices.
+                    while mring.len() > 2048 {
+                        let _ = mring.pop();
+                    }
+                    let mon_gain = mring.gain_linear();
+                    for i in 0..frames {
+                        if let Some(s) = mring.pop() {
+                            let ms = (s * mon_gain).clamp(-1.0, 1.0);
+                            self.mix_buf_l[i] += ms;
+                            self.mix_buf_r[i] += ms;
+                        } else {
+                            break;
+                        }
+                    }
+                } else {
+                    mring.drain_discard();
+                }
+            }
+
             // 8. Master gain, pan, soft safety clamp, and peak metering.
             for i in 0..frames {
                 let mg = self.master_gain.next();
@@ -1376,6 +1499,31 @@ mod tests {
         let mut r = vec![0.0f32; 26_000];
         eng.process_planar(&mut l, &mut r);
         assert_eq!(eng.playhead_samples(), 2_000, "playhead must wrap cleanly at loop end");
+    }
+
+    #[test]
+    fn monitor_ring_mixes_when_enabled_and_drains_silently_when_disabled() {
+        let ring = Arc::new(MonitorRing::new());
+        ring.set_gain_linear(0.5);
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_monitor_ring(ring.clone());
+
+        for _ in 0..128 {
+            ring.push(0.4);
+        }
+        let mut l = vec![0.0f32; 128];
+        let mut r = vec![0.0f32; 128];
+        eng.process_planar(&mut l, &mut r);
+        assert!(l.iter().all(|&s| s.abs() < 1e-6), "monitor OFF must stay silent");
+        assert!(ring.is_empty(), "monitor OFF must drain stale samples");
+
+        ring.set_enabled(true);
+        for _ in 0..128 {
+            ring.push(0.4);
+        }
+        eng.process_planar(&mut l, &mut r);
+        let peak = l.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak > 0.15, "monitor ON must pass live signal through (got {peak})");
     }
 
     #[test]

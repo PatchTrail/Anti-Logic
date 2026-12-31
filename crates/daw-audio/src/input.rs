@@ -1,9 +1,11 @@
-//! Lock-free live microphone / audio-input capture using `cpal` + SPSC `rtrb` ring buffer.
+//! Lock-free live microphone / audio-input capture using `cpal` + SPSC `rtrb` ring buffers.
 //! Supports PipeWire (Linux) and default OS host (Windows/other) with `F32`, `I16`, and `I32`
-//! sample formats and zero heap allocation inside the audio capture callback.
+//! sample formats, live input gain trim, optional headphone-safe `MonitorRing` forwarding,
+//! and zero heap allocation inside the audio capture callback.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
+use daw_engine::MonitorRing;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -86,21 +88,28 @@ fn push_sample_rt(
     tx: &mut Producer<f32>,
     peak_bits: &AtomicU32,
     dropped: &AtomicU64,
+    gain: f32,
     sample: f32,
-) {
-    let s = if sample.is_finite() { sample } else { 0.0 };
-    update_peak_atomic(peak_bits, s);
-    if tx.push(s).is_err() {
+) -> f32 {
+    let scaled = if sample.is_finite() {
+        (sample * gain).clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    update_peak_atomic(peak_bits, scaled);
+    if tx.push(scaled).is_err() {
         dropped.fetch_add(1, Ordering::Relaxed);
     }
+    scaled
 }
 
-/// Live audio-input capture stream backed by a lock-free SPSC ring buffer.
+/// Live audio-input capture stream backed by lock-free SPSC ring buffers.
 pub struct AudioInputRecorder {
     stream: Stream,
     rx: Consumer<f32>,
     peak_bits: Arc<AtomicU32>,
     dropped_samples: Arc<AtomicU64>,
+    gain_bits: Arc<AtomicU32>,
     sample_rate: u32,
     channels: u16,
     device_name: String,
@@ -108,7 +117,12 @@ pub struct AudioInputRecorder {
 
 impl AudioInputRecorder {
     /// Start capturing from `preferred_device` (or the system default input if `None`).
-    pub fn start(preferred_device: Option<&str>) -> Result<Self, String> {
+    /// Optionally forwards mono frames into `monitor_ring` for headphone-safe live monitoring.
+    pub fn start(
+        preferred_device: Option<&str>,
+        initial_gain_linear: f32,
+        monitor_ring: Option<Arc<MonitorRing>>,
+    ) -> Result<Self, String> {
         let host = audio_host();
         let device = if let Some(target) = preferred_device.filter(|s| !s.is_empty() && *s != "System Default") {
             host.input_devices()
@@ -136,40 +150,73 @@ impl AudioInputRecorder {
         let (mut tx, rx) = RingBuffer::<f32>::new(INPUT_RING_CAP);
         let peak_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let dropped_samples = Arc::new(AtomicU64::new(0));
+        let gain_bits = Arc::new(AtomicU32::new(initial_gain_linear.clamp(0.0, 8.0).to_bits()));
 
         let pb = peak_bits.clone();
         let dr = dropped_samples.clone();
+        let gb = gain_bits.clone();
+        let ch_usize = channels as usize;
         let stream = match default_cfg.sample_format() {
-            SampleFormat::F32 => device.build_input_stream(
-                cfg,
-                move |data: &[f32], _| {
-                    for &s in data {
-                        push_sample_rt(&mut tx, &pb, &dr, s);
-                    }
-                },
-                |err| eprintln!("[daw-audio] input stream error: {err}"),
-                None,
-            ),
-            SampleFormat::I16 => device.build_input_stream(
-                cfg,
-                move |data: &[i16], _| {
-                    for &s in data {
-                        push_sample_rt(&mut tx, &pb, &dr, s as f32 / i16::MAX as f32);
-                    }
-                },
-                |err| eprintln!("[daw-audio] input stream error: {err}"),
-                None,
-            ),
-            SampleFormat::I32 => device.build_input_stream(
-                cfg,
-                move |data: &[i32], _| {
-                    for &s in data {
-                        push_sample_rt(&mut tx, &pb, &dr, s as f32 / i32::MAX as f32);
-                    }
-                },
-                |err| eprintln!("[daw-audio] input stream error: {err}"),
-                None,
-            ),
+            SampleFormat::F32 => {
+                let mring = monitor_ring.clone();
+                device.build_input_stream(
+                    cfg,
+                    move |data: &[f32], _| {
+                        let gain = f32::from_bits(gb.load(Ordering::Relaxed)).clamp(0.0, 8.0);
+                        for (idx, &s) in data.iter().enumerate() {
+                            let v = push_sample_rt(&mut tx, &pb, &dr, gain, s);
+                            if idx % ch_usize == 0
+                                && let Some(mr) = &mring
+                                && mr.is_enabled()
+                            {
+                                mr.push(v);
+                            }
+                        }
+                    },
+                    |err| eprintln!("[daw-audio] input stream error: {err}"),
+                    None,
+                )
+            }
+            SampleFormat::I16 => {
+                let mring = monitor_ring.clone();
+                device.build_input_stream(
+                    cfg,
+                    move |data: &[i16], _| {
+                        let gain = f32::from_bits(gb.load(Ordering::Relaxed)).clamp(0.0, 8.0);
+                        for (idx, &s) in data.iter().enumerate() {
+                            let v = push_sample_rt(&mut tx, &pb, &dr, gain, s as f32 / i16::MAX as f32);
+                            if idx % ch_usize == 0
+                                && let Some(mr) = &mring
+                                && mr.is_enabled()
+                            {
+                                mr.push(v);
+                            }
+                        }
+                    },
+                    |err| eprintln!("[daw-audio] input stream error: {err}"),
+                    None,
+                )
+            }
+            SampleFormat::I32 => {
+                let mring = monitor_ring;
+                device.build_input_stream(
+                    cfg,
+                    move |data: &[i32], _| {
+                        let gain = f32::from_bits(gb.load(Ordering::Relaxed)).clamp(0.0, 8.0);
+                        for (idx, &s) in data.iter().enumerate() {
+                            let v = push_sample_rt(&mut tx, &pb, &dr, gain, s as f32 / i32::MAX as f32);
+                            if idx % ch_usize == 0
+                                && let Some(mr) = &mring
+                                && mr.is_enabled()
+                            {
+                                mr.push(v);
+                            }
+                        }
+                    },
+                    |err| eprintln!("[daw-audio] input stream error: {err}"),
+                    None,
+                )
+            }
             other => {
                 return Err(format!(
                     "Unsupported input sample format {other:?} on '{device_name}'"
@@ -187,10 +234,17 @@ impl AudioInputRecorder {
             rx,
             peak_bits,
             dropped_samples,
+            gain_bits,
             sample_rate,
             channels,
             device_name,
         })
+    }
+
+    /// Update live input gain multiplier (linear, e.g. `db_to_linear(gain_db)`).
+    pub fn set_gain_linear(&self, gain: f32) {
+        self.gain_bits
+            .store(gain.clamp(0.0, 8.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -227,6 +281,7 @@ impl AudioInputRecorder {
     }
 
     /// Stop the stream cleanly, drain any remaining buffered frames, and return the captured metadata.
+    #[allow(dead_code)]
     pub fn stop(self, dst: &mut Vec<f32>) -> (u32, u16, u64) {
         let Self {
             stream,
@@ -269,16 +324,16 @@ mod tests {
     }
 
     #[test]
-    fn push_sample_rt_tracks_peak_and_drops_without_alloc() {
+    fn push_sample_rt_scales_gain_tracks_peak_and_drops_without_alloc() {
         let (mut tx, mut rx) = RingBuffer::<f32>::new(2);
         let peak = AtomicU32::new(0.0f32.to_bits());
         let dropped = AtomicU64::new(0);
-        push_sample_rt(&mut tx, &peak, &dropped, 0.25);
-        push_sample_rt(&mut tx, &peak, &dropped, -0.75);
-        push_sample_rt(&mut tx, &peak, &dropped, f32::NAN);
-        assert!((f32::from_bits(peak.load(Ordering::Relaxed)) - 0.75).abs() < 1e-6);
+        push_sample_rt(&mut tx, &peak, &dropped, 2.0, 0.25);
+        push_sample_rt(&mut tx, &peak, &dropped, 2.0, -0.4);
+        push_sample_rt(&mut tx, &peak, &dropped, 2.0, f32::NAN);
+        assert!((f32::from_bits(peak.load(Ordering::Relaxed)) - 0.8).abs() < 1e-6);
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
-        assert_eq!(rx.pop().unwrap(), 0.25);
-        assert_eq!(rx.pop().unwrap(), -0.75);
+        assert!((rx.pop().unwrap() - 0.5).abs() < 1e-6);
+        assert!((rx.pop().unwrap() + 0.8).abs() < 1e-6);
     }
 }

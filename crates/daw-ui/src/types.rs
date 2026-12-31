@@ -145,6 +145,8 @@ pub(crate) enum Message {
     ToggleMicArm,
     RefreshMicDevices,
     SelectMicDevice(String),
+    SetMicGainDb(f32),
+    ToggleMicMonitor,
     ToggleMetronome,
     CycleTimeSig,
     CycleQuantizeGrid,
