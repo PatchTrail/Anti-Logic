@@ -104,6 +104,8 @@ anti-logic --bounce /path/to/ProjectFolder /path/to/output.wav
 anti-logic --headless-soak 15
 ```
 
+- **Export Audio (`Bounce` button):** Choose **WAV** (float32), **MP3** (`320 kbps`), **AAC** (`.m4a` or `.aac`, `256 kbps`), or **FLAC** by selecting the file extension in the Save dialog. Uses your configured Default Export Folder when set. *(MP3/AAC/FLAC require `ffmpeg` on `PATH`.)*
+
 Plugin discovery runs out-of-process via `daw-scan`:
 - Linux: `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`, `~/.vst3`, `/usr/lib/vst3`, `VST3_PATH`.
 - Windows: `%COMMONPROGRAMFILES%\CLAP`, `%COMMONPROGRAMFILES%\VST3`, `%LOCALAPPDATA%\Programs\Common\{CLAP,VST3}`.

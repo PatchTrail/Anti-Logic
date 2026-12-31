@@ -1158,31 +1158,39 @@ impl TaktApp {
                 }
             }
             Message::BounceWav => {
-                if let Some(out) = rfd::FileDialog::new()
-                    .set_title("Bounce Project to WAV")
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Export Audio (WAV / MP3 / AAC / FLAC)")
                     .set_file_name("bounce.wav")
-                    .add_filter("WAV Audio", &["wav"])
-                    .save_file()
+                    .add_filter("WAV Audio (*.wav)", &["wav"])
+                    .add_filter("MP3 Audio 320k (*.mp3)", &["mp3"])
+                    .add_filter("AAC Audio M4A 256k (*.m4a)", &["m4a"])
+                    .add_filter("AAC Raw ADTS (*.aac)", &["aac"])
+                    .add_filter("FLAC Lossless (*.flac)", &["flac"]);
+                if let Some(dir) = &self.app_config.export_dir
+                    && dir.exists()
                 {
-                    match audio_files::bounce_project_to_wav(
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(out) = dlg.save_file() {
+                    match audio_files::bounce_project_to_path(
                         &self.project,
                         &self.audio_assets,
                         &self.soundfonts,
                         &self.device_latencies,
                         &out,
                         DEFAULT_SR,
-                        1.0,
+                        1.5,
                     ) {
                         Ok(rep) => {
                             self.notice = format!(
-                                "Bounced {:.2}s to {} (peak {:.2}, rms {:.3})",
+                                "Exported {:.2}s to {} (peak {:.2}, rms {:.3})",
                                 rep.frames as f64 / rep.sample_rate as f64,
                                 out.display(),
                                 rep.peak,
                                 rep.rms
                             );
                         }
-                        Err(e) => self.notice = format!("Bounce failed: {e}"),
+                        Err(e) => self.notice = format!("Export failed: {e}"),
                     }
                 }
             }
@@ -2924,7 +2932,10 @@ fn main() -> iced::Result {
         .ok(),
         ..Default::default()
     };
-    win.platform_specific.application_id = "anti-logic".to_string();
+    #[cfg(target_os = "linux")]
+    {
+        win.platform_specific.application_id = "anti-logic".to_string();
+    }
 
     iced::application(
         move || TaktApp::new_with_open(open_folder.clone()),

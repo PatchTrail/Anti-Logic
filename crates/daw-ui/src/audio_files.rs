@@ -343,6 +343,100 @@ pub fn bounce_project_to_wav(
     })
 }
 
+/// Export a rendered WAV file to WAV (no-op copy), MP3 (320 kbps), AAC (`.m4a` / `.aac`, 256 kbps),
+/// or FLAC using `ffmpeg` when available on `PATH`.
+pub fn transcode_wav_for_export(wav_path: &Path, out_path: &Path) -> Result<(), String> {
+    let ext = out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "wav" || ext.is_empty() {
+        if wav_path != out_path {
+            std::fs::copy(wav_path, out_path).map_err(|e| format!("WAV copy failed: {e}"))?;
+        }
+        return Ok(());
+    }
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.arg("-y").arg("-v").arg("error").arg("-i").arg(wav_path);
+    match ext.as_str() {
+        "mp3" => {
+            cmd.args(["-codec:a", "libmp3lame", "-b:a", "320k"]);
+        }
+        "m4a" => {
+            cmd.args(["-codec:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]);
+        }
+        "aac" => {
+            cmd.args(["-codec:a", "aac", "-b:a", "256k", "-f", "adts"]);
+        }
+        "flac" => {
+            cmd.args(["-codec:a", "flac"]);
+        }
+        other => {
+            return Err(format!(
+                "Unsupported export format '.{other}' (use .wav, .mp3, .m4a, .aac, or .flac)"
+            ));
+        }
+    }
+    let output = cmd.arg(out_path).output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "MP3/AAC/FLAC export requires 'ffmpeg' installed and on PATH.".to_string()
+        } else {
+            format!("Failed to launch ffmpeg: {e}")
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("ffmpeg export failed: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
+/// Bounce a project directly to `.wav`, `.mp3`, `.m4a`, `.aac`, or `.flac` based on `out_path` extension.
+pub fn bounce_project_to_path(
+    project: &Project,
+    audio_assets: &HashMap<AssetId, AudioBuffer>,
+    soundfonts: &HashMap<AssetId, Arc<rustysynth::SoundFont>>,
+    device_latencies: &HashMap<DeviceId, u32>,
+    out_path: &Path,
+    sample_rate: u32,
+    tail_seconds: f32,
+) -> Result<BounceReport, String> {
+    let ext = out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "wav".into());
+    if ext == "wav" {
+        return bounce_project_to_wav(
+            project,
+            audio_assets,
+            soundfonts,
+            device_latencies,
+            out_path,
+            sample_rate,
+            tail_seconds,
+        );
+    }
+    let tmp_wav = std::env::temp_dir().join(format!(
+        "anti-logic-export-{}.wav",
+        std::process::id()
+    ));
+    let rep = bounce_project_to_wav(
+        project,
+        audio_assets,
+        soundfonts,
+        device_latencies,
+        &tmp_wav,
+        sample_rate,
+        tail_seconds,
+    )?;
+    let enc_res = transcode_wav_for_export(&tmp_wav, out_path);
+    let _ = std::fs::remove_file(&tmp_wav);
+    enc_res?;
+    Ok(rep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +468,34 @@ mod tests {
         let len = decoded.buffer.len();
         assert!((len as i64 - 4_800).abs() <= 4, "expected ~4800 frames, got {len}");
         assert!(!decoded.peaks.buckets.is_empty());
+    }
+
+    #[test]
+    fn transcode_wav_to_mp3_and_aac_if_ffmpeg_present() {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("src.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+        for i in 0..24_000 {
+            let s = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.25;
+            w.write_sample(s).unwrap();
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+        for ext in ["mp3", "m4a", "aac", "flac"] {
+            let out = dir.path().join(format!("out.{ext}"));
+            transcode_wav_for_export(&wav, &out).unwrap_or_else(|e| panic!("{ext} failed: {e}"));
+            let meta = std::fs::metadata(&out).unwrap();
+            assert!(meta.len() > 1000, "{ext} output suspiciously small: {}", meta.len());
+        }
     }
 
     #[test]

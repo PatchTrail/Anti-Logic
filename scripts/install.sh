@@ -38,16 +38,16 @@ install_deps() {
   local -a pkgs=()
   if command -v pacman >/dev/null 2>&1; then
     pm="pacman"
-    pkgs=(base-devel pkgconf clang pipewire alsa-lib libx11 libxkbcommon wayland fontconfig freetype2 curl)
+    pkgs=(base-devel pkgconf clang pipewire alsa-lib libx11 libxkbcommon wayland fontconfig freetype2 curl ffmpeg)
   elif command -v apt-get >/dev/null 2>&1; then
     pm="apt"
-    pkgs=(build-essential pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev curl)
+    pkgs=(build-essential pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev curl ffmpeg)
   elif command -v dnf >/dev/null 2>&1; then
     pm="dnf"
-    pkgs=(gcc gcc-c++ make pkgconf-pkg-config clang clang-devel pipewire-devel alsa-lib-devel libX11-devel libxkbcommon-devel wayland-devel fontconfig-devel freetype-devel curl)
+    pkgs=(gcc gcc-c++ make pkgconf-pkg-config clang clang-devel pipewire-devel alsa-lib-devel libX11-devel libxkbcommon-devel wayland-devel fontconfig-devel freetype-devel curl ffmpeg)
   elif command -v zypper >/dev/null 2>&1; then
     pm="zypper"
-    pkgs=(gcc gcc-c++ make pkg-config clang pipewire-devel alsa-devel libX11-devel libxkbcommon-devel wayland-devel fontconfig-devel freetype2-devel curl)
+    pkgs=(gcc gcc-c++ make pkg-config clang pipewire-devel alsa-devel libX11-devel libxkbcommon-devel wayland-devel fontconfig-devel freetype2-devel curl ffmpeg)
   fi
 
   if [[ -z "$pm" ]]; then

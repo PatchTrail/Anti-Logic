@@ -6,7 +6,10 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.7.0)
+## Highlights (v1.7.1)
+
+- **Multi-Format Audio Export**: Export directly to **WAV** (float32), **MP3** (`320 kbps`), **AAC** (`.m4a` / `.aac`, `256 kbps`), or **FLAC** from the Export dialog (requires `ffmpeg` on `PATH` for compressed formats); respects Default Export Folder in `Settings`.
+- **Windows CI Fix**: Guarded Linux-only `window.platform_specific.application_id` for `windows-latest` release builds *(still marked Experimental / Untested on Windows)*.
 
 - **De-hardcoding & Data-Driven Studio**:
   - Persistent `config.json` (XDG / Windows `%APPDATA%` / optional portable `anti-logic-portable.json`) + **Settings** modal for **Sample Rate (`44.1 / 48 / 96 kHz`)**, **Buffer Size (`64–1024`)**, **Default Export Folder**, **Custom CLAP/VST3 Paths**, and **Saved Workspace Layouts**.
