@@ -122,7 +122,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             section_heading("Piano Roll, Drum Editor & Automation"),
             bullet("Purpose of Piano Roll", "The Piano Roll edits MIDI notes inside the selected region. Vertical axis = pitch (or drum pad names on drum tracks); horizontal axis = bars and beats. Brightness shows velocity."),
             bullet("Adding & Moving Notes", "Click empty grid to add a note. Drag a note body to move it in pitch/time. Drag a note's right edge to resize its length. Right-click deletes a note; middle-click mutes/unmutes it."),
-            bullet("Drum Track Auto-Framing", "Selecting a drum track locks the Piano Roll to MIDI 36-51 with real pad names, auto-maps Musical Typing to Octave 2 (A-P), and maps 1-8 / Numpad 1-8 to Pads 1-8, Shift+1-8 or F1-F8 (for keyboards where Fn+1..8 emit F1..F8) to Pads 9-16, and 9 / F9 to toggle Acoustic vs. Electronic kits."),
+            bullet("Drum Track Auto-Framing", "Selecting a drum track locks the Piano Roll to MIDI 36-51 with real pad names, auto-maps Musical Typing to Octave 2 (A-P), and maps 1-8 / Numpad 1-8 to Pads 1-8, Numpad '.' + 1-8 or Shift + 1-8 to Pads 9-16, and 9 / Numpad 9 to toggle Acoustic vs. Electronic kits (F1-F9 stay free)."),
             bullet("Velocity & Pitch Bend", "Drag inside the VELOCITY lollipop lane to adjust how hard notes hit (green soft, amber medium, red accent). Drag the PITCH BEND lane for smooth pitch sweeps."),
             bullet("Automation Curves", "Switch to the Automation tab, choose a Target (Track Gain, Pan, Synth/FX/CLAP param) and Curve shape (Linear, Step, EaseIn, EaseOut). Click to add nodes, drag to reshape, right-click to delete."),
         ]

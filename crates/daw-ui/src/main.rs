@@ -403,6 +403,7 @@ struct TaktApp {
     manual_open: bool,
     manual_section: manual::ManualSection,
     keys_strip_open: bool,
+    numpad_dot_held: bool,
     prev_melodic_oct: Option<i8>,
     last_note_label: String,
     clap_browser_open: bool,
@@ -508,6 +509,7 @@ impl TaktApp {
             manual_open: false,
             manual_section: manual::ManualSection::Layout,
             keys_strip_open: true,
+            numpad_dot_held: false,
             prev_melodic_oct: None,
             last_note_label: "--".into(),
             clap_browser_open: false,
@@ -2689,8 +2691,13 @@ impl TaktApp {
                     self.drag_handle = DragHandle::None;
                 }
                 Event::Keyboard(KbEvent::KeyPressed { physical_key, repeat, modifiers, .. }) => {
-                    // On Drum tracks, Digit/Numpad 1-8 trigger Pads 1-8, Shift+1-8 trigger Pads 9-16,
-                    // and 9 toggles Acoustic <-> Electronic kit! (Fn is firmware-only on Linux.)
+                    // On Drum tracks, Digit/Numpad 1-8 trigger Pads 1-8, Shift+1-8 or holding
+                    // Numpad '.' + 1-8 trigger Pads 9-16 (avoids Shift+NumLock quirks on Linux),
+                    // and 9 / Numpad 9 toggles Acoustic <-> Electronic kit. F1-F9 remain unmapped.
+                    if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::NumpadDecimal) = physical_key {
+                        self.numpad_dot_held = true;
+                        return iced::Task::none();
+                    }
                     let is_drum_track = self.selected_track.is_some_and(|tid| {
                         self.project
                             .tracks
@@ -2711,16 +2718,7 @@ impl TaktApp {
                             Code::Digit6 | Code::Numpad6 => Some(5),
                             Code::Digit7 | Code::Numpad7 => Some(6),
                             Code::Digit8 | Code::Numpad8 => Some(7),
-                            // Support keyboards whose Fn+1..8 emit F1..F8 directly.
-                            Code::F1 => Some(8),
-                            Code::F2 => Some(9),
-                            Code::F3 => Some(10),
-                            Code::F4 => Some(11),
-                            Code::F5 => Some(12),
-                            Code::F6 => Some(13),
-                            Code::F7 => Some(14),
-                            Code::F8 => Some(15),
-                            Code::Digit9 | Code::Numpad9 | Code::F9 => {
+                            Code::Digit9 | Code::Numpad9 => {
                                 let is_elec = self.selected_track.is_some_and(|tid| {
                                     self.project
                                         .tracks
@@ -2736,11 +2734,8 @@ impl TaktApp {
                             _ => None,
                         };
                         if let Some(base) = pad_base {
-                            let idx = if base >= 8 {
-                                base
-                            } else {
-                                base + if modifiers.shift() { 8 } else { 0 }
-                            };
+                            let bank_hi = modifiers.shift() || self.numpad_dot_held;
+                            let idx = base + if bank_hi { 8 } else { 0 };
                             let pitch = DRUM_BASE_NOTE + idx;
                             let pad_name = self.selected_track.and_then(|tid| {
                                 self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
@@ -2757,6 +2752,9 @@ impl TaktApp {
                             }
                             if self.recording && self.playing {
                                 self.record_note_on(pitch, self.kb.velocity);
+                                // One-shot drum hits have no KeyReleased match in TypingKeyboard,
+                                // so commit the note immediately to avoid stranding it in recording_notes.
+                                self.record_note_off(pitch);
                             }
                             return iced::Task::none();
                         }
@@ -2789,6 +2787,10 @@ impl TaktApp {
                     }
                 }
                 Event::Keyboard(KbEvent::KeyReleased { physical_key, .. }) => {
+                    if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::NumpadDecimal) = physical_key {
+                        self.numpad_dot_held = false;
+                        return iced::Task::none();
+                    }
                     if let KeyAction::NoteOff { pitch } = self.kb.handle_release(physical_key) {
                         if let Some(tid) = self.selected_track
                             && let Some(a) = &mut self.audio
@@ -2801,6 +2803,7 @@ impl TaktApp {
                     }
                 }
                 Event::Window(WinEvent::Unfocused) => {
+                    self.numpad_dot_held = false;
                     self.kb.release_all();
                     self.recording_notes.clear();
                     if let Some(a) = &mut self.audio {
@@ -3645,7 +3648,7 @@ impl TaktApp {
                                     let pi = pad.index;
                                     card = card.push(
                                         row![
-                                            text(format!("Pad {} ({}) choke={:?}  |  Keys: 1-8 / Numpad 1-8 · Shift+1-8 (9-16) · 9 Switch Kit · A-P", pi + 1, pad.name, pad.choke_group)).size(10).color(theme::TEXT_MUTED),
+                                            text(format!("Pad {} ({}) choke={:?}  |  Keys: 1-8 / Numpad 1-8 · Numpad.+1-8 or Shift+1-8 (9-16) · 9 Switch Kit · A-P", pi + 1, pad.name, pad.choke_group)).size(10).color(theme::TEXT_MUTED),
                                             space::horizontal(),
                                             button(text(if pad.muted { "Unmute" } else { "Mute" }).size(10.5))
                                                 .style(theme::btn_mute(pad.muted))
