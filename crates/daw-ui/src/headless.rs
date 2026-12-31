@@ -1,0 +1,107 @@
+//! Headless audio soak and offline WAV bounce CLI entry points.
+
+use crate::{DEFAULT_BUFFER, DEFAULT_SR, audio_files, project_io};
+use daw_audio::AudioHost;
+use daw_core::{AssetKind, Project};
+use daw_engine::{ArrangementSnapshot, LiveMidiMsg, TransportCmd};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(crate) fn run_headless_soak(seconds: u64) -> Result<(), String> {
+    let project = Project::new_starter();
+    let tid = project.tracks[0].id;
+    let snap = Arc::new(ArrangementSnapshot::compile(
+        &project,
+        DEFAULT_SR,
+        &HashMap::new(),
+        &HashMap::new(),
+    ));
+    let mut audio = AudioHost::start(DEFAULT_SR, DEFAULT_BUFFER, snap.clone())?;
+    audio.send_transport(TransportCmd::Play);
+    let start = Instant::now();
+    let mut iter = 0u64;
+    let mut max_peak = 0.0f32;
+    let mut retired = 0usize;
+    while start.elapsed() < Duration::from_secs(seconds) {
+        if iter % 5 == 0 {
+            audio.send_live_midi(
+                tid,
+                LiveMidiMsg::NoteOn {
+                    pitch: 48 + ((iter / 5) % 24) as u8,
+                    velocity: 90,
+                },
+            );
+        } else if iter % 5 == 3 {
+            audio.send_live_midi(
+                tid,
+                LiveMidiMsg::NoteOff {
+                    pitch: 48 + (((iter - 3) / 5) % 24) as u8,
+                },
+            );
+        }
+        if iter % 25 == 0 {
+            audio.send_snapshot(snap.clone());
+        }
+        if let Some(t) = audio.poll_telemetry() {
+            max_peak = max_peak.max(t.master_peak_l).max(t.master_peak_r);
+        }
+        retired += audio.reclaim_retired();
+        iter += 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    audio.all_notes_off();
+    std::thread::sleep(Duration::from_millis(40));
+    retired += audio.reclaim_retired();
+    println!(
+        "soak ({seconds}s): xruns={} max_peak={max_peak:.3} retired={retired}",
+        audio.xruns()
+    );
+    if audio.xruns() > 0 {
+        return Err(format!("xruns detected: {}", audio.xruns()));
+    }
+    Ok(())
+}
+
+pub(crate) fn run_headless_bounce(folder: &std::path::Path, out_wav: &std::path::Path) -> Result<(), String> {
+    let loaded = project_io::load_project_folder(folder)?;
+    if !loaded.missing_assets.is_empty() {
+        eprintln!("Warning: missing assets: {}", loaded.missing_assets.join(", "));
+    }
+    let mut audio_assets = HashMap::new();
+    let mut soundfonts = HashMap::new();
+    for asset in &loaded.project.assets {
+        if let Some(path) = project_io::resolve_asset_path(&loaded.folder, &asset.location) {
+            match asset.kind {
+                AssetKind::Audio { .. } => {
+                    let dec = audio_files::decode_audio_file(&path, DEFAULT_SR)?;
+                    audio_assets.insert(asset.id, dec.buffer);
+                }
+                AssetKind::SoundFont => {
+                    let sf = audio_files::load_soundfont(&path)?;
+                    soundfonts.insert(asset.id, sf);
+                }
+            }
+        }
+    }
+    let rep = audio_files::bounce_project_to_wav(
+        &loaded.project,
+        &audio_assets,
+        &soundfonts,
+        &HashMap::new(),
+        out_wav,
+        DEFAULT_SR,
+        2.0,
+    )?;
+    let peak_db = if rep.peak > 1e-5 { 20.0 * rep.peak.log10() } else { -100.0 };
+    let rms_db = if rep.rms > 1e-5 { 20.0 * rep.rms.log10() } else { -100.0 };
+    println!(
+        "bounced {:.2}s ({} frames @ {}Hz) -> {} | peak={peak_db:.2} dBFS rms={rms_db:.2} dBFS",
+        rep.frames as f64 / rep.sample_rate as f64,
+        rep.frames,
+        rep.sample_rate,
+        out_wav.display()
+    );
+    Ok(())
+}
+

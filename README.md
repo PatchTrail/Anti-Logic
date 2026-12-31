@@ -6,7 +6,7 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.4.1)
+## Highlights (v1.4.2)
 
 - **Cohesive Logic Pro-inspired dark UI (`daw-ui` / `anti-logic`)**:
   - Neutral pro-audio graphite theme (`theme.rs`) applied uniformly across every widget, slider, fader cap, recessed LCD display, dropdown menu, scrollbar, and popup.

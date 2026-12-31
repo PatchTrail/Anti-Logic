@@ -1,0 +1,227 @@
+//! Shared UI message, panel layout, and picker choice types for Anti-Logic.
+
+use crate::automation_view::AutomationMsg;
+use crate::keys_strip::KeysStripMsg;
+use crate::manual;
+use crate::piano_roll::PianoRollMsg;
+use crate::timeline::TimelineMsg;
+use daw_core::{DeviceId, EffectParams, ParamId, TrackId};
+use iced::event::Event;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrawerTab {
+    PianoRoll,
+    Automation,
+    Instrument,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutoTargetChoice {
+    pub(crate) label: String,
+    pub(crate) target: ParamId,
+    pub(crate) min_bits: u32,
+    pub(crate) max_bits: u32,
+}
+
+impl std::fmt::Display for AutoTargetChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClapChoice {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+impl std::fmt::Display for ClapChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelId {
+    Inspector,
+    Editor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PanelMode {
+    Docked,
+    Undocked { x: f32, y: f32, w: f32, h: f32 },
+    Minimized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragHandle {
+    None,
+    InspectorSplit,
+    EditorSplit,
+    FloatMove(PanelId),
+    FloatResize(PanelId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TrackAddChoice {
+    Synth,
+    AcousticDrums,
+    ElectronicDrums,
+    SoundFont,
+    AudioTrack,
+    Clap(ClapChoice),
+}
+
+impl std::fmt::Display for TrackAddChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Synth => f.write_str("Subtractive Synth"),
+            Self::AcousticDrums => f.write_str("Acoustic Drums (16-Pad)"),
+            Self::ElectronicDrums => f.write_str("Electronic Drums (16-Pad)"),
+            Self::SoundFont => f.write_str("SoundFont Player (GS)"),
+            Self::AudioTrack => f.write_str("Audio Track (empty)"),
+            Self::Clap(c) => write!(f, "CLAP: {}", c.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstrumentChoice {
+    Synth,
+    AcousticDrums,
+    ElectronicDrums,
+    SoundFont,
+    AudioOnly,
+    Clap(ClapChoice),
+}
+
+impl std::fmt::Display for InstrumentChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Synth => f.write_str("Subtractive Synth"),
+            Self::AcousticDrums => f.write_str("Acoustic Drums"),
+            Self::ElectronicDrums => f.write_str("Electronic Drums"),
+            Self::SoundFont => f.write_str("SoundFont (GS)"),
+            Self::AudioOnly => f.write_str("Audio (No Instrument)"),
+            Self::Clap(c) => write!(f, "CLAP: {}", c.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SfPresetChoice {
+    pub(crate) name: String,
+    pub(crate) bank: u16,
+    pub(crate) program: u8,
+}
+
+impl std::fmt::Display for SfPresetChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Message {
+    // Transport
+    Rewind,
+    TogglePlay,
+    Stop,
+    ToggleRecord,
+    ToggleLoop,
+    Panic,
+    BpmInputChanged(String),
+    BpmCommit,
+    // Project I/O & Undo
+    NewProject,
+    OpenProject,
+    SaveProject,
+    ImportAudio,
+    BounceWav,
+    Undo,
+    Redo,
+    // Tracks & channel strip
+    AddTrackByChoice(TrackAddChoice),
+    SwitchTrackInstrument(InstrumentChoice),
+    SelectSoundFontPreset(SfPresetChoice),
+    AddSynthTrack,
+    AddDrumTrack(bool), // true = electronic
+    AddSoundFontTrack,
+    LoadCustomSoundFont,
+    SwitchDrumKit(bool),
+    TriggerDrumPad(u8),
+    DrumPadParamChanged(u8, u32, f32),
+    DrumPadToggleMute(u8),
+    SoundFontProgramChanged(u8),
+    SoundFontParamChanged(u32, f32),
+    AddBuiltinEffect(EffectParams),
+    ToggleEffectBypass(DeviceId),
+    RemoveEffect(DeviceId),
+    EffectParamChanged(DeviceId, u32, f32),
+    SelectTrack(TrackId),
+    DeleteTrack(TrackId),
+    TrackNameChanged(String),
+    TrackNameCommit,
+    TrackGainChanged(f32),
+    TrackPanChanged(f32),
+    ToggleMute(TrackId),
+    ToggleSolo(TrackId),
+    // Synth params
+    SynthParamChanged(u32, f32),
+    WaveformSelected(String),
+    // Typing keyboard controls
+    OctaveDown,
+    OctaveUp,
+    VelocityDown,
+    VelocityUp,
+    ToggleKeysStrip,
+    KeysStrip(KeysStripMsg),
+    // CLAP plugins & browser
+    ScanClapPlugins,
+    ToggleClapBrowser,
+    AddClapInstrument(ClapChoice),
+    AddClapEffect(ClapChoice),
+    AddClapMasterEffect(ClapChoice),
+    ToggleClapEditor(DeviceId),
+    ClapParamChanged(DeviceId, u32, f32),
+    ClapFilterChanged(String),
+    ClearClapFilter,
+    ClapFilterSubmit,
+    ToggleClapShowAll,
+    SaveClapStates,
+    // Master Bus FX
+    SetFxScopeMaster(bool),
+    MasterGainChanged(f32),
+    MasterPanChanged(f32),
+    AddMasterEffect(EffectParams),
+    ToggleMasterEffectBypass(DeviceId),
+    RemoveMasterEffect(DeviceId),
+    MasterEffectParamChanged(DeviceId, u32, f32),
+    // View & drawer / docking / manual
+    ZoomIn,
+    ZoomOut,
+    FitTimeline,
+    ToggleInspector,
+    ToggleDrawer,
+    SelectDrawerTab(DrawerTab),
+    SetPanelMode(PanelId, PanelMode),
+    RedockPanel(PanelId),
+    BeginDrag(DragHandle),
+    ToggleManual,
+    SelectManualSection(manual::ManualSection),
+    PianoOctDown,
+    PianoOctUp,
+    ToggleSelectedNoteMute,
+    DeleteSelectedNote,
+    // Automation
+    SelectAutoTarget(AutoTargetChoice),
+    SelectAutoCurve(String),
+    // Canvas messages
+    Timeline(TimelineMsg),
+    PianoRoll(PianoRollMsg),
+    Automation(AutomationMsg),
+    // Events & loop tick
+    AppEvent(Event),
+    FrameTick,
+}
