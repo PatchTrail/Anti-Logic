@@ -701,11 +701,168 @@ mod linux {
         }
     }
 
+    #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+    pub(super) struct Lv2SavedProperty {
+        key_uri: String,
+        type_uri: String,
+        flags: u32,
+        data_hex: String,
+    }
+
     #[derive(Serialize, Deserialize)]
-    struct Lv2SavedState {
+    pub(super) struct Lv2SavedState {
         format: String,
         uri: String,
-        ports: BTreeMap<String, f32>,
+        pub(super) ports: BTreeMap<String, f32>,
+        #[serde(default)]
+        pub(super) properties: Vec<Lv2SavedProperty>,
+    }
+
+    const LV2_STATE_IS_POD: u32 = 1;
+    const LV2_STATE_IS_PORTABLE: u32 = 2;
+    const LV2_STATE_SUCCESS: i32 = 0;
+    const LV2_STATE_ERR_BAD_FLAGS: i32 = 3;
+    const LV2_STATE_MAX_PROP_BYTES: usize = 16 * 1024 * 1024;
+
+    type Lv2StateStoreFn = unsafe extern "C" fn(
+        *mut c_void,
+        u32,
+        *const c_void,
+        usize,
+        u32,
+        u32,
+    ) -> i32;
+    type Lv2StateRetrieveFn = unsafe extern "C" fn(
+        *mut c_void,
+        u32,
+        *mut usize,
+        *mut u32,
+        *mut u32,
+    ) -> *const c_void;
+
+    #[repr(C)]
+    struct Lv2StateInterface {
+        save: Option<
+            unsafe extern "C" fn(
+                *mut c_void,
+                Lv2StateStoreFn,
+                *mut c_void,
+                u32,
+                *const *const Lv2Feature,
+            ) -> i32,
+        >,
+        restore: Option<
+            unsafe extern "C" fn(
+                *mut c_void,
+                Lv2StateRetrieveFn,
+                *mut c_void,
+                u32,
+                *const *const Lv2Feature,
+            ) -> i32,
+        >,
+    }
+
+    pub(super) fn encode_hex(bytes: &[u8]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for &b in bytes {
+            s.push(HEX[(b >> 4) as usize] as char);
+            s.push(HEX[(b & 0x0F) as usize] as char);
+        }
+        s
+    }
+
+    pub(super) fn decode_hex(s: &str) -> Option<Vec<u8>> {
+        if !s.len().is_multiple_of(2) {
+            return None;
+        }
+        let nib = |b: u8| -> Option<u8> {
+            match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            }
+        };
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len() / 2);
+        for pair in bytes.chunks_exact(2) {
+            out.push((nib(pair[0])? << 4) | nib(pair[1])?);
+        }
+        Some(out)
+    }
+
+    struct StateStoreCtx<'a> {
+        urids: &'a UridTable,
+        props: Vec<Lv2SavedProperty>,
+    }
+
+    unsafe extern "C" fn cb_state_store(
+        handle: *mut c_void,
+        key: u32,
+        value: *const c_void,
+        size: usize,
+        value_type: u32,
+        flags: u32,
+    ) -> i32 {
+        if handle.is_null() || value.is_null() || size == 0 || size > LV2_STATE_MAX_PROP_BYTES {
+            return LV2_STATE_ERR_BAD_FLAGS;
+        }
+        if (flags & LV2_STATE_IS_POD) == 0 || (flags & LV2_STATE_IS_PORTABLE) == 0 {
+            return LV2_STATE_ERR_BAD_FLAGS;
+        }
+        let ctx = unsafe { &mut *(handle as *mut StateStoreCtx<'_>) };
+        let key_ptr = ctx.urids.unmap(key);
+        let type_ptr = ctx.urids.unmap(value_type);
+        if key_ptr.is_null() || type_ptr.is_null() {
+            return LV2_STATE_ERR_BAD_FLAGS;
+        }
+        let Ok(key_uri) = unsafe { CStr::from_ptr(key_ptr) }.to_str().map(String::from) else {
+            return LV2_STATE_ERR_BAD_FLAGS;
+        };
+        let Ok(type_uri) = unsafe { CStr::from_ptr(type_ptr) }.to_str().map(String::from) else {
+            return LV2_STATE_ERR_BAD_FLAGS;
+        };
+        let slice = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size) };
+        ctx.props.push(Lv2SavedProperty {
+            key_uri,
+            type_uri,
+            flags,
+            data_hex: encode_hex(slice),
+        });
+        LV2_STATE_SUCCESS
+    }
+
+    struct StateRetrieveCtx {
+        entries: Vec<(u32, u32, u32, Vec<u8>)>,
+    }
+
+    unsafe extern "C" fn cb_state_retrieve(
+        handle: *mut c_void,
+        key: u32,
+        size: *mut usize,
+        value_type: *mut u32,
+        flags: *mut u32,
+    ) -> *const c_void {
+        if handle.is_null() {
+            return ptr::null();
+        }
+        let ctx = unsafe { &*(handle as *const StateRetrieveCtx) };
+        let Some((_, t_urid, f, data)) = ctx.entries.iter().find(|(k, _, _, _)| *k == key) else {
+            return ptr::null();
+        };
+        unsafe {
+            if !size.is_null() {
+                *size = data.len();
+            }
+            if !value_type.is_null() {
+                *value_type = *t_urid;
+            }
+            if !flags.is_null() {
+                *flags = *f;
+            }
+        }
+        data.as_ptr().cast()
     }
 
     // ---- Port layout inside Lv2AudioProc ----
@@ -1233,6 +1390,7 @@ mod linux {
         _world: Arc<WorldGuard>,
         _features: Arc<SharedFeatures>,
         controls: Arc<SharedControls>,
+        saved_props: Vec<Lv2SavedProperty>,
         pub plugin_id: String,
         pub plugin_name: String,
         pub is_instrument: bool,
@@ -1324,16 +1482,19 @@ mod linux {
             let mut atom_in = Vec::new();
             let mut atom_out = Vec::new();
 
-            // Optional saved state (JSON map of symbol -> float value).
-            let saved_map: BTreeMap<String, f32> = if !saved_state.is_empty() {
+            // Optional saved state (JSON map of symbol -> float value + optional LV2 state:interface properties).
+            let parsed_state = if !saved_state.is_empty() {
                 serde_json::from_slice::<Lv2SavedState>(saved_state)
                     .ok()
                     .filter(|s| s.format == LV2_STATE_MAGIC && s.uri == plugin_uri)
-                    .map(|s| s.ports)
-                    .unwrap_or_default()
             } else {
-                BTreeMap::new()
+                None
             };
+            let (saved_map, saved_props_in): (BTreeMap<String, f32>, Vec<Lv2SavedProperty>) =
+                match parsed_state {
+                    Some(s) => (s.ports, s.properties),
+                    None => (BTreeMap::new(), Vec::new()),
+                };
 
             let mut init_ctrl_vals = Vec::new();
             for pi in 0..num_ports {
@@ -1446,9 +1607,65 @@ mod linux {
                         connect_port(handle, *pi, ptr_loc);
                     }
                 }
-                if let Some(activate) = (*(*instance).lv2_descriptor).activate {
+            }
+
+            // Restore & snapshot non-port `state:interface` POD+PORTABLE properties strictly on the
+            // main thread before `activate()` and before handing `instance` to the audio thread.
+            let mut captured_props: Vec<Lv2SavedProperty> = Vec::new();
+            unsafe {
+                let desc = (*instance).lv2_descriptor;
+                let handle = (*instance).lv2_handle;
+                if let Some(ext_fn) = (*desc).extension_data {
+                    let s_ptr = ext_fn(c"http://lv2plug.in/ns/ext/state#interface".as_ptr());
+                    if !s_ptr.is_null() {
+                        let iface = &*s_ptr.cast::<Lv2StateInterface>();
+                        let empty_feats: [*const Lv2Feature; 1] = [ptr::null()];
+                        if !saved_props_in.is_empty()
+                            && let Some(restore_fn) = iface.restore
+                        {
+                            let mut entries = Vec::with_capacity(saved_props_in.len());
+                            for p in &saved_props_in {
+                                if let Some(bytes) = decode_hex(&p.data_hex) {
+                                    let k = features.urids.map(&p.key_uri);
+                                    let t = features.urids.map(&p.type_uri);
+                                    if k != 0 && t != 0 {
+                                        entries.push((k, t, p.flags, bytes));
+                                    }
+                                }
+                            }
+                            let mut rctx = StateRetrieveCtx { entries };
+                            let _ = restore_fn(
+                                handle,
+                                cb_state_retrieve,
+                                (&mut rctx as *mut StateRetrieveCtx).cast(),
+                                0,
+                                empty_feats.as_ptr(),
+                            );
+                        }
+                        if let Some(save_fn) = iface.save {
+                            let mut sctx = StateStoreCtx {
+                                urids: &features.urids,
+                                props: Vec::new(),
+                            };
+                            let rc = save_fn(
+                                handle,
+                                cb_state_store,
+                                (&mut sctx as *mut StateStoreCtx<'_>).cast(),
+                                LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE,
+                                empty_feats.as_ptr(),
+                            );
+                            if rc == LV2_STATE_SUCCESS && !sctx.props.is_empty() {
+                                captured_props = sctx.props;
+                            }
+                        }
+                    }
+                }
+                if let Some(activate) = (*desc).activate {
                     activate(handle);
                 }
+            }
+            if captured_props.is_empty() && !saved_props_in.is_empty() {
+                captured_props = saved_props_in;
             }
 
             // Discover native X11 UI metadata before dropping `world`.
@@ -1513,6 +1730,7 @@ mod linux {
                 _world: world,
                 _features: features,
                 controls,
+                saved_props: captured_props,
                 plugin_id: plugin_uri.to_string(),
                 plugin_name: plugin_name.to_string(),
                 is_instrument,
@@ -1552,6 +1770,7 @@ mod linux {
                 format: LV2_STATE_MAGIC.to_string(),
                 uri: self.plugin_id.clone(),
                 ports,
+                properties: self.saved_props.clone(),
             };
             serde_json::to_vec(&st)
                 .map_err(|e| format!("LV2 state save failed for {}: {e}", self.plugin_name))
@@ -2108,5 +2327,21 @@ mod tests {
         let _ = inst.poll_editor();
         inst.close_editor();
         assert!(!inst.is_editor_open());
+    }
+
+    #[test]
+    fn lv2_state_hex_and_legacy_json_compat() {
+        let sample = vec![0x00u8, 0x7f, 0x80, 0xfe, 0xff, 0x42];
+        let enc = linux::encode_hex(&sample);
+        assert_eq!(enc, "007f80feff42");
+        assert_eq!(linux::decode_hex(&enc).as_deref(), Some(sample.as_slice()));
+        assert!(linux::decode_hex("abc").is_none());
+        assert!(linux::decode_hex("zz").is_none());
+
+        // Legacy v2.6.0 state JSON without `properties` must still deserialize cleanly.
+        let legacy = br#"{"format":"anti-logic-lv2-state-v1","uri":"urn:test","ports":{"gain":0.5}}"#;
+        let parsed: linux::Lv2SavedState = serde_json::from_slice(legacy).unwrap();
+        assert!(parsed.properties.is_empty());
+        assert_eq!(parsed.ports.get("gain").copied(), Some(0.5));
     }
 }

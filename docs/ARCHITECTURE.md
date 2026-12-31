@@ -9,7 +9,7 @@ Anti-Logic is a native Rust Digital Audio Workstation split cleanly across six w
 | `daw-core` | Pure data model (`Project`, `Track`, `Clip`, `MidiNote`, `Device`, `AutomationLane`, `TempoMap`, `UndoStack`), `.json` round-trip, validation invariants. |
 | `daw-engine` | Device-free real-time DSP engine (`AudioEngine`, `ArrangementSnapshot`, `SubtractiveSynth`, `DrumSampler` 32-pad dual-bank, `BuiltinEffectDsp`, `YinPitchDetector` / `PitchCorrect` FX, PDC delay compensation, `clip_fade_gain`). |
 | `daw-audio` | `cpal` / PipeWire (Linux) and WASAPI (Windows, *experimental / untested*) stream host with SPSC `rtrb` command, telemetry, and retired-object queues. |
-| `daw-plugins` | `CLAP` (`clack-host`), `VST3` (`vst3-host`), and `LV2` (`liblilv-0` on Linux) hosting with real transport tempo/position/time-signature updates across all three formats, state save/restore, latency reporting, and unified dark X11 editor wrapper chrome. |
+| `daw-plugins` | `CLAP` (`clack-host`), `VST3` (`vst3-host`), and `LV2` (`liblilv-0` on Linux) hosting with real transport tempo/position/time-signature updates across all three formats, control-port + `state:interface` save/restore, latency reporting, and unified dark X11 editor wrapper chrome. |
 | `daw-scan` | Out-of-process plugin scanner executable so misbehaving third-party plugins cannot crash the DAW. |
 | `daw-ui` | `iced 0.14` (`wgpu` + `canvas`) desktop app (`anti-logic`): slim `main.rs` entrypoint + cohesive `app_devices.rs`, `app_io.rs`, `app_tracks.rs`, `app_canvas.rs` modules; timeline + minimap, piano roll, automation, smart controls, `.alo` v2 ZIP archive I/O, `.mid` I/O, stem bounce, rolling autosave recovery, `keymap.json`, themes + `theme.json` export, `+Chords`, and optional `Models Folder` registry. |
 
