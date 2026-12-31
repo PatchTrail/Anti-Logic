@@ -6,9 +6,14 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.9.0)
+## Highlights (v1.9.1)
 
-- **Dual-Bank 32-Pad `DrumSampler` + Momentary `Shift` Peek**:
+- **Timeline Clip Context Menu**: Right-clicking any clip opens a clean dark menu under your cursor instead of instantly deleting it:
+  - **MIDI clips:** `Edit in Piano Roll` · `Duplicate` · `Split at Playhead` · `Quantize` · `Delete Clip`
+  - **Audio clips:** **`Convert Melody to MIDI`** *(CPU-only, built on `YinPitchDetector` — creates a new Synth track underneath with the extracted Piano Roll notes, keeping your audio clip untouched!)* · `Duplicate` · `Split at Playhead` · `Delete Clip`
+  - Fast deletion still works via **`Delete` / `Backspace`** and the **`Del Clip`** toolbar button (undoable). Also added a **`Convert Melody to MIDI (CPU)`** button in the Audio Track `Instrument & FX` card.
+
+- **Dual-Bank 32-Pad `DrumSampler` + Momentary `Shift` Peek (v1.9.0)**:
   - **Bank A (`MIDI 36–51`)** and **Bank B (`MIDI 52–67`)** stay **simultaneously preloaded in RAM** with bank-isolated choke groups (zero audio cuts or dropped tails when flipping banks!).
   - Assign **any** of the 6+ built-in / custom `kit.json` drum kits to **`A:`** and **`B:`** independently inside `Instrument & FX`.
   - **`9` / `Numpad 9`** flips active bank (`Bank A` ↔ `Bank B`) with zero Undo spam.

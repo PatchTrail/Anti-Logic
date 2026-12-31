@@ -3,6 +3,7 @@
 //! automation curves, instrument & FX smart controls, CLAP & VST3 hosting, atomic project I/O).
 
 mod audio_files;
+mod clip_ops;
 mod headless;
 mod automation_view;
 mod clap_browser;
@@ -145,6 +146,7 @@ struct TaktApp {
     manual_section: manual::ManualSection,
     settings_open: bool,
     recent_menu_open: bool,
+    clip_menu: Option<(TrackId, ClipId, f32, f32)>,
     app_config: config::AppConfig,
     layout_name_draft: String,
     plugin_path_draft: String,
@@ -269,6 +271,7 @@ impl TaktApp {
             manual_section: manual::ManualSection::Layout,
             settings_open: false,
             recent_menu_open: false,
+            clip_menu: None,
             keys_strip_open: app_config.keys_strip_open,
             looper_open: app_config.looper_open,
             looper_bars: app_config.default_looper_bars.clamp(1, 16),
@@ -1114,6 +1117,7 @@ impl TaktApp {
                 self.notice = format!("Metronome: {}", if self.metronome_on { "ON" } else { "OFF" });
             }
             Message::QuantizeActiveClip => {
+                self.clip_menu = None;
                 let (label, grid) = looper::QUANTIZE_OPTIONS
                     .get(self.quantize_idx)
                     .copied()
@@ -2853,8 +2857,161 @@ impl TaktApp {
                     return self.update(Message::Timeline(TimelineMsg::DeleteClip(tid, cid)));
                 }
             }
+            Message::CloseClipMenu => {
+                self.clip_menu = None;
+            }
+            Message::EditClipInPianoRoll(tid, cid) => {
+                self.clip_menu = None;
+                self.selected_track = Some(tid);
+                self.selected_clip = Some(cid);
+                self.drawer_open = true;
+                self.drawer_tab = DrawerTab::PianoRoll;
+                self.auto_frame_piano_roll();
+                self.sync_drafts();
+            }
+            Message::DuplicateClip(tid, cid) => {
+                self.clip_menu = None;
+                let before = self.project.clone();
+                let mut new_cid = None;
+                let tm = self.tempo_map.clone();
+                let assets = self.project.assets.clone();
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(orig) = t.clips.iter().find(|c| c.id() == cid).cloned()
+                {
+                    let audio_len = match &orig {
+                        Clip::Audio { start, asset, source_length, .. } => {
+                            let sr_a = assets
+                                .iter()
+                                .find(|a| a.id == *asset)
+                                .and_then(|a| match a.kind {
+                                    AssetKind::Audio { sample_rate, .. } => Some(sample_rate),
+                                    _ => None,
+                                })
+                                .unwrap_or(DEFAULT_SR);
+                            let s0 = tm.tick_to_samples(*start, DEFAULT_SR);
+                            let dur_s = (*source_length as f64 * DEFAULT_SR as f64 / sr_a.max(1) as f64).round() as u64;
+                            Tick((tm.samples_to_tick(s0 + dur_s, DEFAULT_SR).0 - start.0).max(240))
+                        }
+                        Clip::Midi { .. } => Tick::ZERO,
+                    };
+                    let dup = clip_ops::duplicate_clip(&orig, &mut self.ids, audio_len);
+                    new_cid = Some(dup.id());
+                    t.clips.push(dup);
+                }
+                if let Some(nc) = new_cid {
+                    self.selected_track = Some(tid);
+                    self.selected_clip = Some(nc);
+                    self.commit_edit("Duplicate Clip", before);
+                    self.invalidate_timeline();
+                    self.notice = "Duplicated clip (Undo to revert)".into();
+                }
+            }
+            Message::SplitClipAtPlayhead(tid, cid) => {
+                self.clip_menu = None;
+                let ph = self.current_tick();
+                let tm = self.tempo_map.clone();
+                let before = self.project.clone();
+                let mut did_split = false;
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                    && let Some(pos) = t.clips.iter().position(|c| c.id() == cid)
+                    && let Some((left, right)) = clip_ops::split_clip_at_tick(&t.clips[pos], ph, &mut self.ids, &tm, DEFAULT_SR)
+                {
+                    let rid = right.id();
+                    t.clips[pos] = left;
+                    t.clips.insert(pos + 1, right);
+                    self.selected_track = Some(tid);
+                    self.selected_clip = Some(rid);
+                    did_split = true;
+                }
+                if did_split {
+                    self.commit_edit("Split Clip", before);
+                    self.invalidate_timeline();
+                    self.notice = "Split clip at playhead (Undo to revert)".into();
+                } else {
+                    self.notice = "Move playhead inside the clip to split it".into();
+                }
+            }
+            Message::ConvertClipToMidi(tid, cid) => {
+                self.clip_menu = None;
+                let found = self
+                    .project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                    .and_then(|c| match c {
+                        Clip::Audio { name, start, asset, source_offset, source_length, .. } => {
+                            Some((name.clone(), *start, *asset, *source_offset, *source_length))
+                        }
+                        _ => None,
+                    });
+                let Some((cname, cstart, aid, off, len)) = found else {
+                    self.notice = "Select an audio clip to extract melody MIDI".into();
+                    return iced::Task::none();
+                };
+                let Some(buf) = self.audio_assets.get(&aid).cloned() else {
+                    self.notice = "Audio asset not loaded for melody extraction".into();
+                    return iced::Task::none();
+                };
+                let before = self.project.clone();
+                let tm = self.tempo_map.clone();
+                let midi_clip = clip_ops::extract_melody_to_midi(
+                    &buf,
+                    off,
+                    len,
+                    cstart,
+                    &cname,
+                    &tm,
+                    DEFAULT_SR,
+                    &mut self.ids,
+                );
+                let note_count = match &midi_clip {
+                    Clip::Midi { notes, .. } => notes.len(),
+                    _ => 0,
+                };
+                let new_cid = midi_clip.id();
+                let new_tid = self.ids.track();
+                let dev_id = self.ids.device();
+                let synth_params = daw_core::SynthParams::default();
+                if let Some(a) = &mut self.audio {
+                    a.install_processor(
+                        dev_id,
+                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(DEFAULT_SR as f32, synth_params))),
+                    );
+                }
+                let color_idx = (self.project.tracks.len() % 6) as u8;
+                self.project.tracks.push(Track {
+                    id: new_tid,
+                    name: format!("{cname} MIDI"),
+                    strip: Default::default(),
+                    solo: false,
+                    instrument: Some(Device {
+                        id: dev_id,
+                        bypassed: false,
+                        kind: DeviceKind::BuiltinSynth(synth_params),
+                    }),
+                    clips: vec![midi_clip],
+                    automation: Vec::new(),
+                    color_index: color_idx,
+                });
+                self.selected_track = Some(new_tid);
+                self.selected_clip = Some(new_cid);
+                self.drawer_open = true;
+                self.drawer_tab = DrawerTab::PianoRoll;
+                self.auto_frame_piano_roll();
+                self.sync_drafts();
+                self.commit_edit("Convert Melody to MIDI", before);
+                self.invalidate_timeline();
+                self.notice = format!("Extracted {note_count} note(s) into new Synth track '{cname} MIDI'");
+            }
             Message::Timeline(tmsg) => match tmsg {
+                TimelineMsg::OpenClipMenu { track, clip, x, y } => {
+                    self.selected_track = Some(track);
+                    self.selected_clip = Some(clip);
+                    self.clip_menu = Some((track, clip, x, y));
+                }
                 TimelineMsg::DeleteClip(tid, cid) => {
+                    self.clip_menu = None;
                     let before = self.project.clone();
                     let mut removed = false;
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
@@ -3198,6 +3355,9 @@ impl TaktApp {
                             match code {
                                 Code::Space => return self.update(Message::TogglePlay),
                                 Code::Escape => {
+                                    if self.clip_menu.take().is_some() {
+                                        return iced::Task::none();
+                                    }
                                     if !self.selected_notes.is_empty() || self.piano_isolate_notes {
                                         self.clear_note_selection();
                                         self.notice = "Cleared note selection".into();

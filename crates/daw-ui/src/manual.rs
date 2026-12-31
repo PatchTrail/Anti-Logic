@@ -111,7 +111,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             section_heading("Timeline & Whole-Track Overview Minimap"),
             bullet("Overview Minimap", "The slim bar above the Timeline displays your entire song in miniature — all colored regions, loop range, playhead, and a bright box marking what is currently zoomed in."),
             bullet("Navigate Fast", "Left-click or drag anywhere on the Overview Minimap to jump the Timeline viewport there immediately. Right-click on the minimap to seek the playhead directly. Click 'Fit' to show the entire song."),
-            bullet("Edit & Delete Regions", "Click an empty track lane to create a new MIDI region. Drag a region horizontally to move it (snaps cleanly to 16ths). Click a region to open it in the Piano Roll. Right-click a clip, press Delete/Backspace, or click 'Del Clip' to delete it (undoable)."),
+            bullet("Edit, Split & Convert Regions", "Click an empty lane to create a MIDI region; drag to move; click to open in Piano Roll. Right-click any clip for Edit / Duplicate / Split at Playhead / Quantize / Convert Melody to MIDI (CPU) / Delete Clip. Delete/Backspace or 'Del Clip' still removes the selected clip immediately (undoable)."),
             bullet("Ruler, Cycle & Metronome", "Click or drag the lower half of the ruler to scrub the playhead. Toggle Cycle (or drag the yellow bar edges to resize, body to slide, right-click or click 'Free Loop' in Looper to free/clear it). Toggle 'Click' for the beat-1-accented metronome."),
             bullet("Inline Track Headers", "Click a track's header to select it, or click its inline M/S badges directly inside the Timeline. Scroll the mouse wheel over the Timeline to scroll down through tracks even while the Editor Dock is open."),
         ]

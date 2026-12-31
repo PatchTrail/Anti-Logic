@@ -24,6 +24,7 @@ pub enum TimelineMsg {
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
     SelectClip(TrackId, ClipId),
+    OpenClipMenu { track: TrackId, clip: ClipId, x: f32, y: f32 },
     DeleteClip(TrackId, ClipId),
     DragClipTo { track: TrackId, clip: ClipId, start: Tick },
     EndClipDrag,
@@ -479,7 +480,15 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     }
                 }
                 if let Some((tid, cid, _)) = self.hit_clip(pos) {
-                    return Some(Action::publish(TimelineMsg::DeleteClip(tid, cid)).and_capture());
+                    return Some(
+                        Action::publish(TimelineMsg::OpenClipMenu {
+                            track: tid,
+                            clip: cid,
+                            x: pos.x,
+                            y: pos.y,
+                        })
+                        .and_capture(),
+                    );
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {

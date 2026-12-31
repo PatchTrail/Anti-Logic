@@ -245,6 +245,11 @@ pub(crate) enum Message {
     ToggleSelectedNoteMute,
     DeleteSelectedNote,
     DeleteSelectedClip,
+    CloseClipMenu,
+    DuplicateClip(TrackId, daw_core::ClipId),
+    SplitClipAtPlayhead(TrackId, daw_core::ClipId),
+    ConvertClipToMidi(TrackId, daw_core::ClipId),
+    EditClipInPianoRoll(TrackId, daw_core::ClipId),
     // Automation
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),

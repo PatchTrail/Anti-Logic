@@ -491,7 +491,7 @@ impl TaktApp {
                 row![
                     text(&self.project.name).size(11.5).color(theme::TEXT_PRIMARY),
                     text("·").size(11).color(theme::TEXT_MUTED),
-                    text("Minimap: drag jump, right-click seek  |  Timeline: click lane = new clip, drag = move, right-click / Del = delete clip")
+                    text("Minimap: drag jump, right-click seek  |  Timeline: click lane = new clip, drag = move, right-click = clip menu")
                         .size(9.5)
                         .color(theme::TEXT_MUTED),
                     space::horizontal(),
@@ -1097,8 +1097,25 @@ impl TaktApp {
                             }
                         }
                     } else {
+                        let audio_sel = sel_track.and_then(|t| {
+                            self.selected_clip.and_then(|cid| {
+                                t.clips.iter().find(|c| c.id() == cid && matches!(c, Clip::Audio { .. })).map(|c| (t.id, c.id()))
+                            })
+                        });
+                        let mut acard = column![
+                            text("Audio Track — insert effects on the right.").size(11.5).color(theme::TEXT_MUTED),
+                        ]
+                        .spacing(8);
+                        if let Some((tid, cid)) = audio_sel {
+                            acard = acard.push(
+                                button(text("Convert Melody to MIDI (CPU)").size(10.5))
+                                    .style(theme::btn_blue)
+                                    .padding([5, 10])
+                                    .on_press(Message::ConvertClipToMidi(tid, cid)),
+                            );
+                        }
                         left_col = left_col.push(
-                            container(text("Audio Track — insert effects on the right.").size(11.5).color(theme::TEXT_MUTED))
+                            container(acard)
                                 .padding(12)
                                 .style(theme::card_style),
                         );
@@ -1660,6 +1677,90 @@ impl TaktApp {
                 .width(Length::Fill)
                 .height(Length::Fill),
             );
+        }
+
+        if let Some((tid, cid, mx, my)) = self.clip_menu {
+            let is_audio = self
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                .is_some_and(|c| matches!(c, Clip::Audio { .. }));
+            let insp_off = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                self.inspector_w + 14.0
+            } else {
+                8.0
+            };
+            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 220.0).max(16.0));
+            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 220.0).max(60.0));
+            let mut mcol = column![
+                text(if is_audio { "AUDIO CLIP" } else { "MIDI CLIP" }).size(9.0).color(theme::LCD_TEAL),
+            ]
+            .spacing(3);
+            if is_audio {
+                mcol = mcol.push(
+                    button(text("Convert Melody to MIDI").size(11.0))
+                        .style(theme::btn_blue)
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::ConvertClipToMidi(tid, cid)),
+                );
+            } else {
+                mcol = mcol.push(
+                    button(text("Edit in Piano Roll").size(11.0))
+                        .style(theme::btn_neutral)
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::EditClipInPianoRoll(tid, cid)),
+                );
+            }
+            mcol = mcol
+                .push(
+                    button(text("Duplicate").size(11.0))
+                        .style(theme::btn_neutral)
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::DuplicateClip(tid, cid)),
+                )
+                .push(
+                    button(text("Split at Playhead").size(11.0))
+                        .style(theme::btn_neutral)
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::SplitClipAtPlayhead(tid, cid)),
+                );
+            if !is_audio {
+                mcol = mcol.push(
+                    button(text("Quantize").size(11.0))
+                        .style(theme::btn_neutral)
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::QuantizeActiveClip),
+                );
+            }
+            mcol = mcol.push(
+                button(text("Delete Clip").size(11.0))
+                    .style(theme::btn_red)
+                    .padding([5, 10])
+                    .width(Length::Fill)
+                    .on_press(Message::Timeline(TimelineMsg::DeleteClip(tid, cid))),
+            );
+            let card = container(mcol)
+                .padding(8)
+                .width(Length::Fixed(196.0))
+                .style(theme::panel_style);
+            let backdrop = mouse_area(
+                column![
+                    space::vertical().height(Length::Fixed(py)),
+                    row![space::horizontal().width(Length::Fixed(px)), card, space::horizontal()],
+                    space::vertical(),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .on_press(Message::CloseClipMenu);
+            layers = layers.push(backdrop);
         }
 
         if self.recent_menu_open {

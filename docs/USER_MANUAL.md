@@ -1,4 +1,4 @@
-# Anti-Logic User Manual (v1.9.0)
+# Anti-Logic User Manual (v1.9.1)
 
 Welcome to **Anti-Logic** — a free, open-source, keyboard-first native DAW inspired by Logic Pro's dark studio workflow. No expensive MIDI hardware required.
 
@@ -33,7 +33,7 @@ Anti-Logic is organized into a single dark studio window:
 - **Switch an instrument:** Select a track and pick a new entry from **`Instrument`** — clips, volume, pan, automation, and effects stay intact.
 - **Create a clip:** Click an empty lane on the Timeline (snaps to the bar grid).
 - **Move a clip:** Drag it horizontally.
-- **Delete a clip:** **Right-click** the clip, press **`Delete` / `Backspace`** while it is selected, or click **`Del Clip`** in the Timeline toolbar. All deletions are undoable (`Undo`).
+- **Clip Context Menu:** **Right-click** any clip for **`Edit in Piano Roll`**, **`Convert Melody to MIDI`** *(CPU-only `YinPitchDetector` on audio clips)*, **`Duplicate`**, **`Split at Playhead`**, **`Quantize`**, or **`Delete Clip`**. Fast deletion stays available via **`Delete` / `Backspace`** or **`Del Clip`** (all undoable).
 
 ---
 

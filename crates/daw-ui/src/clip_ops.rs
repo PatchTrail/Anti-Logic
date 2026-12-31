@@ -1,0 +1,293 @@
+//! Timeline clip editing helpers (`duplicate`, `split at playhead`) and CPU-only
+//! monophonic **Hum / Melody -> MIDI** extraction built on `daw_engine::YinPitchDetector`.
+
+use daw_core::{Clip, IdGen, MidiNote, TempoMap, Tick};
+use daw_engine::{AudioBuffer, PitchDetector, YinPitchDetector};
+
+/// Clone a MIDI or Audio clip directly after itself using fresh unique IDs.
+pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick) -> Clip {
+    match clip {
+        Clip::Midi { name, start, length, notes, pitch_bend, .. } => {
+            let cloned_notes = notes
+                .iter()
+                .map(|n| MidiNote {
+                    id: ids.note(),
+                    pitch: n.pitch,
+                    start: n.start,
+                    length: n.length,
+                    velocity: n.velocity,
+                    muted: n.muted,
+                })
+                .collect();
+            Clip::Midi {
+                id: ids.clip(),
+                name: format!("{name} (copy)"),
+                start: Tick(start.0 + length.0),
+                length: *length,
+                notes: cloned_notes,
+                pitch_bend: pitch_bend.clone(),
+            }
+        }
+        Clip::Audio { name, start, asset, source_offset, source_length, .. } => {
+            Clip::Audio {
+                id: ids.clip(),
+                name: format!("{name} (copy)"),
+                start: Tick(start.0 + audio_len_ticks.0.max(240)),
+                asset: *asset,
+                source_offset: *source_offset,
+                source_length: *source_length,
+            }
+        }
+    }
+}
+
+/// Split a MIDI or Audio clip at `split_tick`. Returns `None` if `split_tick` falls outside the clip.
+pub(crate) fn split_clip_at_tick(
+    clip: &Clip,
+    split_tick: Tick,
+    ids: &mut IdGen,
+    tempo_map: &TempoMap,
+    sample_rate: u32,
+) -> Option<(Clip, Clip)> {
+    match clip {
+        Clip::Midi { name, start, length, notes, pitch_bend, .. } => {
+            let end = Tick(start.0 + length.0);
+            if split_tick.0 <= start.0 + 120 || split_tick.0 >= end.0 - 120 {
+                return None;
+            }
+            let rel_cut = split_tick.0 - start.0;
+            let mut left_notes = Vec::new();
+            let mut right_notes = Vec::new();
+            for n in notes {
+                let ns = n.start.0;
+                let ne = n.start.0 + n.length.0;
+                if ne <= rel_cut {
+                    left_notes.push(MidiNote { id: ids.note(), ..*n });
+                } else if ns >= rel_cut {
+                    right_notes.push(MidiNote {
+                        id: ids.note(),
+                        start: Tick(ns - rel_cut),
+                        ..*n
+                    });
+                } else {
+                    // Straddles the cut: slice cleanly into two contiguous notes
+                    left_notes.push(MidiNote {
+                        id: ids.note(),
+                        length: Tick((rel_cut - ns).max(60)),
+                        ..*n
+                    });
+                    right_notes.push(MidiNote {
+                        id: ids.note(),
+                        start: Tick::ZERO,
+                        length: Tick((ne - rel_cut).max(60)),
+                        ..*n
+                    });
+                }
+            }
+            let left_pb = pitch_bend.iter().copied().filter(|(t, _)| t.0 < rel_cut).collect();
+            let right_pb = pitch_bend
+                .iter()
+                .copied()
+                .filter(|(t, _)| t.0 >= rel_cut)
+                .map(|(t, v)| (Tick(t.0 - rel_cut), v))
+                .collect();
+            let left = Clip::Midi {
+                id: ids.clip(),
+                name: name.clone(),
+                start: *start,
+                length: Tick(rel_cut),
+                notes: left_notes,
+                pitch_bend: left_pb,
+            };
+            let right = Clip::Midi {
+                id: ids.clip(),
+                name: name.clone(),
+                start: split_tick,
+                length: Tick(end.0 - split_tick.0),
+                notes: right_notes,
+                pitch_bend: right_pb,
+            };
+            Some((left, right))
+        }
+        Clip::Audio { name, start, asset, source_offset, source_length, .. } => {
+            let start_s = tempo_map.tick_to_samples(*start, sample_rate);
+            let cut_s = tempo_map.tick_to_samples(split_tick, sample_rate);
+            if cut_s <= start_s + 256 || cut_s >= start_s + source_length.saturating_sub(256) {
+                return None;
+            }
+            let left_len = cut_s - start_s;
+            let right_len = *source_length - left_len;
+            let left = Clip::Audio {
+                id: ids.clip(),
+                name: name.clone(),
+                start: *start,
+                asset: *asset,
+                source_offset: *source_offset,
+                source_length: left_len,
+            };
+            let right = Clip::Audio {
+                id: ids.clip(),
+                name: name.clone(),
+                start: split_tick,
+                asset: *asset,
+                source_offset: *source_offset + left_len,
+                source_length: right_len,
+            };
+            Some((left, right))
+        }
+    }
+}
+
+/// Extract a monophonic MIDI melody clip from an audio region using `daw_engine::YinPitchDetector`.
+/// Runs strictly on CPU (no GPU or downloads required) and rejects brief noise blips (< 65 ms).
+pub(crate) fn extract_melody_to_midi(
+    buffer: &AudioBuffer,
+    source_offset: u64,
+    source_length: u64,
+    clip_start: Tick,
+    clip_name: &str,
+    tempo_map: &TempoMap,
+    sample_rate: u32,
+    ids: &mut IdGen,
+) -> Clip {
+    let sr = sample_rate as f32;
+    let total_frames = buffer.len();
+    let start_f = (source_offset as usize).min(total_frames);
+    let end_f = ((source_offset + source_length) as usize).min(total_frames);
+    let hop = 512usize;
+    let win = 1024usize;
+    let mut ring = vec![0.0f32; 2048];
+    let mut det = YinPitchDetector::new(sr);
+    let mut frames: Vec<(usize, Option<u8>, f32)> = Vec::new(); // (rel_sample, midi, rms)
+
+    let mut pos = start_f;
+    while pos + win <= end_f {
+        let mut energy = 0.0f32;
+        for i in 0..win {
+            let s = 0.5 * (buffer.left[pos + i] + buffer.right[pos + i]);
+            ring[i] = s;
+            energy += s * s;
+        }
+        let rms = (energy / win as f32).sqrt();
+        let midi = if rms >= 0.025 {
+            det.detect_hz(&ring, win, sr)
+                .map(|hz| (69.0 + 12.0 * (hz / 440.0).log2()).round().clamp(24.0, 108.0) as u8)
+        } else {
+            None
+        };
+        frames.push((pos - start_f, midi, rms));
+        pos += hop;
+    }
+
+    let min_note_samples = (sr * 0.065) as usize;
+    let start_song_s = tempo_map.tick_to_samples(clip_start, sample_rate);
+    let mut notes = Vec::new();
+    let mut cur: Option<(u8, usize, usize, f32, usize)> = None; // (pitch, s_start, s_end, rms_sum, count)
+
+    let flush = |cur: &mut Option<(u8, usize, usize, f32, usize)>, out: &mut Vec<MidiNote>, ids: &mut IdGen| {
+        if let Some((pitch, s0, s1, rms_sum, cnt)) = cur.take()
+            && s1.saturating_sub(s0) >= min_note_samples
+        {
+            let t0 = tempo_map.samples_to_tick(start_song_s + s0 as u64, sample_rate);
+            let t1 = tempo_map.samples_to_tick(start_song_s + s1 as u64, sample_rate);
+            let avg_rms = rms_sum / cnt.max(1) as f32;
+            let vel = (55.0 + avg_rms * 140.0).round().clamp(40.0, 118.0) as u8;
+            out.push(MidiNote {
+                id: ids.note(),
+                pitch,
+                start: Tick((t0.0 - clip_start.0).max(0)),
+                length: Tick((t1.0 - t0.0).max(120)),
+                velocity: vel,
+                muted: false,
+            });
+        }
+    };
+
+    for (rel_s, midi_opt, rms) in frames {
+        match (midi_opt, &mut cur) {
+            (Some(p), Some((cp, _, s1, rms_sum, cnt))) if *cp == p => {
+                *s1 = rel_s + hop;
+                *rms_sum += rms;
+                *cnt += 1;
+            }
+            (Some(p), _) => {
+                flush(&mut cur, &mut notes, ids);
+                cur = Some((p, rel_s, rel_s + hop, rms, 1));
+            }
+            (None, _) => flush(&mut cur, &mut notes, ids),
+        }
+    }
+    flush(&mut cur, &mut notes, ids);
+
+    let end_tick = tempo_map.samples_to_tick(start_song_s + end_f.saturating_sub(start_f) as u64, sample_rate);
+    Clip::Midi {
+        id: ids.clip(),
+        name: format!("{clip_name} MIDI"),
+        start: clip_start,
+        length: Tick((end_tick.0 - clip_start.0).max(960)),
+        notes,
+        pitch_bend: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::TempoEvent;
+    use std::f32::consts::TAU;
+    use std::sync::Arc;
+
+    #[test]
+    fn duplicate_and_split_midi_clip_preserve_notes() {
+        let mut ids = IdGen::new(1);
+        let tm = TempoMap::from_events(&[TempoEvent::new(Tick::ZERO, 120.0)]);
+        let clip = Clip::Midi {
+            id: ids.clip(),
+            name: "Lead".into(),
+            start: Tick(0),
+            length: Tick(3840),
+            notes: vec![MidiNote {
+                id: ids.note(),
+                pitch: 64,
+                start: Tick(960),
+                length: Tick(1920),
+                velocity: 90,
+                muted: false,
+            }],
+            pitch_bend: Vec::new(),
+        };
+        let dup = duplicate_clip(&clip, &mut ids, Tick::ZERO);
+        assert_eq!(dup.start(), Tick(3840));
+        assert_ne!(dup.id(), clip.id());
+
+        let (l, r) = split_clip_at_tick(&clip, Tick(1920), &mut ids, &tm, 48_000).unwrap();
+        let Clip::Midi { notes: ln, length: ll, .. } = l else { panic!() };
+        let Clip::Midi { notes: rn, start: rs, .. } = r else { panic!() };
+        assert_eq!(ll, Tick(1920));
+        assert_eq!(rs, Tick(1920));
+        assert_eq!(ln[0].length, Tick(960));
+        assert_eq!(rn[0].start, Tick::ZERO);
+        assert_eq!(rn[0].length, Tick(960));
+    }
+
+    #[test]
+    fn extract_melody_to_midi_detects_a4_then_c5() {
+        let sr = 48_000u32;
+        let half = 24_000usize; // 0.5s each
+        let mut samples = vec![0.0f32; half * 2];
+        for i in 0..half {
+            samples[i] = (TAU * 440.0 * i as f32 / sr as f32).sin() * 0.45;
+        }
+        for i in 0..half {
+            samples[half + i] = (TAU * 523.25 * i as f32 / sr as f32).sin() * 0.45;
+        }
+        let arc: Arc<[f32]> = Arc::from(samples);
+        let buf = AudioBuffer { left: arc.clone(), right: arc };
+        let tm = TempoMap::from_events(&[TempoEvent::new(Tick::ZERO, 120.0)]);
+        let mut ids = IdGen::new(1);
+        let clip = extract_melody_to_midi(&buf, 0, (half * 2) as u64, Tick::ZERO, "Hum", &tm, sr, &mut ids);
+        let Clip::Midi { notes, .. } = clip else { panic!() };
+        let pitches: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
+        assert_eq!(pitches, vec![69, 72], "expected A4 (69) then C5 (72), got {notes:?}");
+    }
+}
