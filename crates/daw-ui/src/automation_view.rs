@@ -33,6 +33,43 @@ pub struct AutomationState {
     dragging: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoPreset {
+    FadeIn,
+    FadeOut,
+    Swell,
+    Clear,
+}
+
+/// Build clean fade/swell automation points across `total_ticks`, keeping `TrackGain` capped at `target_val`.
+pub fn build_fade_preset(
+    preset: AutoPreset,
+    min_val: f32,
+    target_val: f32,
+    total_ticks: i64,
+    bar_ticks: i64,
+) -> Vec<AutomationPoint> {
+    let end = total_ticks.max(bar_ticks.max(960));
+    let fade = (bar_ticks * 4).min(end / 2).max(960);
+    match preset {
+        AutoPreset::FadeIn => vec![
+            AutomationPoint { tick: Tick::ZERO, value: min_val, curve: AutomationCurve::EaseOut },
+            AutomationPoint { tick: Tick(fade), value: target_val, curve: AutomationCurve::Linear },
+        ],
+        AutoPreset::FadeOut => vec![
+            AutomationPoint { tick: Tick::ZERO, value: target_val, curve: AutomationCurve::Linear },
+            AutomationPoint { tick: Tick(end - fade), value: target_val, curve: AutomationCurve::EaseIn },
+            AutomationPoint { tick: Tick(end), value: min_val, curve: AutomationCurve::Linear },
+        ],
+        AutoPreset::Swell => vec![
+            AutomationPoint { tick: Tick::ZERO, value: min_val, curve: AutomationCurve::EaseOut },
+            AutomationPoint { tick: Tick(end / 2), value: target_val, curve: AutomationCurve::EaseIn },
+            AutomationPoint { tick: Tick(end), value: min_val, curve: AutomationCurve::Linear },
+        ],
+        AutoPreset::Clear => Vec::new(),
+    }
+}
+
 pub struct AutomationCanvas<'a> {
     pub track_id: TrackId,
     pub target: ParamId,
@@ -41,6 +78,7 @@ pub struct AutomationCanvas<'a> {
     pub max_val: f32,
     pub total_beats: f32,
     pub px_per_beat: f32,
+    pub playhead_tick: Tick,
     pub time_sig: (u8, u8),
     pub default_curve: AutomationCurve,
 }
@@ -193,15 +231,20 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             });
         }
 
-        // Bar & beat lines
+        // Bar & beat lines (skip crowded beat subdivisions when zoomed out to show a whole song)
         let bpb = self.qbeats_per_bar();
         let beats = self.total_beats.ceil() as i32;
+        let show_beats = self.px_per_beat >= 14.0;
+        let bar_step = if self.px_per_beat < 5.0 { 4 } else if self.px_per_beat < 10.0 { 2 } else { 1 };
         for b in 0..=beats {
             let x = PAD_LEFT + b as f32 * self.px_per_beat;
             if x > bounds.width {
                 break;
             }
             let is_bar = b % bpb == 0;
+            if !is_bar && !show_beats {
+                continue;
+            }
             frame.stroke(
                 &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
                 Stroke::default()
@@ -212,7 +255,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                     })
                     .with_width(1.0),
             );
-            if is_bar {
+            if is_bar && ((b / bpb) % bar_step == 0) {
                 frame.fill_text(Text {
                     content: format!("{}", b / bpb + 1),
                     position: Point::new(x + 4.0, 2.0),
@@ -292,7 +335,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             }
         } else {
             let hint = format!(
-                "Click to add automation nodes (curve: {:?} | right-click node to delete)",
+                "Click anywhere to add fade nodes (curve: {:?} | right-click to delete) — or click Fade In / Fade Out / Swell above",
                 self.default_curve
             );
             frame.fill_text(Text {
@@ -304,6 +347,43 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             });
         }
 
+        // Live playhead line synced with the Timeline
+        let ph_x = self.tick_to_x(self.playhead_tick);
+        if ph_x >= PAD_LEFT && ph_x <= bounds.width {
+            frame.stroke(
+                &Path::line(Point::new(ph_x, 0.0), Point::new(ph_x, bounds.height)),
+                Stroke::default().with_color(Color::from_rgb(0.92, 0.94, 0.96)).with_width(1.4),
+            );
+        }
+
         vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fade_presets_stay_within_song_and_respect_target_level() {
+        let bar = 3840;
+        let total = 52 * bar;
+        let fin = build_fade_preset(AutoPreset::FadeIn, -48.0, -6.0, total, bar);
+        assert_eq!(fin.len(), 2);
+        assert_eq!(fin[0].tick, Tick::ZERO);
+        assert_eq!(fin[0].value, -48.0);
+        assert_eq!(fin[1].tick, Tick(4 * bar));
+        assert_eq!(fin[1].value, -6.0);
+
+        let fout = build_fade_preset(AutoPreset::FadeOut, -48.0, -6.0, total, bar);
+        assert_eq!(fout.len(), 3);
+        assert_eq!(fout[1].tick, Tick(48 * bar));
+        assert_eq!(fout[2].tick, Tick(52 * bar));
+        assert_eq!(fout[2].value, -48.0);
+
+        let sw = build_fade_preset(AutoPreset::Swell, -48.0, -6.0, total, bar);
+        assert_eq!(sw[1].tick, Tick(26 * bar));
+        assert_eq!(sw[1].value, -6.0);
+        assert!(build_fade_preset(AutoPreset::Clear, -48.0, -6.0, total, bar).is_empty());
     }
 }

@@ -6,9 +6,13 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v1.8.2)
+## Highlights (v1.8.3)
 
-- **Self-Contained `.alo` v2 Project Archive**: Every saved `.alo` is now a single portable ZIP archive (`PK\x03\x04`) bundling `manifest.json`, `project.json`, all embedded `assets/`, and future `neural_cache/` renders (lossless `Stored` for compressed audio, `Deflated` for WAV/JSON) — **zero stray folders or recovery files** next to your song! Enforces `../` zip-slip rejection and per-file FNV-64 checksums (raw-byte `project.json` check immune to float drift). Seamlessly opens legacy v1 plain-JSON `.alo` files and `project.json` folders too.
+- **Rock-Steady LCD & Title Name**: Fixed monospace column widths across `POSITION`, `TEMPO`, `SIG`, `CPU / XR`, `NOTE`, `O#`, and `V#` stop the top control bar from shaking as CPU spikes or playhead digits change. The active project name (`*` when unsaved) now displays right next to **`ANTI-LOGIC`** and in the window title.
+- **Full-Song Timeline & Automation Fit**: Lowered Timeline zoom/fit floor from `8–12 px/beat` to **`2 px/beat`** so 52–120+ bar songs fit cleanly edge-to-edge on click of **`Fit`**. `Automation` now auto-fits the full song width and shows the live playhead line.
+- **One-Click Automation Fades**: Added **`Fade In`** (4-bar `EaseOut`), **`Fade Out`** (4-bar `EaseIn`), **`Swell`**, and **`Clear`** preset buttons right inside the `Automation` tab (preserving each track's fader level as the peak target!).
+
+- **Self-Contained `.alo` v2 Project Archive (v1.8.2)**: Every saved `.alo` is now a single portable ZIP archive (`PK\x03\x04`) bundling `manifest.json`, `project.json`, all embedded `assets/`, and future `neural_cache/` renders (lossless `Stored` for compressed audio, `Deflated` for WAV/JSON) — **zero stray folders or recovery files** next to your song! Enforces `../` zip-slip rejection and per-file FNV-64 checksums (raw-byte `project.json` check immune to float drift). Seamlessly opens legacy v1 plain-JSON `.alo` files and `project.json` folders too.
 
 - **Validated `.alo` Project Format & Dual `Follow` (v1.8.0–v1.8.1)**:
 - **Recent Projects Menu**: Up to 10 recent `.alo` files / legacy folders persisted in `config.json`, accessible from **`Recent`** in the topbar with `ALO` / `LEGACY` badges.

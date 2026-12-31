@@ -247,6 +247,7 @@ pub(crate) enum Message {
     // Automation
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),
+    ApplyAutoPreset(crate::automation_view::AutoPreset),
     // Canvas messages
     Timeline(TimelineMsg),
     PianoRoll(PianoRollMsg),

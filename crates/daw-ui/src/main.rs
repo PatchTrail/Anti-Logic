@@ -1360,6 +1360,57 @@ impl TaktApp {
                     _ => AutomationCurve::Linear,
                 };
             }
+            Message::ApplyAutoPreset(preset) => {
+                let choices = self.automation_choices();
+                if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
+                    let sel = &choices[self.auto_target_idx.min(choices.len() - 1)];
+                    let min_val = f32::from_bits(sel.min_bits);
+                    let max_val = f32::from_bits(sel.max_bits);
+                    let total_ticks = self
+                        .project
+                        .end_tick(&self.tempo_map, DEFAULT_SR)
+                        .0
+                        .max(daw_core::ticks_per_bar(self.project.time_sig) * 4);
+                    let bar_ticks = daw_core::ticks_per_bar(self.project.time_sig);
+                    let target_val = if matches!(sel.target, ParamId::TrackGain(_)) {
+                        self.project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .map(|t| t.strip.gain_db.clamp(min_val, max_val))
+                            .unwrap_or(max_val)
+                    } else {
+                        max_val
+                    };
+                    let pts = automation_view::build_fade_preset(
+                        preset,
+                        min_val,
+                        target_val,
+                        total_ticks,
+                        bar_ticks,
+                    );
+                    let before = self.project.clone();
+                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        if pts.is_empty() {
+                            t.automation.retain(|l| l.target != sel.target);
+                        } else if let Some(lane) = t.automation.iter_mut().find(|l| l.target == sel.target) {
+                            lane.points = pts;
+                        } else {
+                            t.automation.push(AutomationLane {
+                                target: sel.target.clone(),
+                                points: pts,
+                            });
+                        }
+                    }
+                    self.commit_edit("Apply Automation Fade", before);
+                    self.notice = match preset {
+                        automation_view::AutoPreset::FadeIn => "Applied 4-bar Fade In (Undo to revert)".into(),
+                        automation_view::AutoPreset::FadeOut => "Applied 4-bar Fade Out (Undo to revert)".into(),
+                        automation_view::AutoPreset::Swell => "Applied Gentle Swell across song (Undo to revert)".into(),
+                        automation_view::AutoPreset::Clear => "Cleared automation lane (Undo to restore)".into(),
+                    };
+                }
+            }
             Message::Automation(amsg) => match amsg {
                 AutomationMsg::AddOrMovePoint {
                     track,
@@ -2467,7 +2518,7 @@ impl TaktApp {
                 self.invalidate_timeline();
             }
             Message::ZoomOut => {
-                self.px_per_beat = (self.px_per_beat / 1.25).max(12.0);
+                self.px_per_beat = (self.px_per_beat / 1.25).max(2.0);
                 self.invalidate_timeline();
             }
             Message::FitTimeline => {
@@ -2482,7 +2533,7 @@ impl TaktApp {
                     0.0
                 };
                 let avail_w = (self.win_size.width - insp - timeline::HEADER_WIDTH - 40.0).max(200.0);
-                self.px_per_beat = (avail_w / total_beats).clamp(8.0, 200.0);
+                self.px_per_beat = (avail_w / total_beats).clamp(2.0, 200.0);
                 self.scroll_x_beats = 0.0;
                 self.invalidate_timeline();
             }
@@ -3332,7 +3383,13 @@ fn main() -> iced::Result {
         TaktApp::update,
         TaktApp::view,
     )
-    .title("Anti-Logic")
+    .title(|app: &TaktApp| {
+        if app.dirty {
+            format!("Anti-Logic — {} *", app.project.name)
+        } else {
+            format!("Anti-Logic — {}", app.project.name)
+        }
+    })
     .subscription(TaktApp::subscription)
     .window(win)
     .theme(|_: &TaktApp| theme::takt_theme())

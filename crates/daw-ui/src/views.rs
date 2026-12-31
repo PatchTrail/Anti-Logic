@@ -11,9 +11,15 @@ impl TaktApp {
         let peak_max = self.peak_l.max(self.peak_r);
 
         // --- Logic Pro 3-Zone Top Control Bar ---
+        let proj_title: String = {
+            let base: String = self.project.name.chars().take(24).collect();
+            if self.dirty { format!("{base} *") } else { base }
+        };
         let left_controls = row![
             image(self.logo_handle.clone()).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
             text("ANTI-LOGIC").size(13).color(theme::TEXT_PRIMARY),
+            text("/").size(11).color(theme::TEXT_MUTED),
+            text(proj_title).size(11.5).color(theme::LCD_TEAL),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::FileNew, theme::TEXT_SECONDARY, Message::NewProject, theme::btn_ghost, [5, 6]),
             icon_btn(IconKind::FolderOpen, theme::TEXT_SECONDARY, Message::OpenProject, theme::btn_ghost, [5, 6]),
@@ -91,8 +97,9 @@ impl TaktApp {
             row![
                 column![
                     text("POSITION").size(8).color(theme::LCD_MUTED),
-                    text(bbt).size(15).color(theme::LCD_TEXT),
+                    text(bbt).size(14).font(iced::Font::MONOSPACE).color(theme::LCD_TEXT),
                 ]
+                .width(Length::Fixed(88.0))
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
                 container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
@@ -100,43 +107,51 @@ impl TaktApp {
                     text("TEMPO").size(8).color(theme::LCD_MUTED),
                     text_input("BPM", &self.bpm_draft)
                         .style(theme::lcd_input_style)
+                        .font(iced::Font::MONOSPACE)
                         .on_input(Message::BpmInputChanged)
                         .on_submit(Message::BpmCommit)
                         .size(12)
                         .padding([1, 4])
-                        .width(Length::Fixed(46.0)),
+                        .width(Length::Fixed(48.0)),
                 ]
+                .width(Length::Fixed(52.0))
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
                 column![
                     text("SIG").size(8).color(theme::LCD_MUTED),
                     button(
                         text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
-                            .size(12.5)
+                            .size(12)
+                            .font(iced::Font::MONOSPACE)
                             .color(theme::LCD_TEAL),
                     )
                     .style(theme::btn_ghost)
                     .padding([0, 3])
                     .on_press(Message::CycleTimeSig),
                 ]
+                .width(Length::Fixed(40.0))
                 .spacing(1)
                 .align_x(iced::Alignment::Center),
                 container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
                 column![
                     text("CPU / XR").size(8).color(theme::LCD_MUTED),
-                    text(format!("{:.1}% | {}", self.cpu_load * 100.0, self.xruns))
-                        .size(11)
+                    text(format!("{:5.1}% | {:<2}", self.cpu_load * 100.0, self.xruns))
+                        .size(10.5)
+                        .font(iced::Font::MONOSPACE)
                         .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::LCD_TEXT }),
                 ]
+                .width(Length::Fixed(86.0))
                 .spacing(2)
                 .align_x(iced::Alignment::Center),
                 container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).style(theme::divider_v_style),
                 column![
                     text("NOTE").size(8).color(theme::LCD_MUTED),
                     text(&self.last_note_label)
-                        .size(11)
+                        .size(10.5)
+                        .font(iced::Font::MONOSPACE)
                         .color(theme::LCD_TEAL),
                 ]
+                .width(Length::Fixed(78.0))
                 .spacing(2)
                 .align_x(iced::Alignment::Center),
             ]
@@ -147,10 +162,10 @@ impl TaktApp {
         .style(theme::lcd_style);
 
         let right_controls = row![
-            text(format!("O{}", self.kb.octave)).size(10).color(theme::TEXT_MUTED),
+            container(text(format!("O{}", self.kb.octave)).size(10).font(iced::Font::MONOSPACE).color(theme::TEXT_MUTED)).width(Length::Fixed(18.0)),
             button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::OctaveDown),
             button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::OctaveUp),
-            text(format!("V{}", self.kb.velocity)).size(10).color(theme::TEXT_MUTED),
+            container(text(format!("V{}", self.kb.velocity)).size(10).font(iced::Font::MONOSPACE).color(theme::TEXT_MUTED)).width(Length::Fixed(30.0)),
             button(text("-").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityDown),
             button(text("+").size(10)).style(theme::btn_control).padding([3, 6]).on_press(Message::VelocityUp),
             icon_label_btn(
@@ -686,6 +701,13 @@ impl TaktApp {
                             "EaseOut".to_string(),
                         ];
                         let cur_curve = format!("{:?}", self.auto_curve);
+                        let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                            self.inspector_w + 14.0
+                        } else {
+                            0.0
+                        };
+                        let avail_w = (self.win_size.width - insp - 96.0).max(200.0);
+                        let fit_ppb = (avail_w / total_beats).clamp(2.0, 120.0);
                         let controls = row![
                             text("Target").size(11).color(theme::TEXT_MUTED),
                             pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
@@ -697,8 +719,25 @@ impl TaktApp {
                                 .style(theme::pick_list_style)
                                 .menu_style(theme::menu_style)
                                 .text_size(11),
+                            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(18.0)).style(theme::divider_v_style),
+                            button(text("Fade In").size(10.5))
+                                .style(theme::btn_control)
+                                .padding([3, 8])
+                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeIn)),
+                            button(text("Fade Out").size(10.5))
+                                .style(theme::btn_control)
+                                .padding([3, 8])
+                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeOut)),
+                            button(text("Swell").size(10.5))
+                                .style(theme::btn_control)
+                                .padding([3, 8])
+                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Swell)),
+                            button(text("Clear").size(10.5))
+                                .style(theme::btn_neutral)
+                                .padding([3, 8])
+                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Clear)),
                         ]
-                        .spacing(8)
+                        .spacing(6)
                         .align_y(iced::Alignment::Center);
                         let canvas = Element::from(
                             Canvas::new(AutomationCanvas {
@@ -708,7 +747,8 @@ impl TaktApp {
                                 min_val: f32::from_bits(sel.min_bits),
                                 max_val: f32::from_bits(sel.max_bits),
                                 total_beats,
-                                px_per_beat: 48.0,
+                                px_per_beat: fit_ppb,
+                                playhead_tick,
                                 time_sig: self.project.time_sig,
                                 default_curve: self.auto_curve,
                             })
