@@ -898,36 +898,79 @@ impl TaktApp {
                 let mute_label = if sel_count > 1 { format!("Mute ({sel_count})") } else { "Mute Note".into() };
                 let del_label = if sel_count > 1 { format!("Del ({sel_count})") } else { "Del Note".into() };
                 let iso_on = self.piano_isolate_notes && sel_count > 0;
-                row![
-                    text("Click add · Drag move · Shift+drag select · Alt+drag mute · Ctrl+wheel zoom")
-                        .size(9.5)
-                        .color(theme::TEXT_MUTED),
-                    space::horizontal(),
-                    with_tooltip(
+                let drum_kits = self.selected_track.and_then(|tid| {
+                    let t = self.project.tracks.iter().find(|t| t.id == tid)?;
+                    let DeviceKind::DrumSampler { kit_id, kit_b_id, .. } = &t.instrument.as_ref()?.kind else {
+                        return None;
+                    };
+                    let ka = if kit_id.is_empty() { "acoustic" } else { kit_id.as_str() };
+                    let kb = if kit_b_id.is_empty() {
+                        if ka == "electronic" { "acoustic" } else { "electronic" }
+                    } else {
+                        kit_b_id.as_str()
+                    };
+                    Some((ka.to_string(), kb.to_string()))
+                });
+                let mut hbar = row![].spacing(5).align_y(iced::Alignment::Center);
+                if let Some((cur_a_id, cur_b_id)) = drum_kits {
+                    let all_kits = kit_library::discover_drum_kits();
+                    let cur_a = all_kits.iter().find(|k| k.id == cur_a_id).cloned();
+                    let cur_b = all_kits.iter().find(|k| k.id == cur_b_id).cloned();
+                    hbar = hbar
+                        .push(text("A:").size(9.5).color(theme::TEXT_MUTED))
+                        .push(with_tooltip(
+                            pick_list(all_kits.clone(), cur_a, |k| Message::SelectDrumBankKit {
+                                bank_b: false,
+                                kit_id: k.id,
+                            })
+                            .style(theme::pick_list_style)
+                            .menu_style(theme::menu_style)
+                            .text_size(9.5)
+                            .width(Length::Fixed(156.0)),
+                            "Bank A drum kit (MIDI 36–51 / number row)",
+                        ))
+                        .push(text("B:").size(9.5).color(theme::TEXT_MUTED))
+                        .push(with_tooltip(
+                            pick_list(all_kits, cur_b, |k| Message::SelectDrumBankKit {
+                                bank_b: true,
+                                kit_id: k.id,
+                            })
+                            .style(theme::pick_list_style)
+                            .menu_style(theme::menu_style)
+                            .text_size(9.5)
+                            .width(Length::Fixed(156.0)),
+                            "Bank B drum kit (MIDI 52–67 / press 9 or split numpad mode)",
+                        ));
+                } else {
+                    hbar = hbar.push(
+                        text("Click add · Drag move · Shift+drag select · Alt+drag mute · Ctrl+wheel zoom")
+                            .size(9.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+                hbar.push(space::horizontal())
+                    .push(with_tooltip(
                         button(text(iso_label).size(10.0).wrapping(iced::widget::text::Wrapping::None))
                             .style(theme::btn_cycle(iso_on))
                             .padding([3, 7])
                             .on_press(Message::ToggleIsolateNotes),
                         "Temporarily mute unselected notes (Ctrl+I)",
-                    ),
-                    with_tooltip(
+                    ))
+                    .push(with_tooltip(
                         button(text(mute_label).size(10.0).wrapping(iced::widget::text::Wrapping::None))
                             .style(theme::btn_neutral)
                             .padding([3, 7])
                             .on_press(Message::ToggleSelectedNoteMute),
                         "Mute/unmute selected note(s)",
-                    ),
-                    with_tooltip(
+                    ))
+                    .push(with_tooltip(
                         button(text(del_label).size(10.0).wrapping(iced::widget::text::Wrapping::None))
                             .style(theme::btn_neutral)
                             .padding([3, 7])
                             .on_press(Message::DeleteSelectedNote),
                         "Delete selected note(s) (Delete)",
-                    ),
-                ]
-                .spacing(5)
-                .align_y(iced::Alignment::Center)
-                .into()
+                    ))
+                    .into()
             } else {
                 row![
                     text(match self.drawer_tab {
@@ -1549,7 +1592,8 @@ impl TaktApp {
                                         "Add Auto-Tune / Pitch Correct (Key, Scale, Retune ms, Mix)",
                                     ),
                                 ]
-                                .spacing(3),
+                                .spacing(3)
+                                .wrap(),
                             );
                         for fx in &self.project.master.effects {
                             let fx_id = fx.id;
@@ -1661,7 +1705,8 @@ impl TaktApp {
                                     "Add Auto-Tune / Pitch Correct (Key, Scale, Retune ms, Mix)",
                                 ),
                             ]
-                            .spacing(3),
+                            .spacing(3)
+                            .wrap(),
                         );
 
                         if let Some(t) = sel_track {
@@ -2414,7 +2459,7 @@ impl TaktApp {
             .padding(14)
             .width(Length::Fixed(520.0))
             .style(theme::panel_style);
-            layers = layers.push(
+            layers = layers.push(iced::widget::opaque(
                 container(card)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -2424,12 +2469,12 @@ impl TaktApp {
                         background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
                         ..Default::default()
                     }),
-            );
+            ));
         }
 
         if self.clap_browser_open {
             let has_track = self.selected_track.is_some();
-            layers = layers.push(
+            layers = layers.push(iced::widget::opaque(
                 container(clap_browser::render_clap_browser(
                     self.win_size,
                     &self.scanned_plugins,
@@ -2456,11 +2501,11 @@ impl TaktApp {
                     background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
                     ..Default::default()
                 }),
-            );
+            ));
         }
 
         if self.settings_open {
-            layers = layers.push(
+            layers = layers.push(iced::widget::opaque(
                 container(settings::render_settings(
                     self.settings_tab,
                     self.win_size,
@@ -2472,6 +2517,8 @@ impl TaktApp {
                     self.selected_mic_label(),
                     &self.layout_name_draft,
                     &self.plugin_path_draft,
+                    self.agent_bridge.as_ref().map(|h| (h.port, h.token.as_str())),
+                    self.agent_bridge_error.as_deref(),
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -2481,11 +2528,11 @@ impl TaktApp {
                     background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
                     ..Default::default()
                 }),
-            );
+            ));
         }
 
         if self.manual_open {
-            layers = layers.push(
+            layers = layers.push(iced::widget::opaque(
                 container(manual::render_manual(
                     self.win_size,
                     self.manual_section,
@@ -2503,7 +2550,7 @@ impl TaktApp {
                     background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
                     ..Default::default()
                 }),
-            );
+            ));
         }
 
         if self.pending_recovery.is_none()

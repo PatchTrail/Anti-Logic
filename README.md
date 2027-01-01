@@ -6,7 +6,19 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.7)
+## Highlights (v2.9.0-rc.8)
+
+- **Opt-In Localhost AI Agent Bridge (`Settings → Advanced / AI`)**:
+  - Loopback-only (`127.0.0.1`) Bearer-token-authenticated HTTP/1.1 JSON bridge (disabled by default, zero audio-thread overhead; CLI `--agent-port <port>` with optional `ANTI_LOGIC_AGENT_TOKEN`).
+  - Live Undo/Redo-safe endpoints: `/v1/health`, `/v1/state`, `/v1/plugins`, `/v1/kits`, `/v1/notes`, `/v1/transport`, `/v1/track/{mix,select,drum_kit,fx/add,fx/bypass,fx/param,load_fxp}`, `/v1/undo`, `/v1/redo`, `/v1/project/{save,open,new}`, and `/v1/bounce`.
+- **Piano Roll Drum Kit Picker, FX Row Wrap & Split Drum Keyboard**:
+  - Added compact `A:` / `B:` drum kit dropdowns directly in the Piano Roll toolbar when a drum track is selected.
+  - Wrapped the Track & Master FX insert button rows so `+Tune` (Auto-Tune) never clips on `1080px` windows.
+  - Wrapped modal backdrops (`Settings`, `Plugins`, `Manual`, `Recent`) with `opaque(...)` so clicks never pass through to the timeline behind open modals.
+  - Added `0` hold-modifier on the number row for pads `9–16` (great for laptop/TKL keyboards without a numpad) and opt-in **Split Drum Banks** (`Settings → Hotkeys`: number row = Bank A, numpad = Bank B simultaneously).
+- **Leaner Dev Builds**: Added `[profile.dev]` `debug = "line-tables-only"` and disabled dep debuginfo to keep `target/debug` fast and compact.
+
+### Earlier Highlights (v2.9.0-rc.7)
 
 - **Plugin Registry Cache & Auto Re-Hydration (`H12`)**:
   - Persists scanned CLAP/VST3/LV2 plugin metadata (`plugins.json` / portable `anti-logic-plugins.json`) so opening plugin projects loads external synths & effects live immediately without needing a manual rescan.

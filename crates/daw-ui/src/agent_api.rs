@@ -1,0 +1,641 @@
+//! Live `TaktApp` handlers for the opt-in localhost AI Agent Bridge (`agent_bridge.rs`).
+//! Every mutating endpoint runs directly against `self`, updates the live audio engine snapshot,
+//! respects Track Lock, and records Undo history so users can `Ctrl+Z` any agent change.
+
+use crate::agent_bridge::{AgentBridgeHandle, AgentRequest};
+use crate::*;
+use serde_json::{Value, json};
+
+const MAX_AGENT_REQUESTS_PER_TICK: usize = 16;
+
+impl TaktApp {
+    /// Start or stop the localhost bridge to match `self.app_config` (or explicit CLI override).
+    pub(crate) fn sync_agent_bridge(&mut self) {
+        if !self.app_config.agent_bridge_enabled {
+            self.agent_bridge = None;
+            self.agent_bridge_error = None;
+            return;
+        }
+        if self.app_config.agent_bridge_token.trim().is_empty() {
+            self.app_config.agent_bridge_token = config::generate_agent_token();
+            let _ = config::save_config(&self.app_config);
+        }
+        let port = self.app_config.agent_bridge_port;
+        let token = self.app_config.agent_bridge_token.clone();
+        if self
+            .agent_bridge
+            .as_ref()
+            .is_some_and(|h| h.port == port && h.token == token)
+        {
+            return;
+        }
+        self.agent_bridge = None;
+        match AgentBridgeHandle::start(port, token) {
+            Ok(h) => {
+                let bound = h.port;
+                self.agent_bridge = Some(h);
+                self.agent_bridge_error = None;
+                self.notice = format!("AI Agent Bridge listening on http://127.0.0.1:{bound}");
+            }
+            Err(e) => {
+                self.agent_bridge_error = Some(e.clone());
+                self.notice = format!("Agent bridge failed: {e}");
+            }
+        }
+    }
+
+    pub(crate) fn start_agent_bridge_cli(&mut self, port: u16, token: String) {
+        match AgentBridgeHandle::start(port, token) {
+            Ok(h) => {
+                self.agent_bridge_error = None;
+                self.agent_bridge = Some(h);
+            }
+            Err(e) => {
+                self.agent_bridge_error = Some(e.clone());
+                eprintln!("Agent bridge CLI bind failed: {e}");
+            }
+        }
+    }
+
+    pub(crate) fn poll_agent_bridge(&mut self) {
+        let mut pending = Vec::new();
+        if let Some(h) = &self.agent_bridge {
+            for _ in 0..MAX_AGENT_REQUESTS_PER_TICK {
+                match h.rx.try_recv() {
+                    Ok(req) => pending.push(req),
+                    Err(_) => break,
+                }
+            }
+        }
+        for req in pending {
+            let resp = self.dispatch_agent_request(&req);
+            let _ = req.reply.send(resp);
+        }
+    }
+
+    fn dispatch_agent_request(&mut self, req: &AgentRequest) -> (u16, Value) {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/v1/health") => (
+                200,
+                json!({
+                    "ok": true,
+                    "app": "Anti-Logic",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "project": self.project.name,
+                    "tracks": self.project.tracks.len(),
+                    "playing": self.playing,
+                    "plugins_cached": self.scanned_plugins.len(),
+                    "plugins_hydrated": self.clap_instances.len(),
+                }),
+            ),
+            ("GET", "/v1/state") => (200, self.agent_state_json()),
+            ("GET", "/v1/plugins") => {
+                let list: Vec<Value> = self
+                    .scanned_plugins
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "id": p.id,
+                            "format": format!("{:?}", p.format),
+                            "name": p.name,
+                            "vendor": p.vendor,
+                            "is_instrument": p.is_instrument,
+                        })
+                    })
+                    .collect();
+                (200, json!({ "count": list.len(), "plugins": list }))
+            }
+            ("GET", "/v1/kits") => {
+                let kits: Vec<Value> = kit_library::discover_drum_kits()
+                    .into_iter()
+                    .map(|k| json!({ "id": k.id, "name": k.name }))
+                    .collect();
+                (200, json!({ "kits": kits }))
+            }
+            ("GET", "/v1/notes") => self.agent_get_notes(&req.query),
+            ("POST", "/v1/transport") => self.agent_transport(&req.body),
+            ("POST", "/v1/track/mix") => self.agent_track_mix(&req.body),
+            ("POST", "/v1/track/select") => self.agent_track_select(&req.body),
+            ("POST", "/v1/track/drum_kit") => self.agent_track_drum_kit(&req.body),
+            ("POST", "/v1/track/fx/add") => self.agent_track_fx_add(&req.body),
+            ("POST", "/v1/track/fx/bypass") => self.agent_track_fx_bypass(&req.body),
+            ("POST", "/v1/track/fx/param") => self.agent_track_fx_param(&req.body),
+            ("POST", "/v1/track/load_fxp") => self.agent_track_load_fxp(&req.body),
+            ("POST", "/v1/notes") => self.agent_edit_notes(&req.body),
+            ("POST", "/v1/undo") => {
+                let _ = self.update(Message::Undo);
+                (200, json!({ "ok": true, "project": self.project.name }))
+            }
+            ("POST", "/v1/redo") => {
+                let _ = self.update(Message::Redo);
+                (200, json!({ "ok": true, "project": self.project.name }))
+            }
+            ("POST", "/v1/project/save") => self.agent_project_save(&req.body),
+            ("POST", "/v1/project/open") => self.agent_project_open(&req.body),
+            ("POST", "/v1/project/new") => {
+                self.force_new_project();
+                (200, json!({ "ok": true, "project": self.project.name }))
+            }
+            ("POST", "/v1/bounce") => self.agent_bounce(&req.body),
+            _ => (
+                404,
+                json!({ "error": format!("Unknown endpoint {} {}", req.method, req.path) }),
+            ),
+        }
+    }
+
+    fn agent_state_json(&self) -> Value {
+        let ph_tick = self.tempo_map.samples_to_tick(self.playhead_samples, self.sample_rate);
+        let tracks: Vec<Value> = self
+            .project
+            .tracks
+            .iter()
+            .map(|t| {
+                let inst = t.instrument.as_ref().map(|d| match &d.kind {
+                    DeviceKind::BuiltinSynth(_) => json!({ "id": d.id.0, "kind": "BuiltinSynth", "hydrated": true }),
+                    DeviceKind::DrumSampler { kit_id, kit_b_id, .. } => json!({
+                        "id": d.id.0, "kind": "DrumSampler", "kit_a": kit_id, "kit_b": kit_b_id, "hydrated": true
+                    }),
+                    DeviceKind::SoundFont { bank, program, gain_db, .. } => json!({
+                        "id": d.id.0, "kind": "SoundFont", "bank": bank, "program": program, "gain_db": gain_db, "hydrated": true
+                    }),
+                    DeviceKind::Clap { plugin_id, format, plugin_name, .. } => json!({
+                        "id": d.id.0, "kind": "Plugin", "plugin_id": plugin_id,
+                        "format": format!("{format:?}"), "name": plugin_name,
+                        "hydrated": self.clap_instances.contains_key(&d.id),
+                    }),
+                    DeviceKind::BuiltinEffect(_) => json!({ "id": d.id.0, "kind": "BuiltinEffect" }),
+                });
+                let effects: Vec<Value> = t
+                    .strip
+                    .effects
+                    .iter()
+                    .map(|fx| match &fx.kind {
+                        DeviceKind::BuiltinEffect(p) => json!({
+                            "id": fx.id.0, "kind": p.kind_name(), "bypassed": fx.bypassed, "hydrated": true
+                        }),
+                        DeviceKind::Clap { plugin_id, format, plugin_name, .. } => json!({
+                            "id": fx.id.0, "kind": "Plugin", "plugin_id": plugin_id,
+                            "format": format!("{format:?}"), "name": plugin_name,
+                            "bypassed": fx.bypassed, "hydrated": self.clap_instances.contains_key(&fx.id),
+                        }),
+                        _ => json!({ "id": fx.id.0, "bypassed": fx.bypassed }),
+                    })
+                    .collect();
+                let clips: Vec<Value> = t
+                    .clips
+                    .iter()
+                    .map(|c| match c {
+                        Clip::Midi { id, name, start, length, notes, loop_enabled, .. } => json!({
+                            "id": id.0, "kind": "Midi", "name": name, "start": start.0,
+                            "length": length.0, "note_count": notes.len(), "loop_enabled": loop_enabled
+                        }),
+                        Clip::Audio { id, name, start, source_length, loop_enabled, .. } => json!({
+                            "id": id.0, "kind": "Audio", "name": name, "start": start.0,
+                            "source_length_frames": source_length, "loop_enabled": loop_enabled
+                        }),
+                    })
+                    .collect();
+                json!({
+                    "id": t.id.0,
+                    "name": t.name,
+                    "gain_db": t.strip.gain_db,
+                    "pan": t.strip.pan,
+                    "muted": t.strip.muted,
+                    "solo": t.solo,
+                    "locked": t.locked,
+                    "instrument": inst,
+                    "effects": effects,
+                    "clips": clips,
+                    "automation_lanes": t.automation.len(),
+                })
+            })
+            .collect();
+        let master_fx: Vec<Value> = self
+            .project
+            .master
+            .effects
+            .iter()
+            .map(|fx| match &fx.kind {
+                DeviceKind::BuiltinEffect(p) => json!({ "id": fx.id.0, "kind": p.kind_name(), "bypassed": fx.bypassed }),
+                DeviceKind::Clap { plugin_id, plugin_name, .. } => json!({
+                    "id": fx.id.0, "kind": "Plugin", "plugin_id": plugin_id, "name": plugin_name,
+                    "bypassed": fx.bypassed, "hydrated": self.clap_instances.contains_key(&fx.id),
+                }),
+                _ => json!({ "id": fx.id.0, "bypassed": fx.bypassed }),
+            })
+            .collect();
+        json!({
+            "project": self.project.name,
+            "project_file": self.project_file.as_ref().map(|p| p.display().to_string()),
+            "dirty": self.dirty,
+            "bpm": self.project.tempo_map.first().map(|e| e.bpm).unwrap_or(120.0),
+            "time_sig": [self.project.time_sig.0, self.project.time_sig.1],
+            "playing": self.playing,
+            "recording": self.recording,
+            "playhead_samples": self.playhead_samples,
+            "playhead_bbt": ph_tick.format_bbt(self.project.time_sig),
+            "loop_enabled": self.project.loop_enabled,
+            "loop_start": self.project.loop_start.0,
+            "loop_end": self.project.loop_end.0,
+            "selected_track": self.selected_track.map(|id| id.0),
+            "selected_clip": self.selected_clip.map(|id| id.0),
+            "peak_l": self.peak_l,
+            "peak_r": self.peak_r,
+            "cpu_load": self.cpu_load,
+            "xruns": self.xruns,
+            "master": {
+                "gain_db": self.project.master.gain_db,
+                "pan": self.project.master.pan,
+                "muted": self.project.master.muted,
+                "effects": master_fx,
+            },
+            "tracks": tracks,
+        })
+    }
+
+    fn agent_get_notes(&self, query: &HashMap<String, String>) -> (u16, Value) {
+        let Some(tid) = query.get("track_id").and_then(|s| s.parse::<u64>().ok()).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric query param 'track_id'" }));
+        };
+        let Some(track) = self.project.tracks.iter().find(|t| t.id == tid) else {
+            return (404, json!({ "error": "Track not found" }));
+        };
+        let cid_opt = query.get("clip_id").and_then(|s| s.parse::<u64>().ok()).map(ClipId);
+        let clip = if let Some(cid) = cid_opt {
+            track.clips.iter().find(|c| c.id() == cid)
+        } else {
+            track.clips.first()
+        };
+        let Some(Clip::Midi { id, name, notes, .. }) = clip else {
+            return (404, json!({ "error": "MIDI clip not found" }));
+        };
+        let list: Vec<Value> = notes
+            .iter()
+            .map(|n| json!({ "id": n.id.0, "pitch": n.pitch, "start": n.start.0, "length": n.length.0, "velocity": n.velocity, "muted": n.muted }))
+            .collect();
+        (200, json!({ "track_id": tid.0, "clip_id": id.0, "name": name, "notes": list }))
+    }
+
+    fn agent_transport(&mut self, body: &Value) -> (u16, Value) {
+        let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+        match action {
+            "play" => {
+                if !self.playing {
+                    let _ = self.update(Message::TogglePlay);
+                }
+            }
+            "stop" => {
+                let _ = self.update(Message::Stop);
+            }
+            "seek" => {
+                let samples = if let Some(s) = body.get("samples").and_then(Value::as_u64) {
+                    s
+                } else if let Some(tick) = body.get("tick").and_then(Value::as_i64) {
+                    self.tempo_map.tick_to_samples(Tick(tick.max(0)), self.sample_rate)
+                } else {
+                    return (400, json!({ "error": "seek requires 'samples' or 'tick'" }));
+                };
+                self.playhead_samples = samples;
+                if let Some(a) = &mut self.audio {
+                    a.send_transport(TransportCmd::Seek(samples));
+                }
+            }
+            "bpm" => {
+                let Some(bpm) = body.get("bpm").and_then(Value::as_f64) else {
+                    return (400, json!({ "error": "Missing numeric 'bpm'" }));
+                };
+                let before = self.project.clone();
+                let clamped = bpm.clamp(20.0, 400.0);
+                if let Some(ev) = self.project.tempo_map.first_mut() {
+                    ev.bpm = clamped;
+                } else {
+                    self.project.tempo_map.push(TempoEvent::new(Tick::ZERO, clamped));
+                }
+                self.bpm_draft = format!("{clamped:.0}");
+                self.tempo_map = self.project.build_tempo_map();
+                self.commit_edit("Set BPM", before);
+            }
+            "loop" => {
+                let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(self.project.loop_enabled);
+                let before = self.project.clone();
+                self.project.loop_enabled = enabled;
+                if let Some(s) = body.get("start").and_then(Value::as_i64) {
+                    self.project.loop_start = Tick(s.max(0));
+                }
+                if let Some(e) = body.get("end").and_then(Value::as_i64) {
+                    self.project.loop_end = Tick(e.max(self.project.loop_start.0 + 1));
+                }
+                self.commit_edit("Set Loop", before);
+            }
+            "metronome" => {
+                let on = body.get("enabled").and_then(Value::as_bool).unwrap_or(!self.metronome_on);
+                self.metronome_on = on;
+                if let Some(a) = &mut self.audio {
+                    a.send_transport(TransportCmd::SetMetronome(on));
+                }
+            }
+            _ => return (400, json!({ "error": format!("Unsupported transport action '{action}'") })),
+        }
+        (200, json!({ "ok": true, "playing": self.playing, "playhead_samples": self.playhead_samples }))
+    }
+
+    fn agent_track_select(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        if !self.project.tracks.iter().any(|t| t.id == tid) {
+            return (404, json!({ "error": "Track not found" }));
+        }
+        self.selected_track = Some(tid);
+        if let Some(cid) = body.get("clip_id").and_then(Value::as_u64).map(ClipId) {
+            self.selected_clip = Some(cid);
+        } else {
+            self.selected_clip = self
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .and_then(|t| t.clips.first())
+                .map(|c| c.id());
+        }
+        self.sync_drafts();
+        (200, json!({ "ok": true, "selected_track": tid.0, "selected_clip": self.selected_clip.map(|c| c.0) }))
+    }
+
+    fn agent_track_mix(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        let Some(idx) = self.project.tracks.iter().position(|t| t.id == tid) else {
+            return (404, json!({ "error": "Track not found" }));
+        };
+        let unlocking = body.get("locked").and_then(Value::as_bool) == Some(false);
+        if self.project.tracks[idx].locked && !unlocking {
+            // Allow mute/solo toggle even when locked? Respect strict lock semantics for edits.
+            if body.get("gain_db").is_some() || body.get("pan").is_some() || body.get("name").is_some() {
+                return (423, json!({ "error": "Track is locked — pass locked:false to unlock first" }));
+            }
+        }
+        let before = self.project.clone();
+        let t = &mut self.project.tracks[idx];
+        if let Some(g) = body.get("gain_db").and_then(Value::as_f64) {
+            t.strip.gain_db = (g as f32).clamp(-48.0, 6.0);
+        }
+        if let Some(p) = body.get("pan").and_then(Value::as_f64) {
+            t.strip.pan = (p as f32).clamp(-1.0, 1.0);
+        }
+        if let Some(m) = body.get("muted").and_then(Value::as_bool) {
+            t.strip.muted = m;
+        }
+        if let Some(s) = body.get("solo").and_then(Value::as_bool) {
+            t.solo = s;
+        }
+        if let Some(l) = body.get("locked").and_then(Value::as_bool) {
+            t.locked = l;
+        }
+        if let Some(nm) = body.get("name").and_then(Value::as_str) {
+            t.name = nm.to_string();
+        }
+        self.sync_drafts();
+        self.commit_edit("Agent Mix", before);
+        (200, json!({ "ok": true, "track_id": tid.0 }))
+    }
+
+    fn agent_track_drum_kit(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        let Some(kit_id) = body.get("kit_id").and_then(Value::as_str) else {
+            return (400, json!({ "error": "Missing 'kit_id'" }));
+        };
+        if self.is_track_locked(tid) {
+            return (423, json!({ "error": "Track is locked" }));
+        }
+        let bank_b = matches!(body.get("bank").and_then(Value::as_str), Some("B" | "b"));
+        self.selected_track = Some(tid);
+        let _ = self.update(Message::SelectDrumBankKit {
+            bank_b,
+            kit_id: kit_id.to_string(),
+        });
+        (200, json!({ "ok": true, "track_id": tid.0, "bank": if bank_b { "B" } else { "A" }, "kit_id": kit_id }))
+    }
+
+    fn agent_track_fx_add(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        if self.is_track_locked(tid) {
+            return (423, json!({ "error": "Track is locked" }));
+        }
+        let kind = body.get("kind").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+        let params = match kind.as_str() {
+            "filter" => EffectParams::default_filter(),
+            "eq" => EffectParams::default_eq(),
+            "comp" | "compressor" => EffectParams::default_compressor(),
+            "delay" => EffectParams::default_delay(),
+            "reverb" => EffectParams::default_reverb(),
+            "drive" => EffectParams::default_drive(),
+            "tune" | "pitch_correct" | "autotune" => EffectParams::default_pitch_correct(),
+            _ => return (400, json!({ "error": format!("Unknown effect kind '{kind}'") })),
+        };
+        self.selected_track = Some(tid);
+        let _ = self.update(Message::AddBuiltinEffect(params));
+        let dev_id = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.id == tid)
+            .and_then(|t| t.strip.effects.last())
+            .map(|d| d.id.0);
+        (200, json!({ "ok": true, "device_id": dev_id, "kind": kind }))
+    }
+
+    fn agent_track_fx_bypass(&mut self, body: &Value) -> (u16, Value) {
+        let Some(did) = body.get("device_id").and_then(Value::as_u64).map(DeviceId) else {
+            return (400, json!({ "error": "Missing numeric 'device_id'" }));
+        };
+        if self.track_of_device(did).is_some_and(|tid| self.is_track_locked(tid)) {
+            return (423, json!({ "error": "Track is locked" }));
+        }
+        let _ = self.update(Message::ToggleEffectBypass(did));
+        (200, json!({ "ok": true, "device_id": did.0 }))
+    }
+
+    fn agent_track_fx_param(&mut self, body: &Value) -> (u16, Value) {
+        let Some(did) = body.get("device_id").and_then(Value::as_u64).map(DeviceId) else {
+            return (400, json!({ "error": "Missing numeric 'device_id'" }));
+        };
+        let Some(pid) = body.get("param_id").and_then(Value::as_u64) else {
+            return (400, json!({ "error": "Missing numeric 'param_id'" }));
+        };
+        let Some(val) = body.get("value").and_then(Value::as_f64) else {
+            return (400, json!({ "error": "Missing numeric 'value'" }));
+        };
+        if self.track_of_device(did).is_some_and(|tid| self.is_track_locked(tid)) {
+            return (423, json!({ "error": "Track is locked" }));
+        }
+        let _ = self.update(Message::EffectParamChanged(did, pid as u32, val as f32));
+        (200, json!({ "ok": true, "device_id": did.0, "param_id": pid, "value": val }))
+    }
+
+    fn agent_track_load_fxp(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        let Some(path_str) = body.get("fxp_path").and_then(Value::as_str) else {
+            return (400, json!({ "error": "Missing 'fxp_path'" }));
+        };
+        if self.is_track_locked(tid) {
+            return (423, json!({ "error": "Track is locked" }));
+        }
+        let raw = match std::fs::read(path_str) {
+            Ok(b) => b,
+            Err(e) => return (400, json!({ "error": format!("Failed to read .fxp: {e}") })),
+        };
+        let Some(pos) = raw.windows(4).position(|w| w == b"sub3") else {
+            return (400, json!({ "error": "Not a Surge XT .fxp (missing sub3 chunk)" }));
+        };
+        let chunk = raw[pos..].to_vec();
+        let before = self.project.clone();
+        let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) else {
+            return (404, json!({ "error": "Track not found" }));
+        };
+        let Some(inst) = &mut t.instrument else {
+            return (400, json!({ "error": "Track has no instrument" }));
+        };
+        let dev_id = inst.id;
+        let DeviceKind::Clap { ref plugin_id, ref mut state, .. } = inst.kind else {
+            return (400, json!({ "error": "Track instrument is not an external plugin" }));
+        };
+        if plugin_id != "org.surge-synth-team.surge-xt" {
+            return (400, json!({ "error": format!("Expected Surge XT, got {plugin_id}") }));
+        }
+        *state = chunk;
+        self.clap_instances.remove(&dev_id);
+        let restored = self.rehydrate_missing_clap_devices();
+        self.commit_edit("Load FXP Patch", before);
+        (200, json!({ "ok": true, "track_id": tid.0, "bytes": raw.len() - pos, "restored": restored }))
+    }
+
+    fn agent_edit_notes(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        if self.is_track_locked(tid) {
+            return (423, json!({ "error": "Track is locked" }));
+        }
+        let op = body.get("op").and_then(Value::as_str).unwrap_or("add");
+        let cid_opt = body.get("clip_id").and_then(Value::as_u64).map(ClipId);
+        let before = self.project.clone();
+        let Some(track) = self.project.tracks.iter_mut().find(|t| t.id == tid) else {
+            return (404, json!({ "error": "Track not found" }));
+        };
+        let clip_idx = if let Some(cid) = cid_opt {
+            track.clips.iter().position(|c| c.id() == cid)
+        } else {
+            track.clips.first().map(|_| 0)
+        };
+        let Some(ci) = clip_idx else {
+            return (404, json!({ "error": "Clip not found" }));
+        };
+        let Clip::Midi { notes, .. } = &mut track.clips[ci] else {
+            return (400, json!({ "error": "Target clip is not MIDI" }));
+        };
+        match op {
+            "clear" => notes.clear(),
+            "add" | "replace" => {
+                if op == "replace" {
+                    notes.clear();
+                }
+                let Some(arr) = body.get("notes").and_then(Value::as_array) else {
+                    return (400, json!({ "error": "Missing 'notes' array" }));
+                };
+                for item in arr {
+                    let pitch = item.get("pitch").and_then(Value::as_u64).unwrap_or(60).min(127) as u8;
+                    let start = item.get("start").and_then(Value::as_i64).unwrap_or(0).max(0);
+                    let length = item.get("length").and_then(Value::as_i64).unwrap_or(480).max(1);
+                    let vel = item.get("velocity").and_then(Value::as_u64).unwrap_or(100).clamp(1, 127) as u8;
+                    notes.push(MidiNote {
+                        id: self.ids.note(),
+                        pitch,
+                        start: Tick(start),
+                        length: Tick(length),
+                        velocity: vel,
+                        muted: item.get("muted").and_then(Value::as_bool).unwrap_or(false),
+                    });
+                }
+                notes.sort_by_key(|n| (n.start, n.pitch));
+            }
+            _ => return (400, json!({ "error": format!("Unknown notes op '{op}'") })),
+        }
+        let count = notes.len();
+        self.commit_edit("Agent Edit Notes", before);
+        (200, json!({ "ok": true, "note_count": count }))
+    }
+
+    fn agent_project_save(&mut self, body: &Value) -> (u16, Value) {
+        self.capture_all_clap_states();
+        let target = body
+            .get("path")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .or_else(|| self.project_file.clone());
+        let Some(path) = target else {
+            return (400, json!({ "error": "Project has no path yet — pass 'path'" }));
+        };
+        match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
+            Ok(saved_path) => {
+                self.project_file = Some(saved_path.clone());
+                self.dirty = false;
+                let _ = project_io::clear_recovery(&project_io::default_autosave_dir());
+                (200, json!({ "ok": true, "path": saved_path.display().to_string() }))
+            }
+            Err(e) => (500, json!({ "error": e })),
+        }
+    }
+
+    fn agent_project_open(&mut self, body: &Value) -> (u16, Value) {
+        let Some(path) = body.get("path").and_then(Value::as_str) else {
+            return (400, json!({ "error": "Missing 'path'" }));
+        };
+        self.load_folder(std::path::Path::new(path));
+        (200, json!({ "ok": true, "project": self.project.name }))
+    }
+
+    fn agent_bounce(&mut self, body: &Value) -> (u16, Value) {
+        let Some(out_path) = body.get("output_path").and_then(Value::as_str) else {
+            return (400, json!({ "error": "Missing 'output_path'" }));
+        };
+        self.capture_all_clap_states();
+        self.ensure_plugins_for_bounce();
+        match audio_files::bounce_project_to_wav(
+            &self.project,
+            &self.audio_assets,
+            &self.soundfonts,
+            &self.device_latencies,
+            &self.scanned_plugins,
+            std::path::Path::new(out_path),
+            self.sample_rate,
+            2.0,
+        ) {
+            Ok(rep) => {
+                let peak_db = if rep.peak > 1e-5 { 20.0 * rep.peak.log10() } else { -100.0 };
+                let rms_db = if rep.rms > 1e-5 { 20.0 * rep.rms.log10() } else { -100.0 };
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "output_path": out_path,
+                        "frames": rep.frames,
+                        "sample_rate": rep.sample_rate,
+                        "duration_s": rep.frames as f64 / rep.sample_rate as f64,
+                        "peak_db": peak_db,
+                        "rms_db": rms_db,
+                    }),
+                )
+            }
+            Err(e) => (500, json!({ "error": e })),
+        }
+    }
+}

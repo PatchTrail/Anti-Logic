@@ -89,6 +89,10 @@ pub struct AppConfig {
     pub mic_input_gain_db: f32,
     pub mic_latency_offset_ms: f32,
     pub onboarding_complete: bool,
+    pub drum_split_numpad_banks: bool,
+    pub agent_bridge_enabled: bool,
+    pub agent_bridge_port: u16,
+    pub agent_bridge_token: String,
     pub keys_strip_open: bool,
     pub looper_open: bool,
     pub default_looper_bars: u8,
@@ -123,6 +127,10 @@ impl Default for AppConfig {
             mic_input_gain_db: 0.0,
             mic_latency_offset_ms: 0.0,
             onboarding_complete: false,
+            drum_split_numpad_banks: false,
+            agent_bridge_enabled: false,
+            agent_bridge_port: 47890,
+            agent_bridge_token: String::new(),
             keys_strip_open: true,
             looper_open: false,
             default_looper_bars: 4,
@@ -131,6 +139,14 @@ impl Default for AppConfig {
             saved_layouts: Vec::new(),
         }
     }
+}
+
+/// Generate a 128-bit random hex token using std's OS-seeded `RandomState` (zero extra deps).
+pub fn generate_agent_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let s1 = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let s2 = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{s1:016x}{s2:016x}")
 }
 
 pub fn config_path() -> Option<PathBuf> {

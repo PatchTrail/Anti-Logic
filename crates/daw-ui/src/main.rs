@@ -2,6 +2,8 @@
 //! (timeline with cached layers & inline M/S, auto-framed piano roll + drum lanes,
 //! automation curves, instrument & FX smart controls, CLAP & VST3 hosting, atomic project I/O).
 
+mod agent_api;
+mod agent_bridge;
 mod app_canvas;
 mod app_devices;
 mod app_io;
@@ -181,6 +183,8 @@ struct TaktApp {
     soundfonts: HashMap<AssetId, Arc<rustysynth::SoundFont>>,
     scanned_plugins: Vec<ScannedPlugin>,
     plugin_scan_rx: Option<std::sync::mpsc::Receiver<(Vec<ScannedPlugin>, usize)>>,
+    agent_bridge: Option<agent_bridge::AgentBridgeHandle>,
+    agent_bridge_error: Option<String>,
     clap_instances: HashMap<DeviceId, HostedPlugin>,
     clap_params: HashMap<DeviceId, Vec<ClapParamInfo>>,
     device_latencies: HashMap<DeviceId, u32>,
@@ -206,6 +210,10 @@ impl TaktApp {
     }
 
     fn new_with_open(open_folder: Option<PathBuf>) -> Self {
+        Self::new_with_options(open_folder, None)
+    }
+
+    fn new_with_options(open_folder: Option<PathBuf>, cli_agent_port: Option<u16>) -> Self {
         let app_config = config::load_config();
         let project = Project::new_starter();
         let ids = project.next_id_gen();
@@ -265,6 +273,8 @@ impl TaktApp {
             .as_deref()
             .map(neural_models::scan_models_dir)
             .unwrap_or_default();
+        let mut kb = TypingKeyboard::default();
+        kb.split_numpad_banks = app_config.drum_split_numpad_banks;
         let mut app = Self {
             project,
             project_folder: None,
@@ -272,7 +282,7 @@ impl TaktApp {
             ids,
             undo: UndoStack::new(),
             audio,
-            kb: TypingKeyboard::default(),
+            kb,
             playing: false,
             recording: false,
             playhead_samples: 0,
@@ -367,6 +377,8 @@ impl TaktApp {
             soundfonts: HashMap::new(),
             scanned_plugins: config::load_plugin_cache(),
             plugin_scan_rx: None,
+            agent_bridge: None,
+            agent_bridge_error: None,
             clap_instances: HashMap::new(),
             clap_params: HashMap::new(),
             device_latencies: HashMap::new(),
@@ -399,6 +411,15 @@ impl TaktApp {
         }
         if app.scanned_plugins.is_empty() && audio_files::has_active_external_plugins(&app.project) {
             app.start_plugin_scan();
+        }
+        if let Some(port) = cli_agent_port {
+            let tok = std::env::var("ANTI_LOGIC_AGENT_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(config::generate_agent_token);
+            app.start_agent_bridge_cli(port, tok);
+        } else {
+            app.sync_agent_bridge();
         }
         app.auto_frame_piano_roll();
         app
@@ -1695,6 +1716,30 @@ impl TaktApp {
             }
             Message::SetThemePreset(preset) => self.set_theme_preset(preset),
             Message::SetStartupMode(mode) => self.set_startup_mode(mode),
+            Message::ToggleSplitNumpadBanks => {
+                self.app_config.drum_split_numpad_banks = !self.app_config.drum_split_numpad_banks;
+                self.kb.split_numpad_banks = self.app_config.drum_split_numpad_banks;
+                let _ = config::save_config(&self.app_config);
+                self.notice = if self.kb.split_numpad_banks {
+                    "Drum split mode ON: Number row = Bank A, Numpad = Bank B (hold 0 or Shift for pads 9–16)".into()
+                } else {
+                    "Drum split mode OFF: Number row & Numpad play active bank (hold 0, Numpad . or Shift for pads 9–16)".into()
+                };
+            }
+            Message::ToggleAgentBridge => {
+                self.app_config.agent_bridge_enabled = !self.app_config.agent_bridge_enabled;
+                if self.app_config.agent_bridge_enabled && self.app_config.agent_bridge_token.trim().is_empty() {
+                    self.app_config.agent_bridge_token = config::generate_agent_token();
+                }
+                let _ = config::save_config(&self.app_config);
+                self.sync_agent_bridge();
+            }
+            Message::RegenerateAgentToken => {
+                self.app_config.agent_bridge_token = config::generate_agent_token();
+                let _ = config::save_config(&self.app_config);
+                self.sync_agent_bridge();
+                self.notice = "Generated a new AI Agent Bridge bearer token".into();
+            }
             Message::ImportMidiFile => self.import_midi_dialog(),
             Message::ExportMidiFile => self.export_midi_dialog(),
             Message::BounceStems => self.bounce_stems_dialog(),
@@ -2003,6 +2048,11 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    let cli_agent_port = args
+        .iter()
+        .position(|a| a == "--agent-port")
+        .and_then(|pos| args.get(pos + 1))
+        .and_then(|s| s.parse::<u16>().ok());
     let open_folder = args
         .iter()
         .position(|a| a == "--open")
@@ -2032,7 +2082,7 @@ fn main() -> iced::Result {
     }
 
     iced::application(
-        move || TaktApp::new_with_open(open_folder.clone()),
+        move || TaktApp::new_with_options(open_folder.clone(), cli_agent_port),
         TaktApp::update,
         TaktApp::view,
     )

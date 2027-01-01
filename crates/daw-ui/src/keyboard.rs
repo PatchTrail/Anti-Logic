@@ -16,7 +16,8 @@ pub enum KeyAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrumKeyAction {
-    TriggerPad(u8), // Pad index 0..=15
+    /// `bank_b_override`: `None` uses active bank; `Some(false)` forces Bank A; `Some(true)` forces Bank B.
+    TriggerPad { pad: u8, bank_b_override: Option<bool> },
     ToggleKit,
     None,
 }
@@ -26,6 +27,9 @@ pub struct TypingKeyboard {
     pub velocity: u8,          // 1..=127 (default 100)
     pub enabled: bool,         // Disabled when typing inside a text field
     pub numpad_dot_held: bool, // Hold modifier on Linux so Numpad '.' + 1-8 triggers Pads 9-16
+    pub digit_zero_held: bool, // Hold '0' on number row to shift 1-8 -> Pads 9-16 (no numpad needed!)
+    pub numpad_zero_held: bool,
+    pub split_numpad_banks: bool, // Opt-in: number row = Bank A, numpad = Bank B simultaneously
     held: HashMap<Code, u8>,
 }
 
@@ -36,6 +40,9 @@ impl Default for TypingKeyboard {
             velocity: 100,
             enabled: true,
             numpad_dot_held: false,
+            digit_zero_held: false,
+            numpad_zero_held: false,
+            split_numpad_banks: false,
             held: HashMap::new(),
         }
     }
@@ -116,19 +123,30 @@ impl TypingKeyboard {
         KeyAction::None
     }
 
-    /// Update hold-modifier state (`Numpad .`). Returns `true` if the event was consumed.
+    /// Update hold-modifier state (`0`, `Numpad 0`, `Numpad .`). Returns `true` if consumed.
     pub fn track_drum_modifier(&mut self, physical: Physical, pressed: bool) -> bool {
-        if matches!(physical, Physical::Code(Code::NumpadDecimal)) {
-            self.numpad_dot_held = pressed;
-            return true;
+        match physical {
+            Physical::Code(Code::NumpadDecimal) => {
+                self.numpad_dot_held = pressed;
+                true
+            }
+            Physical::Code(Code::Digit0) => {
+                self.digit_zero_held = pressed;
+                true
+            }
+            Physical::Code(Code::Numpad0) => {
+                self.numpad_zero_held = pressed;
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     /// Map drum-pad shortcut keys on Drum tracks:
-    /// - `1–8` / `Numpad 1–8` -> Pads `1–8` (`0..=7`)
-    /// - `Shift + 1–8` or holding `Numpad .` + `1–8` / `Numpad 1–8` -> Pads `9–16` (`8..=15`)
-    /// - `9` / `Numpad 9` -> toggle Acoustic <-> Electronic kit
+    /// - Default: `1–8` / `Numpad 1–8` -> Pads `1–8`; hold `0`, `Numpad 0`, `Numpad .`, or `Shift` -> Pads `9–16`.
+    /// - Split-bank mode (`split_numpad_banks = true`): number row plays Bank A (`0` / `Shift` -> `9–16`),
+    ///   numpad plays Bank B (`Numpad 0` / `Numpad .` / `Shift` -> `9–16`) simultaneously.
+    /// - `9` / `Numpad 9` -> toggle Bank A <-> Bank B.
     /// - `F1–F9` remain intentionally unmapped.
     pub fn handle_drum_press(
         &self,
@@ -142,25 +160,45 @@ impl TypingKeyboard {
         let Physical::Code(code) = physical else {
             return DrumKeyAction::None;
         };
-        let base = match code {
-            Code::Digit1 | Code::Numpad1 => 0,
-            Code::Digit2 | Code::Numpad2 => 1,
-            Code::Digit3 | Code::Numpad3 => 2,
-            Code::Digit4 | Code::Numpad4 => 3,
-            Code::Digit5 | Code::Numpad5 => 4,
-            Code::Digit6 | Code::Numpad6 => 5,
-            Code::Digit7 | Code::Numpad7 => 6,
-            Code::Digit8 | Code::Numpad8 => 7,
+        let (base, is_numpad) = match code {
+            Code::Digit1 => (0, false),
+            Code::Digit2 => (1, false),
+            Code::Digit3 => (2, false),
+            Code::Digit4 => (3, false),
+            Code::Digit5 => (4, false),
+            Code::Digit6 => (5, false),
+            Code::Digit7 => (6, false),
+            Code::Digit8 => (7, false),
+            Code::Numpad1 => (0, true),
+            Code::Numpad2 => (1, true),
+            Code::Numpad3 => (2, true),
+            Code::Numpad4 => (3, true),
+            Code::Numpad5 => (4, true),
+            Code::Numpad6 => (5, true),
+            Code::Numpad7 => (6, true),
+            Code::Numpad8 => (7, true),
             Code::Digit9 | Code::Numpad9 => return DrumKeyAction::ToggleKit,
             _ => return DrumKeyAction::None,
         };
-        let idx = base + if shift_held || self.numpad_dot_held { 8 } else { 0 };
-        DrumKeyAction::TriggerPad(idx)
+        let upper = if self.split_numpad_banks {
+            if is_numpad {
+                shift_held || self.numpad_dot_held || self.numpad_zero_held
+            } else {
+                shift_held || self.digit_zero_held
+            }
+        } else {
+            shift_held || self.numpad_dot_held || self.digit_zero_held || self.numpad_zero_held
+        };
+        let pad = base + if upper { 8 } else { 0 };
+        let bank_b_override = self.split_numpad_banks.then_some(is_numpad);
+        DrumKeyAction::TriggerPad { pad, bank_b_override }
     }
 
     /// Clear all held keys (and hold modifiers) and return every pitch that needs an explicit NoteOff.
     pub fn release_all(&mut self) -> Vec<u8> {
         self.numpad_dot_held = false;
+        self.digit_zero_held = false;
+        self.numpad_zero_held = false;
         self.held.drain().map(|(_, p)| p).collect()
     }
 
@@ -239,22 +277,41 @@ mod tests {
     }
 
     #[test]
-    fn drum_mapping_supports_shift_and_numpad_dot_and_unmaps_f_keys() {
+    fn drum_mapping_supports_shift_zero_numpad_split_and_unmaps_f_keys() {
         let mut kb = TypingKeyboard::default();
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), false, false), DrumKeyAction::TriggerPad(0));
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad8), false, false), DrumKeyAction::TriggerPad(7));
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), true, false), DrumKeyAction::TriggerPad(8));
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit8), true, false), DrumKeyAction::TriggerPad(15));
+        let pad = |p, ov| DrumKeyAction::TriggerPad { pad: p, bank_b_override: ov };
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), false, false), pad(0, None));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad8), false, false), pad(7, None));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), true, false), pad(8, None));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit8), true, false), pad(15, None));
         assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit9), false, false), DrumKeyAction::ToggleKit);
         assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad9), false, false), DrumKeyAction::ToggleKit);
         // Repeat ignored
         assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), false, true), DrumKeyAction::None);
-        // Hold Numpad '.' -> bank 9-16 even without Shift (avoids Linux Shift+NumLock quirks)
+        // Hold Numpad '.' -> pads 9-16 even without Shift (avoids Linux Shift+NumLock quirks)
         assert!(kb.track_drum_modifier(Physical::Code(Code::NumpadDecimal), true));
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad1), false, false), DrumKeyAction::TriggerPad(8));
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad8), false, false), DrumKeyAction::TriggerPad(15));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad1), false, false), pad(8, None));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad8), false, false), pad(15, None));
         assert!(kb.track_drum_modifier(Physical::Code(Code::NumpadDecimal), false));
-        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad1), false, false), DrumKeyAction::TriggerPad(0));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad1), false, false), pad(0, None));
+        // Hold '0' on number row -> pads 9-16 (helps keyboards without a numpad!)
+        assert!(kb.track_drum_modifier(Physical::Code(Code::Digit0), true));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), false, false), pad(8, None));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit8), false, false), pad(15, None));
+        assert!(kb.track_drum_modifier(Physical::Code(Code::Digit0), false));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), false, false), pad(0, None));
+        // Opt-in split-bank mode: number row = Bank A, numpad = Bank B simultaneously
+        kb.split_numpad_banks = true;
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit1), false, false), pad(0, Some(false)));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad1), false, false), pad(0, Some(true)));
+        assert!(kb.track_drum_modifier(Physical::Code(Code::Digit0), true));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit2), false, false), pad(9, Some(false)));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad2), false, false), pad(1, Some(true)));
+        assert!(kb.track_drum_modifier(Physical::Code(Code::Digit0), false));
+        assert!(kb.track_drum_modifier(Physical::Code(Code::Numpad0), true));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Numpad3), false, false), pad(10, Some(true)));
+        assert_eq!(kb.handle_drum_press(Physical::Code(Code::Digit3), false, false), pad(2, Some(false)));
+        assert!(kb.track_drum_modifier(Physical::Code(Code::Numpad0), false));
         // F1-F9 stay strictly unmapped
         for fkey in [
             Code::F1, Code::F2, Code::F3, Code::F4, Code::F5,

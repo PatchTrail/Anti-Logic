@@ -885,8 +885,8 @@ impl TaktApp {
                             DrumKeyAction::ToggleKit => {
                                 return self.update(Message::ToggleDrumBank);
                             }
-                            DrumKeyAction::TriggerPad(idx) => {
-                                let bank_b = self.effective_drum_bank_b();
+                            DrumKeyAction::TriggerPad { pad: idx, bank_b_override } => {
+                                let bank_b = bank_b_override.unwrap_or_else(|| self.effective_drum_bank_b());
                                 let pitch = (if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE }) + idx;
                                 let pad_name = self.selected_track.and_then(|tid| {
                                     self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
@@ -1060,6 +1060,8 @@ impl TaktApp {
                 }
                 // Poll live microphone peak meter and drain recording ring buffer off the RT thread.
                 self.poll_mic_tick();
+                // Drain opt-in localhost AI Agent Bridge requests onto the UI thread.
+                self.poll_agent_bridge();
                 // Poll out-of-process background plugin scan without blocking the UI thread.
                 if let Some(rx) = &self.plugin_scan_rx {
                     match rx.try_recv() {

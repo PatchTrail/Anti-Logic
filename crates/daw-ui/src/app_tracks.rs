@@ -22,7 +22,7 @@ fn unique_track_name(tracks: &[Track], base: &str) -> String {
 }
 
 impl TaktApp {
-    fn track_of_device(&self, dev_id: DeviceId) -> Option<TrackId> {
+    pub(crate) fn track_of_device(&self, dev_id: DeviceId) -> Option<TrackId> {
         self.project.tracks.iter().find_map(|t| {
             let on_inst = t.instrument.as_ref().is_some_and(|d| d.id == dev_id);
             let on_fx = t.strip.effects.iter().any(|d| d.id == dev_id);

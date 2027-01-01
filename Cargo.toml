@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.9.0-rc.7"
+version = "2.9.0-rc.8"
 edition = "2024"
 license = "MIT"
 authors = ["PatchTrail"]
@@ -57,6 +57,12 @@ daw-core = { path = "crates/daw-core" }
 daw-engine = { path = "crates/daw-engine" }
 daw-audio = { path = "crates/daw-audio" }
 daw-plugins = { path = "crates/daw-plugins" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

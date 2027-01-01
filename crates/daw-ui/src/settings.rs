@@ -21,6 +21,8 @@ pub(crate) fn render_settings<'a>(
     selected_mic: String,
     layout_name_draft: &'a str,
     plugin_path_draft: &'a str,
+    agent_live: Option<(u16, &'a str)>,
+    agent_error: Option<&'a str>,
 ) -> Element<'a, Message> {
     let header = row![
         icon(IconKind::SmartControls, 15.0, theme::LCD_TEAL),
@@ -316,10 +318,25 @@ pub(crate) fn render_settings<'a>(
             .align_y(Alignment::Center),
         );
     }
-    let keymap_card = container(keymap_col)
-        .padding(10)
-        .width(Length::Fill)
-        .style(theme::card_style);
+    let keymap_card = container(
+        keymap_col.push(
+            row![
+                text("Split drum banks: Number row = Bank A, Numpad = Bank B (hold 0/Shift for pads 9–16)")
+                    .size(9.5)
+                    .color(theme::TEXT_SECONDARY)
+                    .width(Length::Fill),
+                button(text(if cfg.drum_split_numpad_banks { "On" } else { "Off" }).size(9.5))
+                    .style(theme::btn_cycle(cfg.drum_split_numpad_banks))
+                    .padding([3, 10])
+                    .on_press(Message::ToggleSplitNumpadBanks),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::card_style);
 
     let models_dir_lbl = cfg
         .neural_models_dir
@@ -402,6 +419,58 @@ pub(crate) fn render_settings<'a>(
             .size(9.0)
             .color(theme::TEXT_MUTED),
     );
+    let agent_status = match (agent_live, agent_error) {
+        (Some((port, _)), _) => format!("Listening on http://127.0.0.1:{port} (loopback only)"),
+        (None, Some(err)) => format!("Error: {err}"),
+        (None, None) => "Disabled (opt-in localhost HTTP/JSON bridge)".into(),
+    };
+    let token_preview = agent_live
+        .map(|(_, t)| t.to_string())
+        .or_else(|| (!cfg.agent_bridge_token.is_empty()).then(|| cfg.agent_bridge_token.clone()))
+        .unwrap_or_else(|| "(generated when enabled)".into());
+    let agent_card = container(
+        column![
+            row![
+                text("AI AGENT BRIDGE (LOCALHOST 127.0.0.1 ONLY · UNDO-SAFE)").size(10).color(theme::LCD_TEAL),
+                space::horizontal(),
+                button(text("Regenerate Token").size(9.5))
+                    .style(theme::btn_neutral)
+                    .padding([3, 7])
+                    .on_press(Message::RegenerateAgentToken),
+                button(text(if agent_live.is_some() { "Disable" } else { "Enable" }).size(9.5))
+                    .style(theme::btn_cycle(agent_live.is_some()))
+                    .padding([3, 10])
+                    .on_press(Message::ToggleAgentBridge),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+            text(agent_status)
+                .size(9.5)
+                .color(if agent_live.is_some() {
+                    theme::ACCENT_GREEN
+                } else if agent_error.is_some() {
+                    theme::ACCENT_RED
+                } else {
+                    theme::TEXT_SECONDARY
+                }),
+            row![
+                text("Bearer Token:").size(9.5).color(theme::TEXT_MUTED),
+                container(text(token_preview).size(9.0).font(iced::Font::MONOSPACE).color(theme::LCD_TEAL))
+                    .padding([2, 6])
+                    .style(theme::lcd_style),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text("Endpoints: /v1/health, /v1/state, /v1/plugins, /v1/kits, /v1/notes, /v1/transport, /v1/track/{mix,select,drum_kit,fx/*,load_fxp}, /v1/undo, /v1/redo, /v1/project/*, /v1/bounce")
+                .size(8.5)
+                .color(theme::TEXT_MUTED),
+        ]
+        .spacing(5),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::card_style);
+
     let models_card = container(models_col)
         .padding(10)
         .width(Length::Fill)
@@ -412,14 +481,14 @@ pub(crate) fn render_settings<'a>(
         crate::types::SettingsTab::Paths => paths_card.into(),
         crate::types::SettingsTab::Shortcuts => keymap_card.into(),
         crate::types::SettingsTab::Layouts => layout_card.into(),
-        crate::types::SettingsTab::Neural => models_card.into(),
+        crate::types::SettingsTab::Neural => column![agent_card, models_card].spacing(8).into(),
     };
     let target_h = match active_tab {
         crate::types::SettingsTab::Audio => 360.0,
         crate::types::SettingsTab::Paths => 250.0,
         crate::types::SettingsTab::Layouts => 260.0,
-        crate::types::SettingsTab::Shortcuts => 580.0,
-        crate::types::SettingsTab::Neural => 540.0,
+        crate::types::SettingsTab::Shortcuts => 610.0,
+        crate::types::SettingsTab::Neural => 660.0,
     };
     let modal_w = (win_size.width - 40.0).clamp(360.0, 740.0);
     let modal_h = (win_size.height - 48.0).clamp(240.0, target_h);
