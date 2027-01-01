@@ -13,6 +13,7 @@ const BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024];
 pub(crate) fn render_settings<'a>(
     cfg: &'a AppConfig,
     keymap: &'a crate::keymap::KeyMap,
+    listening_shortcut: Option<crate::keymap::ShortcutAction>,
     installed_models: &'a [crate::neural_models::InstalledModel],
     mic_devices: &'a [String],
     selected_mic: String,
@@ -215,29 +216,66 @@ pub(crate) fn render_settings<'a>(
 
     let mut keymap_col = column![
         row![
-            text("KEYBOARD SHORTCUTS (keymap.json)").size(10).color(theme::LCD_TEAL),
+            text("KEYBOARD SHORTCUTS (click Rebind, then press any key combo)").size(10).color(theme::LCD_TEAL),
             space::horizontal(),
+            button(text("Replay Tour").size(9.5))
+                .style(theme::btn_control)
+                .padding([3, 7])
+                .on_press(Message::StartGuidedTour),
             button(text("Reset Defaults").size(9.5))
                 .style(theme::btn_neutral)
                 .padding([3, 7])
                 .on_press(Message::ResetKeyMap),
         ]
+        .spacing(5)
         .align_y(Alignment::Center),
     ]
     .spacing(4);
+    if listening_shortcut.is_some() {
+        keymap_col = keymap_col.push(
+            container(
+                text("Listening for shortcut… Press a key combo (e.g. Ctrl+Shift+L) or Esc to cancel.")
+                    .size(9.5)
+                    .color(theme::ACCENT_YELLOW),
+            )
+            .padding([3, 7])
+            .width(Length::Fill)
+            .style(theme::well_style),
+        );
+    }
     for &act in crate::keymap::ShortcutAction::ALL {
         let cur = keymap.binding(act).to_string();
+        let is_listening = listening_shortcut == Some(act);
+        let conflict = keymap.find_conflict(act, &cur);
         keymap_col = keymap_col.push(
             row![
                 text(act.label()).size(10.5).color(theme::TEXT_SECONDARY).width(Length::Fill),
-                text_input(act.default_binding(), &cur)
-                    .style(theme::text_input_style)
-                    .on_input(move |s| Message::UpdateKeyBinding(act, s))
-                    .size(10.5)
-                    .padding([2, 6])
-                    .width(Length::Fixed(110.0)),
+                if let Some(other) = conflict {
+                    text(format!("conflicts: {}", other.label()))
+                        .size(8.5)
+                        .color(theme::ACCENT_RED)
+                } else {
+                    text("").size(8.5)
+                },
+                container(
+                    text(if is_listening { "Press key…".to_string() } else { cur })
+                        .size(10.0)
+                        .font(iced::Font::MONOSPACE)
+                        .color(if is_listening { theme::ACCENT_YELLOW } else { theme::LCD_TEAL }),
+                )
+                .padding([2, 8])
+                .width(Length::Fixed(110.0))
+                .style(theme::lcd_style),
+                button(text(if is_listening { "Cancel" } else { "Rebind" }).size(9.5))
+                    .style(if is_listening { theme::btn_yellow } else { theme::btn_control })
+                    .padding([3, 8])
+                    .on_press(if is_listening {
+                        Message::CancelKeyCapture
+                    } else {
+                        Message::StartKeyCapture(act)
+                    }),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Alignment::Center),
         );
     }

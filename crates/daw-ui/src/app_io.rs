@@ -80,7 +80,23 @@ impl TaktApp {
     /// new users can press Space right away (like Blender's startup scene).
     pub(crate) fn load_bundled_demo(&mut self) {
         const DEMO_ALO: &[u8] = include_bytes!("../../../examples/Back-Again.alo");
-        let Ok(project) = project_io::load_alo_project_from_bytes(DEMO_ALO) else {
+        self.load_embedded_alo(
+            DEMO_ALO,
+            "Loaded demo: Back Again (117 BPM) — press Space to play · File > New for blank",
+        );
+    }
+
+    /// Load the clean 8-bar French-house tour starter (`examples/Robot-Intro.alo`).
+    pub(crate) fn load_tour_demo(&mut self) {
+        const TOUR_ALO: &[u8] = include_bytes!("../../../examples/Robot-Intro.alo");
+        self.load_embedded_alo(
+            TOUR_ALO,
+            "Guided Tour: Robot Intro (122 BPM) — follow the Coach Card step by step!",
+        );
+    }
+
+    fn load_embedded_alo(&mut self, bytes: &[u8], notice: &str) {
+        let Ok(project) = project_io::load_alo_project_from_bytes(bytes) else {
             return;
         };
         self.project = project;
@@ -109,7 +125,7 @@ impl TaktApp {
         self.invalidate_timeline();
         self.dirty = false;
         self.missing_assets.clear();
-        self.notice = "Loaded demo: Back Again (117 BPM) — press Space to play · File > New for blank".into();
+        self.notice = notice.into();
     }
 
     pub(crate) fn force_new_project(&mut self) {

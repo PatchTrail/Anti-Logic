@@ -6,8 +6,12 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.2)
+## Highlights (v2.9.0-rc.3)
 
+- **Track Uniformity & `Duplicate Track` (`Ctrl+D`)**: Clone any track with its instrument, preset, clips (including loop state & fades), FX chain, and remapped automation — swap Piano → Organ in one click! New tracks auto-number (`GeneralUser GS 2`, `Elec Drums 2`, etc.), and adding multiple GeneralUser GS tracks reuses the already-loaded 32 MB `.sf2` asset in RAM.
+- **Interactive Guided Tour (`Robot Intro`, 122 BPM)**: Widget-highlighted 6-step onboarding tour (zero brittle pixel cutouts) walking through playback (`Space`), per-clip looping (`Ctrl+L`, even on already-filled tracks!), `Duplicate Track`, `LOOP REC [R]` + typing keys, dual-bank drums (`9` / `Shift` peek) + Track Lock, and Plugins / Prefs / Manual. Replayable anytime from **`?`** or **`Prefs`**, or skip straight to setting up your Plugins & Export folders.
+- **Click-to-Capture Hotkey Remapping (`Prefs` → `Keyboard Shortcuts`)**: Click **`Rebind`** and press any key combo (e.g. `Ctrl+Shift+L`, `F10`, `P`; `Esc` cancels) — persists to `keymap.json`, flags conflicts, and syncs live into the **`?`** Manual. Adds remappable bindings for `Ctrl+L` (`Loop Clip`), `Ctrl+D` (`Duplicate Track`), and `Alt+L` (`Lock Track`).
+- **Comprehensive 8-Section In-App Manual (`?`) + `docs/USER_MANUAL.md`**: Visually cohesive dark cards with keycap pills covering every native feature, looping tools, dual-bank 32-pad drum switching, live hotkey remapping, plugins, `.alo` v2 archives, and CLI tools.
 - **Per-Clip Looping (Logic / GarageBand style)**: Toggle looping on any MIDI or audio clip with **`Ctrl+L`** or right-click → **`Loop Clip` / `Stop Looping`** (independent of the global yellow Cycle bar, so the playhead keeps advancing freely!). Looped clips render dimmed/notched ghost repeats forward to the next clip or song end and display a teal loop badge on the track header. *(Musical Typing `L` = `D+1` stays untouched; `R` stays Loop Rec / Overdub.)*
 - **Track Lock**: Click the padlock toggle on any track header or Channel Strip to block accidental edits/deletes (clips, notes, fades, loop toggle, track delete) while keeping playback, mute/solo, selection, and unlocking available.
 - **UI & Navigation Polish**: Fixed top-bar `NOTE` single-line clipping (`Wrapping::None`, `88px` slot, zero vertical layout shift on long drum pad names); plain wheel on the Timeline scrolls strictly vertically, **`Shift + Wheel`** (or trackpad horizontal scroll) scrolls horizontally, and hiding the bottom editor clamps vertical scroll cleanly.

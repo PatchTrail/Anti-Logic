@@ -3,6 +3,24 @@
 
 use crate::*;
 
+fn unique_track_name(tracks: &[Track], base: &str) -> String {
+    let trimmed = base.trim();
+    if !tracks.iter().any(|t| t.name == trimmed) {
+        return trimmed.to_string();
+    }
+    let stem = trimmed
+        .rsplit_once(' ')
+        .and_then(|(s, tail)| tail.parse::<u32>().ok().map(|_| s))
+        .unwrap_or(trimmed);
+    for n in 2..=999 {
+        let candidate = format!("{stem} {n}");
+        if !tracks.iter().any(|t| t.name == candidate) {
+            return candidate;
+        }
+    }
+    format!("{stem} copy")
+}
+
 impl TaktApp {
     fn start_plugin_scan(&mut self) {
         if self.plugin_scan_rx.is_some() {
@@ -241,7 +259,7 @@ impl TaktApp {
                 let params = SynthParams::default();
                 let track = Track {
                     id: tid,
-                    name: format!("Synth {}", idx + 1),
+                    name: unique_track_name(&self.project.tracks, "Synth"),
                     strip: Default::default(),
                     solo: false,
                     instrument: Some(Device {
@@ -316,7 +334,10 @@ impl TaktApp {
                 }
                 self.project.tracks.push(Track {
                     id: tid,
-                    name: if electronic { "Elec Drums" } else { "Acoustic Drums" }.into(),
+                    name: unique_track_name(
+                        &self.project.tracks,
+                        if electronic { "Elec Drums" } else { "Acoustic Drums" },
+                    ),
                     strip: Default::default(),
                     solo: false,
                     instrument: Some(Device {
@@ -347,16 +368,34 @@ impl TaktApp {
             }
             Message::AddSoundFontTrack => {
                 if let Some(path) = project_io::resolve_bundled_key("generaluser-gs") {
-                    match audio_files::load_soundfont(&path) {
-                        Ok(sf) => {
+                    let existing_aid = self.project.assets.iter().find_map(|a| {
+                        if matches!(&a.location, AssetLocation::Bundled { key } if key == "generaluser-gs") {
+                            Some(a.id)
+                        } else {
+                            None
+                        }
+                    });
+                    let sf_res = if let Some(id) = existing_aid
+                        && let Some(sf) = self.soundfonts.get(&id).cloned()
+                    {
+                        Ok((id, sf))
+                    } else {
+                        audio_files::load_soundfont(&path).map(|sf| {
+                            let id = existing_aid.unwrap_or_else(|| self.ids.asset());
+                            (id, sf)
+                        })
+                    };
+                    match sf_res {
+                        Ok((aid, sf)) => {
                             let before = self.project.clone();
-                            let aid = self.ids.asset();
-                            self.project.assets.push(Asset {
-                                id: aid,
-                                location: AssetLocation::Bundled { key: "generaluser-gs".into() },
-                                kind: AssetKind::SoundFont,
-                            });
-                            self.soundfonts.insert(aid, sf.clone());
+                            if existing_aid.is_none() {
+                                self.project.assets.push(Asset {
+                                    id: aid,
+                                    location: AssetLocation::Bundled { key: "generaluser-gs".into() },
+                                    kind: AssetKind::SoundFont,
+                                });
+                            }
+                            self.soundfonts.entry(aid).or_insert_with(|| sf.clone());
                             let dev = kits::make_soundfont_device(&mut self.ids, aid, 0, 0);
                             if let Ok(synth) = audio_files::build_soundfont_synth(&sf, self.sample_rate, 0, 0)
                                 && let Some(a) = &mut self.audio
@@ -365,9 +404,10 @@ impl TaktApp {
                             }
                             let tid = self.ids.track();
                             let idx = self.project.tracks.len();
+                            let tname = unique_track_name(&self.project.tracks, "GeneralUser GS");
                             self.project.tracks.push(Track {
                                 id: tid,
-                                name: "GeneralUser GS".into(),
+                                name: tname.clone(),
                                 strip: Default::default(),
                                 solo: false,
                                 instrument: Some(dev),
@@ -383,6 +423,7 @@ impl TaktApp {
                             self.sync_drafts();
                             self.commit_edit("Add SoundFont Track", before);
                             self.invalidate_timeline();
+                            self.notice = format!("Added '{tname}' (reusing loaded SF2)");
                         }
                         Err(e) => self.notice = format!("SoundFont load failed: {e}"),
                     }
@@ -452,6 +493,7 @@ impl TaktApp {
             }
             Message::ToggleDrumBank => {
                 self.drum_active_bank_b = !self.drum_active_bank_b;
+                self.tour_on_action(tour::TourEvent::LockedOrFlippedDrum);
                 self.notice = format!(
                     "Active Drum Bank: {} (hold Shift on Instrument & FX to peek)",
                     if self.drum_active_bank_b { "B (MIDI 52–67)" } else { "A (MIDI 36–51)" }
@@ -674,6 +716,146 @@ impl TaktApp {
                 self.grid_cache.clear();
                 self.clips_cache.clear();
             }
+            Message::DuplicateTrack(tid) => {
+                let Some(src_idx) = self.project.tracks.iter().position(|t| t.id == tid) else {
+                    return Ok(iced::Task::none());
+                };
+                let orig = self.project.tracks[src_idx].clone();
+                let prev_kinds = Self::project_device_kinds(&self.project);
+                let before = self.project.clone();
+                let new_tid = self.ids.track();
+                let mut dev_map = HashMap::new();
+                let clone_device = |d: &Device, ids: &mut IdGen, map: &mut HashMap<DeviceId, DeviceId>| {
+                    let nd = ids.device();
+                    map.insert(d.id, nd);
+                    Device {
+                        id: nd,
+                        bypassed: d.bypassed,
+                        kind: d.kind.clone(),
+                    }
+                };
+                let new_inst = orig
+                    .instrument
+                    .as_ref()
+                    .map(|d| clone_device(d, &mut self.ids, &mut dev_map));
+                let new_fx: Vec<Device> = orig
+                    .strip
+                    .effects
+                    .iter()
+                    .map(|d| clone_device(d, &mut self.ids, &mut dev_map))
+                    .collect();
+                let new_clips: Vec<Clip> = orig
+                    .clips
+                    .iter()
+                    .map(|c| match c {
+                        Clip::Midi {
+                            name,
+                            start,
+                            length,
+                            content_offset_ticks,
+                            fade_in_ticks,
+                            fade_out_ticks,
+                            fade_in_curve,
+                            fade_out_curve,
+                            notes,
+                            pitch_bend,
+                            loop_enabled,
+                            ..
+                        } => Clip::Midi {
+                            id: self.ids.clip(),
+                            name: name.clone(),
+                            start: *start,
+                            length: *length,
+                            content_offset_ticks: *content_offset_ticks,
+                            fade_in_ticks: *fade_in_ticks,
+                            fade_out_ticks: *fade_out_ticks,
+                            fade_in_curve: *fade_in_curve,
+                            fade_out_curve: *fade_out_curve,
+                            notes: notes
+                                .iter()
+                                .map(|n| MidiNote { id: self.ids.note(), ..*n })
+                                .collect(),
+                            pitch_bend: pitch_bend.clone(),
+                            loop_enabled: *loop_enabled,
+                        },
+                        Clip::Audio {
+                            name,
+                            start,
+                            asset,
+                            source_offset,
+                            source_length,
+                            fade_in_ticks,
+                            fade_out_ticks,
+                            fade_in_curve,
+                            fade_out_curve,
+                            loop_enabled,
+                            ..
+                        } => Clip::Audio {
+                            id: self.ids.clip(),
+                            name: name.clone(),
+                            start: *start,
+                            asset: *asset,
+                            source_offset: *source_offset,
+                            source_length: *source_length,
+                            fade_in_ticks: *fade_in_ticks,
+                            fade_out_ticks: *fade_out_ticks,
+                            fade_in_curve: *fade_in_curve,
+                            fade_out_curve: *fade_out_curve,
+                            loop_enabled: *loop_enabled,
+                        },
+                    })
+                    .collect();
+                let new_auto: Vec<AutomationLane> = orig
+                    .automation
+                    .iter()
+                    .map(|lane| {
+                        let target = match lane.target {
+                            ParamId::TrackGain(_) => ParamId::TrackGain(new_tid),
+                            ParamId::TrackPan(_) => ParamId::TrackPan(new_tid),
+                            ParamId::Device { device, param } => ParamId::Device {
+                                device: dev_map.get(&device).copied().unwrap_or(device),
+                                param,
+                            },
+                            ParamId::DrumPad { device, pad, param } => ParamId::DrumPad {
+                                device: dev_map.get(&device).copied().unwrap_or(device),
+                                pad,
+                                param,
+                            },
+                        };
+                        AutomationLane {
+                            target,
+                            points: lane.points.clone(),
+                        }
+                    })
+                    .collect();
+                let new_name = unique_track_name(&self.project.tracks, &orig.name);
+                let first_clip = new_clips.first().map(|c| c.id());
+                let new_track = Track {
+                    id: new_tid,
+                    name: new_name.clone(),
+                    strip: daw_core::ChannelStrip {
+                        gain_db: orig.strip.gain_db,
+                        pan: orig.strip.pan,
+                        muted: orig.strip.muted,
+                        effects: new_fx,
+                    },
+                    solo: false,
+                    instrument: new_inst,
+                    clips: new_clips,
+                    automation: new_auto,
+                    color_index: (orig.color_index + 1) % 8,
+                    locked: false,
+                };
+                self.project.tracks.insert(src_idx + 1, new_track);
+                self.hydrate_missing_devices(&prev_kinds);
+                self.selected_track = Some(new_tid);
+                self.selected_clip = first_clip;
+                self.sync_drafts();
+                self.commit_edit("Duplicate Track", before);
+                self.invalidate_timeline();
+                self.tour_on_action(tour::TourEvent::DuplicatedTrack);
+                self.notice = format!("Duplicated as '{new_name}' — swap its instrument or preset freely");
+            }
             Message::ToggleTrackLock(tid) => {
                 let before = self.project.clone();
                 let mut now_locked = false;
@@ -683,6 +865,9 @@ impl TaktApp {
                 }
                 self.commit_edit(if now_locked { "Lock Track" } else { "Unlock Track" }, before);
                 self.invalidate_timeline();
+                if now_locked {
+                    self.tour_on_action(tour::TourEvent::LockedOrFlippedDrum);
+                }
                 self.notice = if now_locked {
                     "Track locked (edits & delete blocked)".into()
                 } else {
@@ -802,6 +987,7 @@ impl TaktApp {
                     self.kb.enabled = true;
                 } else {
                     self.clap_browser_open = true;
+                    self.tour_on_action(tour::TourEvent::OpenedPluginsOrPrefs);
                     if self.scanned_plugins.is_empty() && self.plugin_scan_rx.is_none() {
                         self.start_plugin_scan();
                     }

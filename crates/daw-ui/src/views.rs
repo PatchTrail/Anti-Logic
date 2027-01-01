@@ -22,6 +22,7 @@ impl TaktApp {
         let peak_max = self.peak_l.max(self.peak_r);
 
         // --- Logic Pro 3-Zone Top Control Bar ---
+        let tour_hl = self.tour_state.highlight();
         let proj_title: String = {
             let base = crate::timeline::truncate_canvas_text(&self.project.name, 96.0, 11.0);
             if self.dirty { format!("{base} *") } else { base }
@@ -48,24 +49,28 @@ impl TaktApp {
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             icon_btn(IconKind::Undo, theme::TEXT_SECONDARY, Message::Undo, theme::btn_ghost, [5, 6]),
             icon_btn(IconKind::Redo, theme::TEXT_SECONDARY, Message::Redo, theme::btn_ghost, [5, 6]),
-            button(
-                row![
-                    icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
-                    text(if self.plugin_scan_rx.is_some() && self.scanned_plugins.is_empty() {
-                        "Scanning...".to_string()
-                    } else if self.scanned_plugins.is_empty() {
-                        "Plugins".to_string()
-                    } else {
-                        format!("Plugins ({})", self.scanned_plugins.len())
-                    })
-                    .size(11),
-                ]
-                .spacing(4)
-                .align_y(iced::Alignment::Center),
-            )
-            .style(if self.clap_browser_open { theme::btn_blue } else { theme::btn_control })
-            .padding([5, 8])
-            .on_press(Message::ToggleClapBrowser),
+            tour::highlight_box(
+                tour_hl == tour::TourHighlight::PluginsAndPrefs,
+                button(
+                    row![
+                        icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
+                        text(if self.plugin_scan_rx.is_some() && self.scanned_plugins.is_empty() {
+                            "Scanning...".to_string()
+                        } else if self.scanned_plugins.is_empty() {
+                            "Plugins".to_string()
+                        } else {
+                            format!("Plugins ({})", self.scanned_plugins.len())
+                        })
+                        .size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
+                )
+                .style(if self.clap_browser_open { theme::btn_blue } else { theme::btn_control })
+                .padding([5, 8])
+                .on_press(Message::ToggleClapBrowser)
+                .into(),
+            ),
         ]
         .spacing(4)
         .align_y(iced::Alignment::Center);
@@ -73,12 +78,16 @@ impl TaktApp {
         let transport_cluster = row![
             icon_btn(IconKind::Rewind, theme::TEXT_PRIMARY, Message::Rewind, theme::btn_control, [6, 8]),
             icon_btn(IconKind::Stop, theme::TEXT_PRIMARY, Message::Stop, theme::btn_control, [6, 8]),
-            icon_btn(
-                if self.playing { IconKind::Pause } else { IconKind::Play },
-                if self.playing { iced::Color::WHITE } else { theme::ACCENT_GREEN },
-                Message::TogglePlay,
-                if self.playing { theme::btn_green } else { theme::btn_control },
-                [6, 10],
+            tour::highlight_box(
+                tour_hl == tour::TourHighlight::Play,
+                icon_btn(
+                    if self.playing { IconKind::Pause } else { IconKind::Play },
+                    if self.playing { iced::Color::WHITE } else { theme::ACCENT_GREEN },
+                    Message::TogglePlay,
+                    if self.playing { theme::btn_green } else { theme::btn_control },
+                    [6, 10],
+                )
+                .into(),
             ),
             icon_btn(
                 IconKind::Record,
@@ -178,12 +187,16 @@ impl TaktApp {
         .style(theme::lcd_style);
 
         let right_controls = row![
-            icon_label_btn(
-                IconKind::Cycle,
-                "Loop",
-                if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
-                Message::ToggleLooperBar,
-                theme::btn_tab(self.looper_open),
+            tour::highlight_box(
+                tour_hl == tour::TourHighlight::LoopRecAndKeys,
+                icon_label_btn(
+                    IconKind::Cycle,
+                    "Loop",
+                    if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
+                    Message::ToggleLooperBar,
+                    theme::btn_tab(self.looper_open),
+                )
+                .into(),
             ),
             icon_label_btn(
                 IconKind::SoundFontKeys,
@@ -193,10 +206,14 @@ impl TaktApp {
                 theme::btn_tab(self.keys_strip_open),
             ),
             icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 6]),
-            button(text("Prefs").size(10.5))
-                .style(theme::btn_tab(self.settings_open))
-                .padding([5, 7])
-                .on_press(Message::ToggleSettings),
+            tour::highlight_box(
+                tour_hl == tour::TourHighlight::PluginsAndPrefs,
+                button(text("Prefs").size(10.5))
+                    .style(theme::btn_tab(self.settings_open))
+                    .padding([5, 7])
+                    .on_press(Message::ToggleSettings)
+                    .into(),
+            ),
             icon_label_btn(
                 IconKind::Help,
                 "?",
@@ -402,19 +419,34 @@ impl TaktApp {
                         .padding([4, 7])
                         .on_press(Message::ToggleMicArm),
                         space::horizontal(),
-                        icon_btn(
-                            if t.locked { IconKind::Lock } else { IconKind::Unlock },
-                            if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::TEXT_SECONDARY },
-                            Message::ToggleTrackLock(tid),
-                            if t.locked { theme::btn_yellow } else { theme::btn_neutral },
-                            [4, 7],
+                        tour::highlight_box(
+                            tour_hl == tour::TourHighlight::DuplicateTrack,
+                            icon_btn(
+                                IconKind::Copy,
+                                theme::TEXT_SECONDARY,
+                                Message::DuplicateTrack(tid),
+                                theme::btn_neutral,
+                                [4, 6],
+                            )
+                            .into(),
+                        ),
+                        tour::highlight_box(
+                            tour_hl == tour::TourHighlight::LockAndDrums,
+                            icon_btn(
+                                if t.locked { IconKind::Lock } else { IconKind::Unlock },
+                                if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::TEXT_SECONDARY },
+                                Message::ToggleTrackLock(tid),
+                                if t.locked { theme::btn_yellow } else { theme::btn_neutral },
+                                [4, 6],
+                            )
+                            .into(),
                         ),
                         icon_btn(
                             IconKind::Trash,
                             if t.locked { theme::TEXT_MUTED } else { theme::TEXT_SECONDARY },
                             Message::DeleteTrack(tid),
                             theme::btn_neutral,
-                            [4, 7],
+                            [4, 6],
                         ),
                     ]
                     .spacing(4)
@@ -2172,6 +2204,7 @@ impl TaktApp {
                 container(settings::render_settings(
                     &self.app_config,
                     &self.keymap,
+                    self.listening_shortcut,
                     &self.installed_models,
                     &self.mic_devices,
                     self.selected_mic_label(),
@@ -2193,7 +2226,10 @@ impl TaktApp {
             layers = layers.push(
                 container(manual::render_manual(
                     self.manual_section,
+                    &self.keymap,
                     Message::SelectManualSection,
+                    Message::StartGuidedTour,
+                    Message::SkipGuidedTourToPrefs,
                     Message::ToggleManual,
                 ))
                 .width(Length::Fill)
@@ -2205,6 +2241,37 @@ impl TaktApp {
                     ..Default::default()
                 }),
             );
+        }
+
+        if self.pending_recovery.is_none()
+            && !self.settings_open
+            && !self.manual_open
+            && !self.clap_browser_open
+            && !self.close_confirm_open
+        {
+            match self.tour_state {
+                tour::TourState::WelcomePrompt => {
+                    layers = layers.push(
+                        container(tour::render_welcome_card())
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 86.0, left: 0.0 }),
+                    );
+                }
+                tour::TourState::Active(idx) => {
+                    layers = layers.push(
+                        container(tour::render_coach_card(idx))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 86.0, left: 0.0 }),
+                    );
+                }
+                tour::TourState::Inactive => {}
+            }
         }
 
         if let Some(rec_path) = &self.pending_recovery {

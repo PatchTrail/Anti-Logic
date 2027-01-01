@@ -765,24 +765,31 @@ impl TaktApp {
                 }
                 Event::Keyboard(KbEvent::KeyPressed { key, physical_key, repeat, modifiers, .. }) => {
                     self.kb_modifiers = modifiers;
+                    if let Some(act) = self.listening_shortcut {
+                        if repeat {
+                            return iced::Task::none();
+                        }
+                        if matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)) {
+                            return self.update(Message::CancelKeyCapture);
+                        }
+                        if let Some(combo) = keymap::format_key_combo(&key, modifiers) {
+                            self.listening_shortcut = None;
+                            self.kb.enabled = !self.settings_open;
+                            self.update_key_binding(act, combo);
+                        }
+                        return iced::Task::none();
+                    }
                     if self.kb.enabled && !repeat {
                         if let Some(m) = self.match_keymap_message(&key, modifiers) {
                             return self.update(m);
                         }
                     }
                     if self.kb.enabled && !repeat && modifiers.control() && !modifiers.alt() {
-                        if let iced::keyboard::key::Physical::Code(code) = physical_key {
-                            match code {
-                                iced::keyboard::key::Code::KeyI
-                                    if self.drawer_open && self.drawer_tab == DrawerTab::PianoRoll =>
-                                {
-                                    return self.update(Message::ToggleIsolateNotes);
-                                }
-                                iced::keyboard::key::Code::KeyL => {
-                                    return self.update(Message::ToggleSelectedClipLoop);
-                                }
-                                _ => {}
-                            }
+                        if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyI) = physical_key
+                            && self.drawer_open
+                            && self.drawer_tab == DrawerTab::PianoRoll
+                        {
+                            return self.update(Message::ToggleIsolateNotes);
                         }
                     }
                     if self.kb.enabled && !repeat && !modifiers.control() && !modifiers.alt() {
@@ -794,7 +801,6 @@ impl TaktApp {
                         if let iced::keyboard::key::Physical::Code(code) = physical_key {
                             use iced::keyboard::key::Code;
                             match code {
-                                Code::Space => return self.update(Message::TogglePlay),
                                 Code::Escape => {
                                     if self.clip_menu.take().is_some() {
                                         return iced::Task::none();
@@ -808,9 +814,7 @@ impl TaktApp {
                                 Code::KeyR if modifiers.shift() => {
                                     return self.update(Message::ClearActiveLoopClip);
                                 }
-                                Code::KeyR => return self.update(Message::ToggleLoopRecord),
-                                Code::KeyQ => return self.update(Message::QuantizeActiveClip),
-                                Code::Delete | Code::Backspace => {
+                                Code::Backspace => {
                                     if self.drawer_open
                                         && self.drawer_tab == DrawerTab::PianoRoll
                                         && !self.selected_notes.is_empty()

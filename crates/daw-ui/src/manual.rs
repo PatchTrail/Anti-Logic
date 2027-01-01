@@ -1,72 +1,120 @@
-//! Built-in interactive User Manual / Quick Reference for Anti-Logic.
-//! Rendered as a cohesive dark-charcoal floating guide toggled from the Control Bar (`?`).
+//! Comprehensive, visually coherent in-app User Manual & Shortcut Reference for Anti-Logic.
+//! Covers every native workflow, dual-bank drum switching, per-clip vs global looping,
+//! track locking/duplication, live hotkey remapping, plugins, mic recording, and CLI tools.
 
 use crate::icons::{IconKind, icon};
+use crate::keymap::{KeyMap, ShortcutAction};
 use crate::theme;
 use iced::widget::{button, column, container, row, scrollable, space, text};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManualSection {
     Layout,
     Tracks,
-    Mixer,
-    Timeline,
+    Looping,
+    Drums,
     Editors,
-    KeysAndCli,
+    MixerAndMic,
+    PluginsAndFiles,
+    HotkeysAndCli,
 }
 
 impl ManualSection {
-    pub const ALL: [ManualSection; 6] = [
+    pub const ALL: [ManualSection; 8] = [
         ManualSection::Layout,
         ManualSection::Tracks,
-        ManualSection::Mixer,
-        ManualSection::Timeline,
+        ManualSection::Looping,
+        ManualSection::Drums,
         ManualSection::Editors,
-        ManualSection::KeysAndCli,
+        ManualSection::MixerAndMic,
+        ManualSection::PluginsAndFiles,
+        ManualSection::HotkeysAndCli,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             ManualSection::Layout => "Layout & Docks",
-            ManualSection::Tracks => "Tracks & Instruments",
-            ManualSection::Mixer => "Volume & Mixer",
-            ManualSection::Timeline => "Timeline & Minimap",
+            ManualSection::Tracks => "Tracks & Copy",
+            ManualSection::Looping => "Looping & Rec",
+            ManualSection::Drums => "Dual-Bank Drums",
             ManualSection::Editors => "Piano Roll & Auto",
-            ManualSection::KeysAndCli => "Keys & CLI",
+            ManualSection::MixerAndMic => "Mixer, FX & Mic",
+            ManualSection::PluginsAndFiles => "Plugins & .alo",
+            ManualSection::HotkeysAndCli => "Hotkeys & CLI",
         }
     }
 }
 
-fn section_heading<'a, M: 'a>(title: &'a str) -> Element<'a, M> {
-    text(title).size(13).color(theme::LCD_TEAL).into()
+fn heading<'a, M: 'a>(title: &'a str) -> Element<'a, M> {
+    text(title).size(13.5).color(theme::LCD_TEAL).into()
 }
 
-fn bullet<'a, M: 'a>(lead: &'a str, body: &'a str) -> Element<'a, M> {
+fn kbd<'a, M: 'a>(label: String) -> Element<'a, M> {
+    container(text(label).size(9.5).font(iced::Font::MONOSPACE).color(theme::LCD_TEAL))
+        .padding([2, 6])
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb(0.08, 0.10, 0.12))),
+            border: Border {
+                color: theme::BORDER_LIGHT,
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn card<'a, M: 'a>(title: &'a str, items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let mut col = column![text(title).size(10.5).color(theme::ACCENT_YELLOW)].spacing(6);
+    for it in items {
+        col = col.push(it);
+    }
+    container(col)
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::card_style)
+        .into()
+}
+
+fn tip<'a, M: 'a>(lead: &'a str, body: &'a str) -> Element<'a, M> {
     row![
-        text("•").size(11.5).color(theme::ACCENT_BLUE),
-        text(format!("{lead}: ")).size(11.5).color(theme::TEXT_PRIMARY),
-        text(body).size(11.5).color(theme::TEXT_SECONDARY),
+        text("•").size(11.0).color(theme::ACCENT_BLUE),
+        column![
+            text(lead).size(11.0).color(theme::TEXT_PRIMARY),
+            text(body).size(10.5).color(theme::TEXT_SECONDARY),
+        ]
+        .spacing(1)
+        .width(Length::Fill),
     ]
-    .spacing(3)
+    .spacing(6)
     .align_y(Alignment::Start)
     .into()
 }
 
-fn paragraph<'a, M: 'a>(body: &'a str) -> Element<'a, M> {
-    text(body).size(11.5).color(theme::TEXT_SECONDARY).into()
+fn shortcut_row<'a, M: 'a>(action_label: &'a str, keys: String) -> Element<'a, M> {
+    row![
+        text(action_label).size(10.5).color(theme::TEXT_SECONDARY).width(Length::Fill),
+        kbd(keys),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 pub fn render_manual<'a, M: Clone + 'a>(
     active: ManualSection,
+    keymap: &'a KeyMap,
     on_select: impl Fn(ManualSection) -> M + 'a,
+    on_start_tour: M,
+    on_open_settings: M,
     on_close: M,
 ) -> Element<'a, M> {
     let mut tabs = column![].spacing(4).width(Length::Fixed(164.0));
     for sec in ManualSection::ALL {
         let is_on = sec == active;
         tabs = tabs.push(
-            button(text(sec.label()).size(11.5))
+            button(text(sec.label()).size(11.0))
                 .style(theme::btn_tab(is_on))
                 .padding([6, 10])
                 .width(Length::Fill)
@@ -76,73 +124,137 @@ pub fn render_manual<'a, M: Clone + 'a>(
 
     let body: Element<'a, M> = match active {
         ManualSection::Layout => column![
-            section_heading("Single-Window Studio Layout"),
-            paragraph("Anti-Logic is organized into four cohesive zones inspired by Logic Pro: the Top Control Bar & LCD, Left Inspector / Channel Strip, Center Timeline with Overview Minimap, and Bottom Editor Dock."),
-            bullet("Resize Panels", "Drag the thin vertical splitter beside the Inspector, or the horizontal splitter between the Timeline and Editor Dock, to adjust proportions."),
-            bullet("Undock Panels", "Click the undock icon in the Inspector or Editor header to float it over the workspace. Drag a floating panel's title bar to move it, or its bottom-right corner to resize it."),
-            bullet("Minimize & Redock", "Click the minimize icon to collapse a panel into the slim bottom dock rail so the Timeline fills the screen. Click Redock to tile it back in; if the window is too narrow/short, Anti-Logic keeps it minimized on the rail and notifies you."),
-            bullet("Top LCD Display", "Shows live Bar.Beat.Tick position, editable BPM tempo, Time Signature (3/4, 4/4, 6/8), and audio CPU load / xrun count."),
+            heading("Studio Workspace & Navigation"),
+            card("4-Zone Logic-Inspired Layout", vec![
+                tip("Top Control Bar & LCD", "Live Bar.Beat.Tick position, editable BPM tempo, Time Signature (4/4, 3/4, 6/8, 5/4, 7/8, 2/4), CPU/xrun meter, and fixed-height single-line NOTE readout."),
+                tip("Left Inspector & Channel Strip", "Manage tracks, add or duplicate tracks, swap instruments in place, lock/unlock tracks, toggle Mute/Solo/Mic, and tune track Volume & Pan."),
+                tip("Timeline & Overview Minimap", "Click/drag the top minimap to jump anywhere across long songs (right-click to seek). Click 'Fit' to frame the whole song edge-to-edge."),
+                tip("Timeline Scrolling", "Plain mouse wheel scrolls strictly vertically through tracks. Hold Shift + Wheel (or use horizontal trackpad scroll) to pan left/right. Hiding the editor clamps scroll cleanly."),
+            ]),
+            card("Docking & Workspace Layouts", vec![
+                tip("Resize, Undock & Minimize", "Drag thin splitters between panels, click Undock to float any panel, or Minimize to collapse into the bottom dock rail so the Timeline fills the screen."),
+                tip("Save Custom Layouts", "Open Prefs → Saved Workspace Layouts to save and switch between named layouts (e.g. Beatmaking, Mixing)."),
+                tip("Themes", "Switch between Logic Graphite, Midnight OLED, and Warm Analog in Prefs, or export theme.json for full customization."),
+            ]),
         ]
         .spacing(8)
         .into(),
 
         ManualSection::Tracks => column![
-            section_heading("Adding Tracks & Switching Instruments"),
-            bullet("Add a Track", "Use the '+ Add Track' dropdown at the top of the Inspector to create a Subtractive Synth, Acoustic 16-Pad Drums, Electronic 16-Pad Drums, SoundFont Player (GS), Audio Track, or any scanned CLAP instrument."),
-            bullet("Switch an Instrument", "Select a track, then use the 'Instrument' dropdown inside the Channel Strip to swap its instrument in place while keeping its MIDI clips, volume, pan, automation, and insert effects."),
-            bullet("SoundFont Presets", "When a SoundFont track is selected, open 'Instrument & FX' and use the 'Preset' dropdown to pick sounds by name (Steel Guitar, 12-String Guitar, Mandolin, Grand Piano, Slow Strings, Finger Bass, Warm Pad, etc.)."),
-            bullet("CLAP & VST3 Plugins", "Click 'Plugins' in the top bar to scan installed CLAP and VST3 plugins in /usr/lib/{clap,vst3}/ and ~/.{clap,vst3}/. Third-party X11 plugins (such as Surge XT or Dexed) float in Anti-Logic's dark wrapped X11 window via 'Pop-out UI' with Controls, Save, Pin, and Close buttons."),
+            heading("Tracks, Duplication, SoundFonts & Lock"),
+            card("Multiple & Duplicated Tracks", vec![
+                tip("+ Add Track...", "Add as many Subtractive Synth, Acoustic/Electronic Drums, SoundFont (GS), Audio, or CLAP/VST3/LV2 plugin tracks as you need — duplicate names auto-number (e.g. 'GeneralUser GS 2')."),
+                tip("Duplicate Track (Copy Icon / Ctrl+D)", "Clones the selected track's instrument, preset, clips (including loop state & fades), FX chain, and automation. Swap the copy's instrument or SoundFont preset (e.g. Grand Piano → Organ) while keeping all chords and FX!"),
+                tip("Shared SoundFont RAM Reuse", "Adding multiple GeneralUser GS tracks reuses the already-loaded 32 MB .sf2 asset in memory instead of loading it twice."),
+            ]),
+            card("Track Lock (Padlock Button)", vec![
+                tip("Protect Finished Tracks", "Toggle the padlock on any track header or Channel Strip (or press Alt+L). Locked tracks glow amber and block deletes, clip move/trim/split/fade/loop edits, Piano Roll edits, and quantize/clear."),
+                tip("Still Playable", "Locked tracks keep playing, and you can still Mute, Solo, select, or unlock them anytime."),
+            ]),
         ]
         .spacing(8)
         .into(),
 
-        ManualSection::Mixer => column![
-            section_heading("Volume, Pan, Mute, Solo & Master Output"),
-            bullet("Track Volume Fader", "Adjusts the selected track's output level before summing into Master (-48 dB silent, 0.0 dB unity, +6.0 dB boost)."),
-            bullet("Pan Slider", "Positions the track across the stereo field (-1.00 full Left, 0.00 Center, +1.00 full Right) using equal-power panning."),
-            bullet("Mute (M - Blue)", "Silences the track immediately. Engaged M buttons glow blue, matching Logic Pro."),
-            bullet("Solo (S - Yellow)", "Isolates one or more tracks so all non-soloed tracks are muted. Engaged S buttons glow yellow."),
-            bullet("Master Output Meter", "The 16-segment dual L/R LED bar shows the combined peak of all active tracks (green safe, yellow hot, red > -0.5 dBFS). Lower individual track faders or insert a Compressor if it hits red."),
+        ManualSection::Looping => column![
+            heading("Looping Explained (3 Distinct Tools)"),
+            card("Global Cycle vs Loop Rec vs Per-Clip Loop", vec![
+                tip("1 · Global Yellow Cycle Bar (whole song section)", "Click the yellow Cycle button (or drag/resize the yellow bar on the ruler). Repeats that section of the ENTIRE song while you rehearse or record. Right-click it or click 'Free Loop' to clear."),
+                tip("2 · LOOP REC [R] (live MIDI overdub)", "Overdubs/layers live notes onto the active clip inside the Cycle range. Preserves any existing loop range (defaults to 1/2/4/8 bars only if no range exists). Press R again to stop recording while playback keeps looping."),
+                tip("3 · Per-Clip Loop (Ctrl+L — Logic / GarageBand style)", "Repeats JUST that MIDI or Audio clip forward until the next clip on the same track or the end of the song — even with Cycle OFF, so the playhead keeps moving freely! Looped clips show dimmed/notched ghost repeats and a teal loop badge on the track header."),
+            ]),
+            card("Typical Song Workflow", vec![
+                tip("Loop an Existing Track", "Click any 2-bar drum or 4-bar chord clip on a track that already has music and press Ctrl+L (or right-click → Loop Clip) to fill forward automatically."),
+                tip("Jam & Loop New Keys", "Select an empty track, press R to jam with your PC keyboard (A–L), press R again to stop overdubbing, click 'Free Loop', then press Ctrl+L on your new clip."),
+                tip("Why not plain L?", "Plain L plays note D+1 in Musical Typing, so Per-Clip Loop defaults to Ctrl+L — and you can rebind it anytime in Prefs!"),
+            ]),
         ]
         .spacing(8)
         .into(),
 
-        ManualSection::Timeline => column![
-            section_heading("Timeline & Whole-Track Overview Minimap"),
-            bullet("Overview Minimap", "The slim bar above the Timeline displays your entire song in miniature — all colored regions, loop range, playhead, and a bright box marking what is currently zoomed in."),
-            bullet("Navigate Fast", "Left-click or drag anywhere on the Overview Minimap to jump the Timeline viewport there immediately. Right-click on the minimap to seek the playhead directly. Click 'Fit' to show the entire song."),
-            bullet("Edit, Split & Convert Regions", "Click an empty lane to create a MIDI region; drag to move; click to open in Piano Roll. Right-click any clip for Edit / Duplicate / Split at Playhead / Quantize / Convert Melody to MIDI (CPU) / Delete Clip. Delete/Backspace or 'Del Clip' still removes the selected clip immediately (undoable)."),
-            bullet("Ruler, Cycle & Metronome", "Click or drag the lower half of the ruler to scrub the playhead. Toggle Cycle (or drag the yellow bar edges to resize, body to slide, right-click or click 'Free Loop' in Looper to free/clear it). Toggle 'Click' for the beat-1-accented metronome."),
-            bullet("Inline Track Headers", "Click a track's header to select it, or click its inline M/S badges directly inside the Timeline. Scroll the mouse wheel over the Timeline to scroll down through tracks even while the Editor Dock is open."),
+        ManualSection::Drums => column![
+            heading("Dual-Bank 32-Pad Drum Sampler"),
+            card("Simultaneous Bank A + Bank B", vec![
+                tip("32 Pads Always Loaded", "Every drum track keeps Bank A (MIDI 36–51) and Bank B (MIDI 52–67) preloaded simultaneously with bank-isolated choke groups (closed hats choke open hats inside each bank without cutting tails in the other bank)."),
+                tip("Mix & Match 6+ Kits", "Open Instrument & FX → A: / B: dropdowns to pair any combination of Acoustic, Electronic (808/909), Lo-Fi, Synthwave, Trap, Percussion, or custom kit.json folders."),
+            ]),
+            card("Fast Keyboard Drum Switching", vec![
+                shortcut_row("Flip Active Bank (A ↔ B)", "9  or  Numpad 9".into()),
+                shortcut_row("Momentary Peek Opposite Bank", "Hold Shift (inside Instrument & FX)".into()),
+                shortcut_row("Play Pads 1–8 of Visible Bank", "1–8  or  Numpad 1–8".into()),
+                shortcut_row("Play Pads 9–16 of Visible Bank", "Hold Numpad . + 1–8  (or Shift + 1–8)".into()),
+            ]),
         ]
         .spacing(8)
         .into(),
 
         ManualSection::Editors => column![
-            section_heading("Piano Roll, Drum Editor & Automation"),
-            bullet("Purpose of Piano Roll", "The Piano Roll edits MIDI notes inside the selected region. Vertical axis = pitch (or drum pad names on drum tracks); horizontal axis = bars and beats. Brightness shows velocity."),
-            bullet("Adding, Selecting & Moving Notes", "Click empty grid to add a note. Drag a note (or selected group) to move; drag right edge to resize; right-click deletes; middle-click mutes. Shift+LMB drag draws a blue marquee box (Del/Mute/drag group, Esc clears). Alt+LMB drag sweeps an amber box to quick-mute/unmute enclosed notes."),
-            bullet("Piano Roll Zoom, Scroll, Ruler & Isolation", "Use -, +, Fit (or Ctrl+Wheel; Alt+Wheel changes row span). Pan left/right with Shift+Wheel, horizontal trackpad scroll, or the bottom scrollbar. Toggle 'Follow' in either the Timeline or Piano Roll to auto-follow playback. Click/drag the mini-ruler to scrub, or 'Solo Sel' (Ctrl+I) to non-destructively isolate selected notes."),
-            bullet("Dual-Bank 32-Pad Drums", "Every drum track preloads Bank A (MIDI 36-51) and Bank B (MIDI 52-67) simultaneously with bank-isolated choke groups (zero cut tails). Use the A:/B: dropdowns in Instrument & FX to assign any kit to either bank, press 9 / Numpad 9 to flip active bank, hold Shift inside Instrument & FX to momentarily peek the opposite bank, and use 1-8 / Numpad 1-8 (or Numpad . + 1-8 for Pads 9-16)."),
-            bullet("Velocity & Pitch Bend", "Drag inside the VELOCITY lollipop lane to adjust how hard notes hit (green soft, amber medium, red accent). Drag the PITCH BEND lane for smooth pitch sweeps."),
-            bullet("Automation Curves", "Switch to the Automation tab, choose a Target (Track Gain, Pan, Synth/FX/CLAP param) and Curve shape (Linear, Step, EaseIn, EaseOut). Click to add nodes, drag to reshape, right-click to delete."),
+            heading("Piano Roll, Automation & Clip Tools"),
+            card("Piano Roll & Drum Roll", vec![
+                tip("Add, Move, Resize, Delete", "Click empty grid to add notes; drag to move; drag right edge to resize; right-click deletes; middle-click mutes."),
+                tip("Marquee, Sweep & Isolation", "Shift+LMB drag selects multiple notes for group drag / Mute / Delete (Esc clears). Alt+LMB drag sweeps amber to quick-mute. Click 'Solo Sel' (Ctrl+I) to non-destructively audition only selected notes."),
+                tip("Zoom, Scroll & Follow", "Use -, +, Fit, Ctrl+Wheel (horizontal zoom), Alt+Wheel (row span), Shift+Wheel or bottom scrollbar (pan), and independent Follow toggles in Timeline & Piano Roll."),
+            ]),
+            card("Automation & Clip Context Menu", vec![
+                tip("Automation Curves", "Pick Track Gain, Pan, Synth, Built-in FX, or Plugin parameters. Use Linear, Step, EaseIn, EaseOut, plus one-click Fade In, Fade Out, Swell, and Clear presets."),
+                tip("Right-Click Any Clip", "Loop Clip (Ctrl+L), Edit in Piano Roll, Duplicate, Split at Playhead, Quantize, independent Fade In / Fade Out curves, Convert Melody to MIDI (CPU), optional Demucs Stems / Basic Pitch MIDI, or Delete Clip."),
+            ]),
         ]
         .spacing(8)
         .into(),
 
-        ManualSection::KeysAndCli => column![
-            section_heading("Live Looper, Typing Keyboard & CLI"),
-            bullet("Live MIDI Looper", "Click 'Looper' in the top bar (or press R) to arm loop-overdub recording like a standalone hardware MIDI board. Choose 1/2/4/8 bars, toggle the sample-accurate Click metronome, press R again to stop recording while playback keeps looping, press Q to quantize, or Shift+R / Clear to wipe the active loop."),
-            bullet("F1-F9 Live Track Mutes", "With F1-F9 freed from drums, pressing F1 through F9 instantly mutes/unmutes Tracks 1 through 9 while looping. Space toggles Play/Stop."),
-            bullet("Play with PC Keys", "While focus is not in a text input, the typing keyboard plays the selected track live. Toggle the bottom 'Keys' strip next to O-/O+ V-/V+ to see every QWERTY-to-note keycap light up in real time (and click keys to audition)."),
-            bullet("CLAP Plugin Browser", "Click 'CLAP' in the Control Bar to scan and open the Plugin Browser modal with one-click + New Track, Use on Track, + Track FX, and + Master FX buttons. Use the filter box and All (N) toggle inside Instrument & FX to tune deep plugin parameters."),
-            bullet("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to adjust Master Gain/Pan and insert or edit master-bus effects."),
-            bullet("Panic (! Button)", "Immediately silences all stuck notes and clears held typing keys. Losing window focus also triggers automatic All-Notes-Off."),
-            bullet("Project Files (.alo & Legacy)", "Saved .alo files are self-contained ZIP archives bundling manifest.json, project.json, assets/, and future neural_cache/ with zero stray sidecar files (FNV-64 checksum + path safety checks). Older v1 plain-JSON .alo files and project.json folders still open automatically."),
-            bullet("Open a Project (CLI)", "anti-logic --open /path/to/MySong.alo  (or legacy ProjectFolder)"),
-            bullet("Headless WAV Bounce", "anti-logic --bounce /path/to/ProjectFolder /path/to/output.wav"),
-            bullet("Real-Time Soak Test", "anti-logic --headless-soak 15"),
-            bullet("Audio Backend", "Runs on PipeWire (48 kHz / 128 frames) with direct POSIX SCHED_FIFO priority 65 and zero-allocation audio callback."),
+        ManualSection::MixerAndMic => column![
+            heading("Mixer, Built-in FX & Live Mic Recording"),
+            card("Channel Strip & Master Bus", vec![
+                tip("Built-in Effects (7)", "Filter, 3-Band EQ, Compressor, Delay, Reverb, Drive, and real-time Pitch Correct (+Tune with Key, Scale, Retune ms, Mix). Small-range controls display 2 decimal precision."),
+                tip("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to insert mastering EQ, compression, limiting, or third-party plugins."),
+                tip("Panic Button (!)", "Immediately releases all stuck MIDI notes across built-in synths and CLAP/VST3/LV2 plugins. Losing window focus also triggers All-Notes-Off."),
+            ]),
+            card("Live Microphone Recording", vec![
+                tip("Mic Bar & Arming", "Click 'Mic' in the Timeline toolbar to pick your input device, adjust Input Gain (-12..+18 dB), toggle headphone-safe 'Mon' monitoring (routes live through the armed track's insert FX!), and watch the live crimson waveform preview."),
+                tip("Mic Latency Offset", "Open Prefs → Mic Latency Offset (-100..+100 ms) to align recorded vocal/guitar takes tightly against the beat."),
+            ]),
+        ]
+        .spacing(8)
+        .into(),
+
+        ManualSection::PluginsAndFiles => column![
+            heading("Plugins, .alo v2 Projects & Export"),
+            card("CLAP, VST3 & LV2 Plugin Hosting", vec![
+                tip("Non-Blocking Browser", "Click 'Plugins' to scan in the background (UI stays responsive). Filter by All / CLAP / VST3 / LV2 or search by name/vendor/URI. Add custom plugin directories inside Prefs."),
+                tip("Native Editors & Controls", "Tune every parameter in Anti-Logic's dark Controls view, or click Pop-out UI on Linux for the plugin's native X11 editor inside a cohesive dark wrapper. LV2 state:interface properties save cleanly alongside control ports."),
+                tip("Recommended Free Plugins (Optional)", "Surge XT (synth/FX), Dexed (DX7 FM), Dragonfly Reverb, and LSP Plugins (Linux LV2/CLAP/VST3 mastering suite)."),
+            ]),
+            card("Self-Contained .alo v2 Archives & Recovery", vec![
+                tip("Single Portable File", "Saved .alo files are ZIP archives bundling manifest.json, project.json, embedded audio assets, and neural_cache/ with FNV-64 checksums — zero stray sidecars! Older v1 .alo and folder projects still open seamlessly."),
+                tip("Persistent Crash Recovery", "Autosaves and unsaved mic/import session folders live in your user app-data folder (never /tmp), surviving reboots, with safe 14-day stale pruning."),
+                tip("Multi-Format Audio Export", "Export WAV (float32), MP3 (320k), AAC (256k), FLAC, MIDI (.mid), or individual track stems."),
+            ]),
+        ]
+        .spacing(8)
+        .into(),
+
+        ManualSection::HotkeysAndCli => column![
+            heading("Live Remappable Hotkeys & CLI Tools"),
+            card("Global Shortcuts (live from keymap.json — click Rebind in Prefs)",
+                ShortcutAction::ALL
+                    .iter()
+                    .map(|&act| shortcut_row(act.label(), keymap.binding(act).to_string()))
+                    .collect(),
+            ),
+            card("Fixed Studio & Typing Keys", vec![
+                shortcut_row("Live Track Mute Pads (Tracks 1–9)", "F1–F9".into()),
+                shortcut_row("Clear Active Loop Clip", "Shift+R".into()),
+                shortcut_row("Play Melodic Notes / Drum Pads", "A–L, W/E/T/Y/U/O/P".into()),
+                shortcut_row("Octave / Velocity", "Z / X  and  C / V".into()),
+                shortcut_row("Isolate Selected Notes (Piano Roll)", "Ctrl+I".into()),
+                shortcut_row("Horizontal Timeline Scroll", "Shift + Wheel".into()),
+            ]),
+            card("Command-Line & Headless Modes", vec![
+                tip("Open Project", "anti-logic --open /path/to/MySong.alo  (or pass MySong.alo directly)"),
+                tip("Headless WAV Bounce", "anti-logic --bounce /path/to/MySong.alo /path/to/output.wav"),
+                tip("Real-Time Soak Check", "anti-logic --headless-soak 5"),
+                tip("Scan Plugins Only", "daw-scan --all"),
+            ]),
         ]
         .spacing(8)
         .into(),
@@ -152,6 +264,14 @@ pub fn render_manual<'a, M: Clone + 'a>(
         icon(IconKind::Help, 16.0, theme::LCD_TEAL),
         text("ANTI-LOGIC USER MANUAL").size(13).color(theme::TEXT_PRIMARY),
         space::horizontal(),
+        button(text("Replay Tour").size(10.5))
+            .style(theme::btn_control)
+            .padding([4, 9])
+            .on_press(on_start_tour),
+        button(text("Remap Hotkeys").size(10.5))
+            .style(theme::btn_blue)
+            .padding([4, 9])
+            .on_press(on_open_settings),
         button(
             row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
                 .spacing(4)
@@ -161,7 +281,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
         .padding([4, 9])
         .on_press(on_close),
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
 
     container(
@@ -189,8 +309,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
         .height(Length::Fill),
     )
     .padding(14)
-    .width(Length::Fixed(780.0))
-    .height(Length::Fixed(470.0))
+    .width(Length::Fixed(820.0))
+    .height(Length::Fixed(540.0))
     .style(theme::panel_style)
     .into()
 }

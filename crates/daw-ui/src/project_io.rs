@@ -1465,4 +1465,19 @@ mod tests {
             "demo .alo must only reference bundled assets"
         );
     }
+
+    #[test]
+    fn robot_intro_tour_alo_validates_with_only_bundled_assets() {
+        const TOUR: &[u8] = include_bytes!("../../../examples/Robot-Intro.alo");
+        let proj = load_alo_project_from_bytes(TOUR).unwrap();
+        assert_eq!(proj.name, "Robot Intro");
+        assert_eq!(proj.tracks.len(), 4);
+        assert!(!proj.loop_enabled);
+        assert!(
+            proj.assets
+                .iter()
+                .all(|a| matches!(a.location, AssetLocation::Bundled { .. })),
+            "tour .alo must only reference bundled assets"
+        );
+    }
 }

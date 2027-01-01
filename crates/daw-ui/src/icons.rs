@@ -52,6 +52,7 @@ pub enum IconKind {
     Mic,
     Lock,
     Unlock,
+    Copy,
 }
 
 struct IconProgram {
@@ -495,6 +496,22 @@ pub fn draw_icon(frame: &mut Frame, kind: IconKind, origin: Point, s: f32, color
             );
             frame.stroke(
                 &Path::rectangle(p(0.20, 0.45), Size::new(0.60 * s, 0.42 * s)),
+                st(0.09),
+            );
+        }
+        IconKind::Copy => {
+            frame.stroke(
+                &Path::new(|b| {
+                    b.move_to(p(0.32, 0.28));
+                    b.line_to(p(0.32, 0.14));
+                    b.line_to(p(0.84, 0.14));
+                    b.line_to(p(0.84, 0.66));
+                    b.line_to(p(0.70, 0.66));
+                }),
+                st(0.085),
+            );
+            frame.stroke(
+                &Path::rectangle(p(0.16, 0.30), Size::new(0.54 * s, 0.54 * s)),
                 st(0.09),
             );
         }

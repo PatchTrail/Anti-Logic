@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 pub enum ShortcutAction {
     PlayPause,
     RecordLoop,
+    LoopClip,
     QuantizeClip,
+    DuplicateTrack,
+    ToggleLock,
     Undo,
     Redo,
     Save,
@@ -25,7 +28,10 @@ impl ShortcutAction {
     pub const ALL: &'static [Self] = &[
         Self::PlayPause,
         Self::RecordLoop,
+        Self::LoopClip,
         Self::QuantizeClip,
+        Self::DuplicateTrack,
+        Self::ToggleLock,
         Self::Undo,
         Self::Redo,
         Self::Save,
@@ -39,7 +45,10 @@ impl ShortcutAction {
         match self {
             Self::PlayPause => "Play / Pause",
             Self::RecordLoop => "Record / Loop Overdub",
+            Self::LoopClip => "Loop Selected Clip",
             Self::QuantizeClip => "Quantize Active Clip",
+            Self::DuplicateTrack => "Duplicate Track",
+            Self::ToggleLock => "Lock / Unlock Track",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::Save => "Save Project",
@@ -54,7 +63,10 @@ impl ShortcutAction {
         match self {
             Self::PlayPause => "Space",
             Self::RecordLoop => "R",
+            Self::LoopClip => "Ctrl+L",
             Self::QuantizeClip => "Q",
+            Self::DuplicateTrack => "Ctrl+D",
+            Self::ToggleLock => "Alt+L",
             Self::Undo => "Ctrl+Z",
             Self::Redo => "Ctrl+Y",
             Self::Save => "Ctrl+S",
@@ -97,13 +109,70 @@ impl KeyMap {
         *self = Self::default();
     }
 
+    pub fn find_conflict(&self, action: ShortcutAction, spec: &str) -> Option<ShortcutAction> {
+        let norm = spec.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        ShortcutAction::ALL.iter().copied().find(|&other| {
+            other != action && self.binding(other).trim().to_ascii_lowercase() == norm
+        })
+    }
+
     /// Check whether an Iced `(Key, Modifiers)` event matches the configured binding for `action`.
     pub fn matches(&self, action: ShortcutAction, key: &Key, mods: Modifiers) -> bool {
         matches_binding_str(self.binding(action), key, mods)
     }
 }
 
+/// Format an Iced key-press event into a persisted shortcut string (e.g. `"Ctrl+Shift+L"`).
+/// Returns `None` for bare modifier presses so capture waits for the actual key.
+pub fn format_key_combo(key: &Key, mods: Modifiers) -> Option<String> {
+    use iced::keyboard::key::Named;
+    let tok = match key {
+        Key::Named(Named::Control | Named::Shift | Named::Alt | Named::Super) => return None,
+        Key::Named(Named::Space) => "Space".to_string(),
+        Key::Named(Named::Delete) => "Delete".to_string(),
+        Key::Named(Named::Backspace) => "Backspace".to_string(),
+        Key::Named(Named::Enter) => "Enter".to_string(),
+        Key::Named(Named::Tab) => "Tab".to_string(),
+        Key::Named(Named::F1) => "F1".to_string(),
+        Key::Named(Named::F2) => "F2".to_string(),
+        Key::Named(Named::F3) => "F3".to_string(),
+        Key::Named(Named::F4) => "F4".to_string(),
+        Key::Named(Named::F5) => "F5".to_string(),
+        Key::Named(Named::F6) => "F6".to_string(),
+        Key::Named(Named::F7) => "F7".to_string(),
+        Key::Named(Named::F8) => "F8".to_string(),
+        Key::Named(Named::F9) => "F9".to_string(),
+        Key::Named(Named::F10) => "F10".to_string(),
+        Key::Named(Named::F11) => "F11".to_string(),
+        Key::Named(Named::F12) => "F12".to_string(),
+        Key::Character(c) => {
+            let trimmed = c.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.to_ascii_uppercase()
+        }
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    if mods.control() {
+        parts.push("Ctrl");
+    }
+    if mods.shift() {
+        parts.push("Shift");
+    }
+    if mods.alt() {
+        parts.push("Alt");
+    }
+    parts.push(&tok);
+    Some(parts.join("+"))
+}
+
 fn matches_binding_str(spec: &str, key: &Key, mods: Modifiers) -> bool {
+    use iced::keyboard::key::Named;
     let mut need_ctrl = false;
     let mut need_shift = false;
     let mut need_alt = false;
@@ -122,10 +191,23 @@ fn matches_binding_str(spec: &str, key: &Key, mods: Modifiers) -> bool {
         return false;
     }
     match (key_tok.to_ascii_lowercase().as_str(), key) {
-        ("space", Key::Named(iced::keyboard::key::Named::Space)) => true,
-        ("delete" | "del", Key::Named(iced::keyboard::key::Named::Delete)) => true,
-        ("backspace", Key::Named(iced::keyboard::key::Named::Backspace)) => true,
-        ("enter" | "return", Key::Named(iced::keyboard::key::Named::Enter)) => true,
+        ("space", Key::Named(Named::Space)) => true,
+        ("delete" | "del", Key::Named(Named::Delete)) => true,
+        ("backspace", Key::Named(Named::Backspace)) => true,
+        ("enter" | "return", Key::Named(Named::Enter)) => true,
+        ("tab", Key::Named(Named::Tab)) => true,
+        ("f1", Key::Named(Named::F1)) => true,
+        ("f2", Key::Named(Named::F2)) => true,
+        ("f3", Key::Named(Named::F3)) => true,
+        ("f4", Key::Named(Named::F4)) => true,
+        ("f5", Key::Named(Named::F5)) => true,
+        ("f6", Key::Named(Named::F6)) => true,
+        ("f7", Key::Named(Named::F7)) => true,
+        ("f8", Key::Named(Named::F8)) => true,
+        ("f9", Key::Named(Named::F9)) => true,
+        ("f10", Key::Named(Named::F10)) => true,
+        ("f11", Key::Named(Named::F11)) => true,
+        ("f12", Key::Named(Named::F12)) => true,
         (tok, Key::Character(c)) => c.eq_ignore_ascii_case(tok),
         _ => false,
     }
@@ -197,5 +279,17 @@ mod tests {
             &Key::Named(iced::keyboard::key::Named::Space),
             Modifiers::empty()
         ));
+        assert_eq!(
+            format_key_combo(&Key::Character("l".into()), Modifiers::CTRL),
+            Some("Ctrl+L".into())
+        );
+        assert_eq!(
+            format_key_combo(&Key::Named(iced::keyboard::key::Named::Shift), Modifiers::SHIFT),
+            None
+        );
+        assert_eq!(
+            loaded.find_conflict(ShortcutAction::LoopClip, "ctrl+shift+s"),
+            Some(ShortcutAction::Save)
+        );
     }
 }

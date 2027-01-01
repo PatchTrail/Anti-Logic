@@ -31,6 +31,7 @@ mod project_io;
 mod settings;
 mod theme;
 mod timeline;
+mod tour;
 mod types;
 mod v2_actions;
 mod views;
@@ -120,6 +121,8 @@ struct TaktApp {
     drag_start_val: (f32, f32, f32, f32),
     cursor_pos: Point,
     manual_open: bool,
+    tour_state: tour::TourState,
+    listening_shortcut: Option<keymap::ShortcutAction>,
     manual_section: manual::ManualSection,
     settings_open: bool,
     recent_menu_open: bool,
@@ -297,6 +300,12 @@ impl TaktApp {
             drag_start_val: (0.0, 0.0, 0.0, 0.0),
             cursor_pos: Point::ORIGIN,
             manual_open: false,
+            tour_state: if open_folder.is_none() && !app_config.onboarding_complete {
+                tour::TourState::WelcomePrompt
+            } else {
+                tour::TourState::Inactive
+            },
+            listening_shortcut: None,
             manual_section: manual::ManualSection::Layout,
             settings_open: false,
             recent_menu_open: false,
@@ -384,6 +393,31 @@ impl TaktApp {
     }
 
 
+    fn tour_on_action(&mut self, ev: tour::TourEvent) {
+        let tour::TourState::Active(idx) = self.tour_state else {
+            return;
+        };
+        let advance = matches!(
+            (idx, ev),
+            (0, tour::TourEvent::Played)
+                | (1, tour::TourEvent::LoopedClip)
+                | (2, tour::TourEvent::DuplicatedTrack)
+                | (3, tour::TourEvent::ToggledLoopRec)
+                | (4, tour::TourEvent::LockedOrFlippedDrum)
+                | (5, tour::TourEvent::OpenedPluginsOrPrefs)
+        );
+        if advance {
+            if idx + 1 < tour::TOUR_STEPS.len() {
+                self.tour_state = tour::TourState::Active(idx + 1);
+            } else {
+                self.tour_state = tour::TourState::Inactive;
+                self.app_config.onboarding_complete = true;
+                let _ = config::save_config(&self.app_config);
+                self.notice = "Tour complete — have fun creating in Anti-Logic!".into();
+            }
+        }
+    }
+
     fn is_track_locked(&self, tid: TrackId) -> bool {
         self.project.tracks.iter().any(|t| t.id == tid && t.locked)
     }
@@ -421,6 +455,9 @@ impl TaktApp {
                     } else {
                         TransportCmd::Stop
                     });
+                }
+                if self.playing {
+                    self.tour_on_action(tour::TourEvent::Played);
                 }
             }
             Message::Stop => {
@@ -471,6 +508,7 @@ impl TaktApp {
             Message::ToggleMicMonitor => self.toggle_mic_monitor(),
             Message::ToggleLoopRecord => {
                 self.looper_open = true;
+                self.tour_on_action(tour::TourEvent::ToggledLoopRec);
                 if self.recording {
                     if self.mic_rec_active {
                         self.finish_mic_recording();
@@ -578,7 +616,13 @@ impl TaktApp {
             }
             Message::ToggleSettings => {
                 self.settings_open = !self.settings_open;
+                if !self.settings_open {
+                    self.listening_shortcut = None;
+                }
                 self.kb.enabled = !self.settings_open;
+                if self.settings_open {
+                    self.tour_on_action(tour::TourEvent::OpenedPluginsOrPrefs);
+                }
             }
             Message::SetConfigSampleRate(sr) => {
                 self.app_config.sample_rate = sr;
@@ -1414,6 +1458,9 @@ impl TaktApp {
                 }
                 self.commit_edit(if now_looped { "Loop Clip" } else { "Unloop Clip" }, before);
                 self.invalidate_timeline();
+                if now_looped {
+                    self.tour_on_action(tour::TourEvent::LoopedClip);
+                }
                 self.notice = if now_looped {
                     "Clip looping until next clip / song end (Ctrl+L to stop)".into()
                 } else {
@@ -1593,7 +1640,55 @@ impl TaktApp {
             Message::BounceStems => self.bounce_stems_dialog(),
             Message::DismissMissingAssets => self.missing_assets.clear(),
             Message::ResetKeyMap => self.reset_keymap(),
-            Message::UpdateKeyBinding(act, spec) => self.update_key_binding(act, spec),
+            Message::StartKeyCapture(act) => {
+                self.listening_shortcut = Some(act);
+                self.kb.enabled = false;
+                self.notice = format!("Press a key combo for '{}' (Esc to cancel)", act.label());
+            }
+            Message::CancelKeyCapture => {
+                self.listening_shortcut = None;
+                self.kb.enabled = !self.settings_open;
+                self.notice = "Cancelled shortcut capture".into();
+            }
+            Message::StartGuidedTour => {
+                self.manual_open = false;
+                self.settings_open = false;
+                self.clap_browser_open = false;
+                self.listening_shortcut = None;
+                self.kb.enabled = true;
+                self.load_tour_demo();
+                self.tour_state = tour::TourState::Active(0);
+            }
+            Message::SkipGuidedTourToPrefs => {
+                self.manual_open = false;
+                self.tour_state = tour::TourState::Inactive;
+                self.app_config.onboarding_complete = true;
+                let _ = config::save_config(&self.app_config);
+                self.settings_open = true;
+                self.kb.enabled = false;
+                self.notice = "Set your custom Plugins & Export folders, or click Rebind to customize hotkeys.".into();
+            }
+            Message::DismissTourBanner | Message::TourStop => {
+                self.tour_state = tour::TourState::Inactive;
+                self.app_config.onboarding_complete = true;
+                let _ = config::save_config(&self.app_config);
+            }
+            Message::TourNext => {
+                if let tour::TourState::Active(i) = self.tour_state {
+                    if i + 1 < tour::TOUR_STEPS.len() {
+                        self.tour_state = tour::TourState::Active(i + 1);
+                    } else {
+                        self.tour_state = tour::TourState::Inactive;
+                        self.app_config.onboarding_complete = true;
+                        let _ = config::save_config(&self.app_config);
+                    }
+                }
+            }
+            Message::TourBack => {
+                if let tour::TourState::Active(i) = self.tour_state {
+                    self.tour_state = tour::TourState::Active(i.saturating_sub(1));
+                }
+            }
             Message::PickModelsDir => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Choose Optional Neural Models Folder").pick_folder() {
                     self.installed_models = neural_models::scan_models_dir(&dir);

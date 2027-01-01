@@ -94,14 +94,21 @@ impl TaktApp {
 
     pub(crate) fn reset_keymap(&mut self) {
         self.keymap.reset_defaults();
+        self.listening_shortcut = None;
+        self.kb.enabled = !self.settings_open;
         let _ = keymap::save_keymap(&self.keymap);
         self.notice = "Reset shortcuts to defaults (keymap.json)".into();
     }
 
     pub(crate) fn update_key_binding(&mut self, action: ShortcutAction, spec: String) {
-        self.kb.enabled = false;
-        self.keymap.set_binding(action, spec);
+        let conflict = self.keymap.find_conflict(action, &spec);
+        self.keymap.set_binding(action, spec.clone());
         let _ = keymap::save_keymap(&self.keymap);
+        self.notice = if let Some(other) = conflict {
+            format!("Bound '{}' to {} (conflicts with '{}')", action.label(), spec, other.label())
+        } else {
+            format!("Bound '{}' to {}", action.label(), spec)
+        };
     }
 
     /// Dispatch a user-remappable shortcut from `keymap.json` if matched.
@@ -122,8 +129,21 @@ impl TaktApp {
         if km.matches(ShortcutAction::RecordLoop, key, mods) {
             return Some(Message::ToggleLoopRecord);
         }
+        if km.matches(ShortcutAction::LoopClip, key, mods) {
+            return Some(Message::ToggleSelectedClipLoop);
+        }
         if km.matches(ShortcutAction::QuantizeClip, key, mods) {
             return Some(Message::QuantizeActiveClip);
+        }
+        if km.matches(ShortcutAction::DuplicateTrack, key, mods)
+            && let Some(tid) = self.selected_track
+        {
+            return Some(Message::DuplicateTrack(tid));
+        }
+        if km.matches(ShortcutAction::ToggleLock, key, mods)
+            && let Some(tid) = self.selected_track
+        {
+            return Some(Message::ToggleTrackLock(tid));
         }
         if km.matches(ShortcutAction::ToggleMetronome, key, mods) {
             return Some(Message::ToggleMetronome);
@@ -137,6 +157,17 @@ impl TaktApp {
             && let Some(tid) = self.selected_track
         {
             return Some(Message::ToggleSolo(tid));
+        }
+        if km.matches(ShortcutAction::DeleteSelected, key, mods) {
+            if self.drawer_open
+                && self.drawer_tab == crate::types::DrawerTab::PianoRoll
+                && !self.selected_notes.is_empty()
+            {
+                return Some(Message::DeleteSelectedNote);
+            }
+            if self.selected_clip.is_some() {
+                return Some(Message::DeleteSelectedClip);
+            }
         }
         None
     }
