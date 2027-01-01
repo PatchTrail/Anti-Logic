@@ -117,6 +117,7 @@ impl TaktApp {
             ("POST", "/v1/track/mix") => self.agent_track_mix(&req.body),
             ("POST", "/v1/track/select") => self.agent_track_select(&req.body),
             ("POST", "/v1/track/drum_kit") => self.agent_track_drum_kit(&req.body),
+            ("POST", "/v1/trigger_pad") => self.agent_trigger_pad(&req.body),
             ("POST", "/v1/track/fx/add") => self.agent_track_fx_add(&req.body),
             ("POST", "/v1/track/fx/bypass") => self.agent_track_fx_bypass(&req.body),
             ("POST", "/v1/track/fx/param") => self.agent_track_fx_param(&req.body),
@@ -288,6 +289,12 @@ impl TaktApp {
             "stop" => {
                 let _ = self.update(Message::Stop);
             }
+            "record" => {
+                let want = body.get("enabled").and_then(Value::as_bool).unwrap_or(!self.recording);
+                if want != self.recording {
+                    let _ = self.update(Message::ToggleRecord);
+                }
+            }
             "seek" => {
                 let samples = if let Some(s) = body.get("samples").and_then(Value::as_u64) {
                     s
@@ -419,6 +426,54 @@ impl TaktApp {
             kit_id: kit_id.to_string(),
         });
         (200, json!({ "ok": true, "track_id": tid.0, "bank": if bank_b { "B" } else { "A" }, "kit_id": kit_id }))
+    }
+
+    fn agent_trigger_pad(&mut self, body: &Value) -> (u16, Value) {
+        let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
+            return (400, json!({ "error": "Missing numeric 'track_id'" }));
+        };
+        let Some(pad_raw) = body.get("pad").and_then(Value::as_u64) else {
+            return (400, json!({ "error": "Missing numeric 'pad' (0..=15)" }));
+        };
+        if pad_raw > 15 {
+            return (400, json!({ "error": format!("pad {pad_raw} out of range (expected 0..=15)") }));
+        }
+        let Some(track) = self.project.tracks.iter().find(|t| t.id == tid) else {
+            return (404, json!({ "error": "Track not found" }));
+        };
+        if !matches!(track.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. })) {
+            return (400, json!({ "error": "Target track is not a DrumSampler track" }));
+        }
+        if self.recording && self.playing && track.locked {
+            return (423, json!({ "error": "Track is locked — unlock it before recording pad hits" }));
+        }
+        let bank_b = matches!(body.get("bank").and_then(Value::as_str), Some("B" | "b"));
+        let vel = body.get("velocity").and_then(Value::as_u64).unwrap_or(self.kb.velocity as u64).clamp(1, 127) as u8;
+        self.selected_track = Some(tid);
+        if self.selected_clip.is_none_or(|cid| !self.project.tracks.iter().any(|t| t.id == tid && t.clips.iter().any(|c| c.id() == cid))) {
+            self.selected_clip = self
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .and_then(|t| t.clips.first())
+                .map(|c| c.id());
+        }
+        match self.trigger_drum_pad(pad_raw as u8, bank_b, vel) {
+            Some((pitch, recorded)) => (
+                200,
+                json!({
+                    "ok": true,
+                    "track_id": tid.0,
+                    "pad": pad_raw,
+                    "bank": if bank_b { "B" } else { "A" },
+                    "pitch": pitch,
+                    "velocity": vel,
+                    "recorded": recorded,
+                }),
+            ),
+            None => (400, json!({ "error": "Failed to trigger drum pad" })),
+        }
     }
 
     fn agent_track_fx_add(&mut self, body: &Value) -> (u16, Value) {

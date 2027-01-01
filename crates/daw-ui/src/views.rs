@@ -1221,6 +1221,24 @@ impl TaktApp {
                                             })
                                             .padding([3, 7])
                                             .on_press(Message::ToggleDrumBank),
+                                        with_tooltip(
+                                            button(
+                                                row![
+                                                    icon(
+                                                        IconKind::Record,
+                                                        11.0,
+                                                        if self.recording { iced::Color::WHITE } else { theme::ACCENT_RED },
+                                                    ),
+                                                    text("Rec").size(9.5),
+                                                ]
+                                                .spacing(3)
+                                                .align_y(iced::Alignment::Center),
+                                            )
+                                            .style(if self.recording { theme::btn_red } else { theme::btn_control })
+                                            .padding([3, 7])
+                                            .on_press(Message::ToggleRecord),
+                                            "Toggle Recording onto this track (synced with top Rec)",
+                                        ),
                                         space::horizontal(),
                                         text("A:").size(9.5).color(theme::TEXT_MUTED),
                                         pick_list(all_kits.clone(), cur_a, |k| Message::SelectDrumBankKit { bank_b: false, kit_id: k.id })
@@ -1236,7 +1254,8 @@ impl TaktApp {
                                             .width(Length::Fixed(132.0)),
                                     ]
                                     .spacing(5)
-                                    .align_y(iced::Alignment::Center),
+                                    .align_y(iced::Alignment::Center)
+                                    .wrap(),
                                 ]
                                 .spacing(5);
                                 for r in 0..4u8 {

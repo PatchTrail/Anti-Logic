@@ -84,6 +84,21 @@ fn hydrate_clap_device(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeviceFingerprint {
+    pub(crate) kind_tag: u8,
+    pub(crate) clap_sig: Option<(String, daw_core::PluginFormat, usize, u64)>,
+}
+
+fn fnv64_bytes(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x00000100000001b3);
+    }
+    h
+}
+
 impl TaktApp {
     pub(crate) fn device_kind_tag(kind: &DeviceKind) -> u8 {
         match kind {
@@ -95,27 +110,46 @@ impl TaktApp {
         }
     }
 
-    pub(crate) fn project_device_kinds(project: &Project) -> HashMap<DeviceId, u8> {
+    pub(crate) fn device_fingerprint(kind: &DeviceKind) -> DeviceFingerprint {
+        let clap_sig = match kind {
+            DeviceKind::Clap { plugin_id, format, state, .. } => {
+                Some((plugin_id.clone(), *format, state.len(), fnv64_bytes(state)))
+            }
+            _ => None,
+        };
+        DeviceFingerprint {
+            kind_tag: Self::device_kind_tag(kind),
+            clap_sig,
+        }
+    }
+
+    pub(crate) fn project_device_kinds(project: &Project) -> HashMap<DeviceId, DeviceFingerprint> {
         let mut map = HashMap::new();
         for t in &project.tracks {
             if let Some(inst) = &t.instrument {
-                map.insert(inst.id, Self::device_kind_tag(&inst.kind));
+                map.insert(inst.id, Self::device_fingerprint(&inst.kind));
             }
             for fx in &t.strip.effects {
-                map.insert(fx.id, Self::device_kind_tag(&fx.kind));
+                map.insert(fx.id, Self::device_fingerprint(&fx.kind));
             }
         }
         for fx in &project.master.effects {
-            map.insert(fx.id, Self::device_kind_tag(&fx.kind));
+            map.insert(fx.id, Self::device_fingerprint(&fx.kind));
         }
         map
     }
 
-    /// Reinstall live DSP processors ONLY for devices restored by Undo/Redo (or switched kind),
+    /// Reinstall live DSP processors ONLY for devices restored/changed by Undo/Redo (including
+    /// external plugin `state` changes such as `.fxp` patch swaps) and prune dangling handles,
     /// keeping every untouched track's live voices, delays, and plugin tails completely intact.
-    pub(crate) fn hydrate_missing_devices(&mut self, prev_kinds: &HashMap<DeviceId, u8>) {
+    pub(crate) fn hydrate_missing_devices(&mut self, prev_kinds: &HashMap<DeviceId, DeviceFingerprint>) {
+        let current = Self::project_device_kinds(&self.project);
+        self.clap_instances.retain(|id, _| current.contains_key(id));
+        self.clap_params.retain(|id, _| current.contains_key(id));
+        self.device_latencies.retain(|id, _| current.contains_key(id));
+
         let needs_rebuild = |dev: &Device| -> bool {
-            prev_kinds.get(&dev.id) != Some(&Self::device_kind_tag(&dev.kind))
+            prev_kinds.get(&dev.id) != Some(&Self::device_fingerprint(&dev.kind))
         };
         let Some(a) = &mut self.audio else {
             return;
@@ -163,6 +197,7 @@ impl TaktApp {
                         }
                     }
                     DeviceKind::Clap { .. } => {
+                        self.clap_instances.remove(&inst.id);
                         hydrate_clap_device(
                             inst,
                             true,
@@ -192,6 +227,7 @@ impl TaktApp {
                         );
                     }
                     DeviceKind::Clap { .. } => {
+                        self.clap_instances.remove(&fx.id);
                         hydrate_clap_device(
                             fx,
                             false,
@@ -222,6 +258,7 @@ impl TaktApp {
                     );
                 }
                 DeviceKind::Clap { .. } => {
+                    self.clap_instances.remove(&fx.id);
                     hydrate_clap_device(
                         fx,
                         false,
@@ -822,5 +859,49 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn device_fingerprints_detect_clap_state_changes_and_skip_unchanged() {
+        let mut p1 = Project::new_starter();
+        p1.tracks[0].instrument = Some(Device {
+            id: DeviceId(90),
+            bypassed: false,
+            kind: DeviceKind::Clap {
+                plugin_id: "org.surge-synth-team.surge-xt".into(),
+                format: daw_core::PluginFormat::Clap,
+                plugin_name: "Surge XT".into(),
+                state: b"sub3_patch_a".to_vec(),
+                param_values: Vec::new(),
+            },
+        });
+        p1.master.effects.push(Device {
+            id: DeviceId(91),
+            bypassed: false,
+            kind: DeviceKind::Clap {
+                plugin_id: "michaelwillis.dragonfly.room".into(),
+                format: daw_core::PluginFormat::Clap,
+                plugin_name: "Dragonfly Room".into(),
+                state: b"room_v1".to_vec(),
+                param_values: Vec::new(),
+            },
+        });
+        let fp1 = TaktApp::project_device_kinds(&p1);
+        let mut p2 = p1.clone();
+        // Unchanged project must match identically (0 unnecessary plugin reloads).
+        assert_eq!(fp1, TaktApp::project_device_kinds(&p2));
+        // Mutating track plugin state bytes changes ONLY that device's fingerprint.
+        if let Some(DeviceKind::Clap { state, .. }) = p2.tracks[0].instrument.as_mut().map(|d| &mut d.kind) {
+            *state = b"sub3_patch_b".to_vec();
+        }
+        let fp2 = TaktApp::project_device_kinds(&p2);
+        assert_ne!(fp1.get(&DeviceId(90)), fp2.get(&DeviceId(90)));
+        assert_eq!(fp1.get(&DeviceId(91)), fp2.get(&DeviceId(91)));
+        // Mutating Master Bus plugin state bytes is detected too.
+        if let DeviceKind::Clap { ref mut state, .. } = p2.master.effects[0].kind {
+            *state = b"room_v2".to_vec();
+        }
+        let fp3 = TaktApp::project_device_kinds(&p2);
+        assert_ne!(fp2.get(&DeviceId(91)), fp3.get(&DeviceId(91)));
     }
 }

@@ -6,7 +6,19 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.8)
+## Highlights (v2.9.0-rc.9)
+
+- **Drum Pad Click Recording & Synced `Rec` Button**:
+  - Clicking the 4×4 drum pads inside **Instrument & FX** now records live hits (Bank A `36–51` / Bank B `52–67`) when recording + playing on an unlocked drum track, matching keyboard and Piano Strip behavior.
+  - Added a compact **`Rec`** button inside the **Dual-Bank Drums** header synced directly to the top transport `Rec` button.
+- **`Undo` / `Redo` Live Plugin State Sync**:
+  - Upgraded `project_device_kinds` / `hydrate_missing_devices` to hash external plugin state (`DeviceFingerprint`) and prune deleted handles — undoing/redoing a live `.fxp` patch swap restores the live plugin sound immediately without reloading untouched plugins.
+- **AI Agent Bridge `POST /v1/trigger_pad` & `record` Transport Action**:
+  - Added `/v1/trigger_pad` (with `bank`, `velocity`, `400`/`404`/`423` validation) and `{"action": "record"}` on `/v1/transport` for automated live beat-recording tests and agent workflows.
+- **Audio Export Default Filename**:
+  - Audio export now defaults to `<Project-Name>.wav` (matching `.alo` Save As and `.mid` export) instead of hardcoded `bounce.wav`.
+
+### Earlier Highlights (v2.9.0-rc.8)
 
 - **Opt-In Localhost AI Agent Bridge (`Settings → Advanced / AI`)**:
   - Loopback-only (`127.0.0.1`) Bearer-token-authenticated HTTP/1.1 JSON bridge (disabled by default, zero audio-thread overhead; CLI `--agent-port <port>` with optional `ANTI_LOGIC_AGENT_TOKEN`).

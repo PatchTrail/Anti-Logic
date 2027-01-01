@@ -922,19 +922,11 @@ impl TaktApp {
                 }
             }
             Message::SaveProjectAs => {
-                let default_name = format!(
-                    "{}.alo",
-                    self.project
-                        .name
-                        .chars()
-                        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-                        .collect::<String>()
-                        .trim_matches('-')
-                );
+                let stem = project_file_stem(&self.project.name);
                 let mut dlg = rfd::FileDialog::new()
                     .set_title("Save Self-Contained Project (.alo)")
                     .add_filter("Anti-Logic Project (.alo)", &["alo"])
-                    .set_file_name(if default_name == ".alo" { "Untitled.alo".to_string() } else { default_name });
+                    .set_file_name(format!("{stem}.alo"));
                 if let Some(dir) = self
                     .project_file
                     .as_ref()
@@ -1083,9 +1075,10 @@ impl TaktApp {
                 }
             }
             Message::BounceWav => {
+                let stem = project_file_stem(&self.project.name);
                 let mut dlg = rfd::FileDialog::new()
                     .set_title("Export Audio (WAV / MP3 / AAC / FLAC)")
-                    .set_file_name("bounce.wav")
+                    .set_file_name(format!("{stem}.wav"))
                     .add_filter("WAV Audio (*.wav)", &["wav"])
                     .add_filter("MP3 Audio 320k (*.mp3)", &["mp3"])
                     .add_filter("AAC Audio M4A 256k (*.m4a)", &["m4a"])
@@ -2022,6 +2015,26 @@ impl TaktApp {
 
 }
 
+
+fn project_file_stem(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in name.trim().chars() {
+        if c.is_alphanumeric() || c == '_' {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "Untitled".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();

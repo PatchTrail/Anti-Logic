@@ -21,7 +21,42 @@ fn unique_track_name(tracks: &[Track], base: &str) -> String {
     format!("{stem} copy")
 }
 
+/// Clamp drum pad index `0..=15` and map it onto Bank A (`36..=51`) or Bank B (`52..=67`).
+pub(crate) fn drum_pad_midi_note(idx: u8, bank_b: bool) -> (u8, u8) {
+    let clamped = idx.min(15);
+    let base = if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE };
+    (clamped, base + clamped)
+}
+
 impl TaktApp {
+    /// Audition a drum pad live and, when transport is actively recording + playing on an
+    /// unlocked drum track, commit the one-shot hit immediately to the active MIDI clip.
+    pub(crate) fn trigger_drum_pad(&mut self, idx: u8, bank_b: bool, velocity: u8) -> Option<(u8, bool)> {
+        let (clamped, pitch) = drum_pad_midi_note(idx, bank_b);
+        let tid = self.selected_track?;
+        let is_drum = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.id == tid)
+            .is_some_and(|t| matches!(t.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. })));
+        if !is_drum {
+            return None;
+        }
+        self.selected_drum_pad = clamped;
+        let vel = velocity.clamp(1, 127);
+        if let Some(a) = &mut self.audio {
+            a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: vel });
+        }
+        let mut recorded = false;
+        if self.recording && self.playing && !self.is_track_locked(tid) {
+            self.record_note_on(pitch, vel);
+            self.record_note_off(pitch);
+            recorded = true;
+        }
+        Some((pitch, recorded))
+    }
+
     pub(crate) fn track_of_device(&self, dev_id: DeviceId) -> Option<TrackId> {
         self.project.tracks.iter().find_map(|t| {
             let on_inst = t.instrument.as_ref().is_some_and(|d| d.id == dev_id);
@@ -560,19 +595,7 @@ impl TaktApp {
             }
             Message::TriggerDrumPad(idx) => {
                 let bank_b = self.effective_drum_bank_b();
-                self.selected_drum_pad = idx.min(15);
-                if let Some(tid) = self.selected_track
-                    && let Some(a) = &mut self.audio
-                {
-                    let base = if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE };
-                    a.send_live_midi(
-                        tid,
-                        LiveMidiMsg::NoteOn {
-                            pitch: base + idx.min(15),
-                            velocity: self.kb.velocity,
-                        },
-                    );
-                }
+                self.trigger_drum_pad(idx, bank_b, self.kb.velocity);
             }
             Message::DrumPadParamChanged(pad_idx, param_id, val) => {
                 let bank_b = self.effective_drum_bank_b();
@@ -1400,5 +1423,20 @@ impl TaktApp {
             other => return Err(other),
         }
         Ok(iced::Task::none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drum_pad_midi_note_clamps_and_maps_banks() {
+        assert_eq!(drum_pad_midi_note(0, false), (0, 36));
+        assert_eq!(drum_pad_midi_note(15, false), (15, 51));
+        assert_eq!(drum_pad_midi_note(0, true), (0, 52));
+        assert_eq!(drum_pad_midi_note(15, true), (15, 67));
+        assert_eq!(drum_pad_midi_note(255, false), (15, 51));
+        assert_eq!(drum_pad_midi_note(255, true), (15, 67));
     }
 }
