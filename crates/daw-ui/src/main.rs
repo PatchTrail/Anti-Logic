@@ -125,6 +125,8 @@ struct TaktApp {
     listening_shortcut: Option<keymap::ShortcutAction>,
     manual_section: manual::ManualSection,
     settings_open: bool,
+    settings_tab: SettingsTab,
+    file_menu_open: bool,
     recent_menu_open: bool,
     clip_menu: Option<(TrackId, ClipId, f32, f32)>,
     app_config: config::AppConfig,
@@ -309,6 +311,8 @@ impl TaktApp {
             listening_shortcut: None,
             manual_section: manual::ManualSection::Layout,
             settings_open: false,
+            settings_tab: SettingsTab::Audio,
+            file_menu_open: false,
             recent_menu_open: false,
             clip_menu: None,
             keys_strip_open: app_config.keys_strip_open,
@@ -435,6 +439,14 @@ impl TaktApp {
     }
 
     fn update(&mut self, msg: Message) -> iced::Task<Message> {
+        if self.file_menu_open
+            && !matches!(
+                msg,
+                Message::ToggleFileMenu | Message::FrameTick | Message::AppEvent(_) | Message::TextFocusResult(_, _)
+            )
+        {
+            self.file_menu_open = false;
+        }
         match msg {
             Message::Rewind => {
                 self.playhead_samples = 0;
@@ -1680,6 +1692,25 @@ impl TaktApp {
             Message::ExportMidiFile => self.export_midi_dialog(),
             Message::BounceStems => self.bounce_stems_dialog(),
             Message::DismissMissingAssets => self.missing_assets.clear(),
+            Message::DismissNotice => self.notice.clear(),
+            Message::ToggleFileMenu => {
+                self.file_menu_open = !self.file_menu_open;
+                if self.file_menu_open {
+                    self.clip_menu = None;
+                }
+            }
+            Message::SelectSettingsTab(tab) => self.settings_tab = tab,
+            Message::CreateClipOnSelectedTrack => {
+                if let Some(tid) = self.selected_track {
+                    let tick = self.current_tick();
+                    let bar = daw_core::ticks_per_bar(self.project.time_sig);
+                    let snapped = Tick((tick.0 / bar) * bar);
+                    return self.update(Message::Timeline(TimelineMsg::CreateMidiClip {
+                        track: tid,
+                        start: snapped,
+                    }));
+                }
+            }
             Message::ResetKeyMap => self.reset_keymap(),
             Message::StartKeyCapture(act) => {
                 self.listening_shortcut = Some(act);
@@ -1722,7 +1753,12 @@ impl TaktApp {
             Message::TourNext => {
                 if let tour::TourState::Active(i) = self.tour_state {
                     if i + 1 < tour::TOUR_STEPS.len() {
-                        self.tour_state = tour::TourState::Active(i + 1);
+                        let next = i + 1;
+                        self.tour_state = tour::TourState::Active(next);
+                        // Auto-open the Looper bar on Step 4 so LOOP REC [R] is visibly on screen.
+                        if next == 3 {
+                            self.looper_open = true;
+                        }
                     } else {
                         self.tour_state = tour::TourState::Inactive;
                         self.app_config.onboarding_complete = true;
@@ -1752,10 +1788,9 @@ impl TaktApp {
                     .unwrap_or_default();
                 self.notice = format!("Detected {} local model(s)", self.installed_models.len());
             }
-            Message::CycleChordMood => {
-                let all = chords::ChordMoodPreset::ALL;
-                let idx = all.iter().position(|&m| m == self.chord_mood).unwrap_or(0);
-                self.chord_mood = all[(idx + 1) % all.len()];
+            Message::SelectChordMood(mood) => {
+                self.chord_mood = mood;
+                self.notice = format!("Chord preset: {} (click +Chords to insert)", mood.label());
             }
             Message::InsertChordProgression(mood) => {
                 let prev = Self::project_device_kinds(&self.project);

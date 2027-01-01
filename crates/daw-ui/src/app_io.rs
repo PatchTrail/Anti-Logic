@@ -105,7 +105,7 @@ impl TaktApp {
         const DEMO_ALO: &[u8] = include_bytes!("../../../examples/Back-Again.alo");
         self.load_embedded_alo(
             DEMO_ALO,
-            "Loaded demo: Back Again (117 BPM) — press Space to play · File > New for blank",
+            "Loaded demo: Back Again (117 BPM) — Space to play · File ▾ → New Blank Project",
         );
     }
 
@@ -152,7 +152,18 @@ impl TaktApp {
     }
 
     pub(crate) fn force_new_project(&mut self) {
-        self.project = Project::new_starter();
+        let mut proj = Project::new_starter();
+        proj.name = "Untitled".into();
+        proj.loop_enabled = false;
+        if let Some(t) = proj.tracks.first_mut() {
+            t.name = "Synth 1".into();
+            if let Some(Clip::Midi { notes, name, length, .. }) = t.clips.first_mut() {
+                *name = "Clip 1".into();
+                *length = Tick(daw_core::ticks_per_bar(proj.time_sig) * 4);
+                notes.clear();
+            }
+        }
+        self.project = proj;
         self.project_folder = None;
         self.project_file = None;
         self.missing_assets.clear();
@@ -175,7 +186,7 @@ impl TaktApp {
         self.push_snapshot();
         self.invalidate_timeline();
         self.dirty = false;
-        self.notice = "New project created".into();
+        self.notice = "New blank project — click in Piano Roll to draw notes or press R to record".into();
     }
 
     pub(crate) fn open_project_dialog(&mut self) {

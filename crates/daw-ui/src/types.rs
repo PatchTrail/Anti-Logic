@@ -122,6 +122,36 @@ impl std::fmt::Display for SfPresetChoice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Audio,
+    Paths,
+    Shortcuts,
+    Layouts,
+    Neural,
+}
+
+impl SettingsTab {
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Audio,
+        Self::Paths,
+        Self::Shortcuts,
+        Self::Layouts,
+        Self::Neural,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "Audio & Theme",
+            Self::Paths => "Folders & Plugins",
+            Self::Shortcuts => "Hotkeys",
+            Self::Layouts => "Layouts",
+            Self::Neural => "Advanced / AI",
+        }
+    }
+}
+
 pub(crate) const TEXT_INPUT_IDS: [&str; 4] = [
     "bpm_input",
     "track_name_input",
@@ -302,6 +332,10 @@ pub(crate) enum Message {
     ExportMidiFile,
     BounceStems,
     DismissMissingAssets,
+    DismissNotice,
+    ToggleFileMenu,
+    SelectSettingsTab(SettingsTab),
+    CreateClipOnSelectedTrack,
     ResetKeyMap,
     StartKeyCapture(crate::keymap::ShortcutAction),
     CancelKeyCapture,
@@ -314,7 +348,7 @@ pub(crate) enum Message {
     PickModelsDir,
     RescanModels,
     InsertChordProgression(crate::chords::ChordMoodPreset),
-    CycleChordMood,
+    SelectChordMood(crate::chords::ChordMoodPreset),
     // Automation
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),

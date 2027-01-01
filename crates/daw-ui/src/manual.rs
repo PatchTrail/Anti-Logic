@@ -103,6 +103,7 @@ fn shortcut_row<'a, M: 'a>(action_label: &'a str, keys: String) -> Element<'a, M
 }
 
 pub fn render_manual<'a, M: Clone + 'a>(
+    win_size: iced::Size,
     active: ManualSection,
     keymap: &'a KeyMap,
     on_select: impl Fn(ManualSection) -> M + 'a,
@@ -158,13 +159,13 @@ pub fn render_manual<'a, M: Clone + 'a>(
         ManualSection::Looping => column![
             heading("Looping Explained (3 Distinct Tools)"),
             card("Global Cycle vs Loop Rec vs Per-Clip Loop", vec![
-                tip("1 · Global Yellow Cycle Bar (whole song section)", "Click the yellow Cycle button (or drag/resize the yellow bar on the ruler). Repeats that section of the ENTIRE song while you rehearse or record. Right-click it or click 'Free Loop' to clear."),
-                tip("2 · LOOP REC [R] (live MIDI overdub)", "Overdubs/layers live notes onto the active clip inside the Cycle range. Preserves any existing loop range (defaults to 1/2/4/8 bars only if no range exists). Press R again to stop recording while playback keeps looping."),
+                tip("1 · Global Yellow Cycle Bar (whole song section)", "Click the yellow Cycle button in the top bar (or drag/resize the yellow bar on the ruler). Repeats that section of the ENTIRE song while you rehearse or record. Right-click it or click 'Clear Cycle' to turn it off."),
+                tip("2 · LOOP REC [R] (live MIDI overdub)", "Click 'Looper' in the top bar (or press R) to open the bottom bar and layer live notes onto the active clip inside the Cycle range. Press R again to stop recording while playback keeps looping."),
                 tip("3 · Per-Clip Loop (Ctrl+L — Logic / GarageBand style)", "Repeats JUST that MIDI or Audio clip forward until the next clip on the same track or the end of the song — even with Cycle OFF, so the playhead keeps moving freely! Looped clips show dimmed/notched ghost repeats and a teal loop badge on the track header."),
             ]),
             card("Typical Song Workflow", vec![
                 tip("Loop an Existing Track", "Click any 2-bar drum or 4-bar chord clip on a track that already has music and press Ctrl+L (or right-click → Loop Clip) to fill forward automatically."),
-                tip("Jam & Loop New Keys", "Select an empty track, press R to jam with your PC keyboard (A–L), press R again to stop overdubbing, click 'Free Loop', then press Ctrl+L on your new clip."),
+                tip("Jam & Loop New Keys", "Select an empty track, press R to jam with your PC keyboard (A–L), press R again to stop overdubbing, click 'Clear Cycle', then press Ctrl+L on your new clip."),
                 tip("Why not plain L?", "Plain L plays note D+1 in Musical Typing, so Per-Clip Loop defaults to Ctrl+L — and you can rebind it anytime in Prefs!"),
             ]),
         ]
@@ -309,8 +310,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
         .height(Length::Fill),
     )
     .padding(14)
-    .width(Length::Fixed(820.0))
-    .height(Length::Fixed(540.0))
+    .width(Length::Fixed((win_size.width - 40.0).clamp(360.0, 820.0)))
+    .height(Length::Fixed((win_size.height - 48.0).clamp(300.0, 560.0)))
     .style(theme::panel_style)
     .into()
 }

@@ -11,6 +11,8 @@ const SAMPLE_RATES: &[u32] = &[44_100, 48_000, 96_000];
 const BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024];
 
 pub(crate) fn render_settings<'a>(
+    active_tab: crate::types::SettingsTab,
+    win_size: iced::Size,
     cfg: &'a AppConfig,
     keymap: &'a crate::keymap::KeyMap,
     listening_shortcut: Option<crate::keymap::ShortcutAction>,
@@ -22,7 +24,7 @@ pub(crate) fn render_settings<'a>(
 ) -> Element<'a, Message> {
     let header = row![
         icon(IconKind::SmartControls, 15.0, theme::LCD_TEAL),
-        text("AUDIO, PATHS & LAYOUT SETTINGS").size(13).color(theme::TEXT_PRIMARY),
+        text("SETTINGS").size(13).color(theme::TEXT_PRIMARY),
         space::horizontal(),
         button(
             row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
@@ -35,6 +37,17 @@ pub(crate) fn render_settings<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+
+    let mut tab_row = row![].spacing(4).align_y(Alignment::Center);
+    for &t in crate::types::SettingsTab::ALL {
+        let on = active_tab == t;
+        tab_row = tab_row.push(
+            button(text(t.label()).size(10.5).wrapping(iced::widget::text::Wrapping::None))
+                .style(theme::btn_tab(on))
+                .padding([5, 10])
+                .on_press(Message::SelectSettingsTab(t)),
+        );
+    }
 
     let sr_pick = pick_list(SAMPLE_RATES, Some(cfg.sample_rate), Message::SetConfigSampleRate)
         .style(theme::pick_list_style)
@@ -100,11 +113,10 @@ pub(crate) fn render_settings<'a>(
             row![
                 text("Theme Preset:").size(11).color(theme::TEXT_SECONDARY),
                 theme_pick,
-                button(text("Export theme.json").size(9.5))
+                button(text("Export Theme File").size(10.0))
                     .style(theme::btn_neutral)
-                    .padding([3, 7])
+                    .padding([3, 8])
                     .on_press(Message::ExportThemeJson),
-                text("(editable beside config.json)").size(9.0).color(theme::TEXT_MUTED),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -247,15 +259,20 @@ pub(crate) fn render_settings<'a>(
         let cur = keymap.binding(act).to_string();
         let is_listening = listening_shortcut == Some(act);
         let conflict = keymap.find_conflict(act, &cur);
+        let reserved = crate::keymap::reserved_typing_conflict(&cur);
         keymap_col = keymap_col.push(
             row![
                 text(act.label()).size(10.5).color(theme::TEXT_SECONDARY).width(Length::Fill),
                 if let Some(other) = conflict {
                     text(format!("conflicts: {}", other.label()))
-                        .size(8.5)
+                        .size(10.0)
                         .color(theme::ACCENT_RED)
+                } else if let Some(what) = reserved {
+                    text(format!("shadows {what}"))
+                        .size(9.5)
+                        .color(theme::ACCENT_AMBER)
                 } else {
-                    text("").size(8.5)
+                    text("").size(9.5)
                 },
                 container(
                     text(if is_listening { "Press key…".to_string() } else { cur })
@@ -370,15 +387,32 @@ pub(crate) fn render_settings<'a>(
         .width(Length::Fill)
         .style(theme::card_style);
 
+    let body: Element<'_, Message> = match active_tab {
+        crate::types::SettingsTab::Audio => audio_card.into(),
+        crate::types::SettingsTab::Paths => paths_card.into(),
+        crate::types::SettingsTab::Shortcuts => keymap_card.into(),
+        crate::types::SettingsTab::Layouts => layout_card.into(),
+        crate::types::SettingsTab::Neural => models_card.into(),
+    };
+    let target_h = match active_tab {
+        crate::types::SettingsTab::Audio => 320.0,
+        crate::types::SettingsTab::Paths => 250.0,
+        crate::types::SettingsTab::Layouts => 260.0,
+        crate::types::SettingsTab::Shortcuts => 580.0,
+        crate::types::SettingsTab::Neural => 540.0,
+    };
+    let modal_w = (win_size.width - 40.0).clamp(360.0, 740.0);
+    let modal_h = (win_size.height - 48.0).clamp(240.0, target_h);
+
     container(
         column![
             header,
-            scrollable(
-                column![audio_card, paths_card, models_card, layout_card, keymap_card]
-                    .spacing(8)
-                    .padding([0, 8])
-                    .width(Length::Fill),
-            )
+            tab_row,
+            container(space::horizontal().width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(theme::divider_v_style),
+            scrollable(container(body).padding([2, 6]).width(Length::Fill))
                 .style(theme::scrollable_style)
                 .height(Length::Fill),
         ]
@@ -386,8 +420,8 @@ pub(crate) fn render_settings<'a>(
         .height(Length::Fill),
     )
     .padding(14)
-    .width(Length::Fixed(700.0))
-    .height(Length::Fixed(620.0))
+    .width(Length::Fixed(modal_w))
+    .height(Length::Fixed(modal_h))
     .style(theme::panel_style)
     .into()
 }

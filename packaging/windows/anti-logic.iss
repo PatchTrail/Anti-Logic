@@ -3,7 +3,7 @@
 ; Start Menu/Desktop shortcuts, `.alo` file association, and clean uninstall support.
 
 #ifndef AppVersion
-  #define AppVersion "2.9.0-rc.4"
+  #define AppVersion "2.9.0-rc.5"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist\anti-logic-windows-x86_64"

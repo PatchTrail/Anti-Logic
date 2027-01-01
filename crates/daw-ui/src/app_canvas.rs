@@ -520,6 +520,10 @@ impl TaktApp {
                     self.scroll_y_px = y;
                     self.invalidate_timeline();
                 }
+                TimelineMsg::ZoomDelta(factor) => {
+                    self.px_per_beat = (self.px_per_beat * factor).clamp(16.0, 220.0);
+                    self.invalidate_timeline();
+                }
                 TimelineMsg::OverviewJump { center_beats } => {
                     let vis = self.timeline_visible_beats();
                     let total = self

@@ -35,6 +35,7 @@ pub enum TimelineMsg {
     CreateMidiClip { track: TrackId, start: Tick },
     ScrollX(f32),
     ScrollY(f32),
+    ZoomDelta(f32),
     OverviewJump { center_beats: f32 },
     OverviewSeek(Tick),
 }
@@ -271,6 +272,7 @@ enum LoopDrag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClipHitZone {
     Body,
+    GhostRepeat,
     LeftEdge,
     RightEdge,
     FadeInHandle,
@@ -293,6 +295,7 @@ pub struct TimelineInteraction {
     clip_drag: ClipDragMode,
     scrubbing_ruler: bool,
     loop_drag: LoopDrag,
+    last_empty_click: Option<(TrackId, std::time::Instant)>,
 }
 
 /// Non-destructive Adobe Premiere-style trim for a MIDI clip.
@@ -411,6 +414,7 @@ pub struct TimelineCanvas<'a> {
     pub clips_cache: &'a Cache,
     pub peaks: &'a HashMap<daw_core::AssetId, WaveformPeaks>,
     pub live_rec_preview: Option<LiveRecordingPreview<'a>>,
+    pub tour_highlight_loop: bool,
 }
 
 /// Conservatively truncate `s` to stay strictly inside `max_px` for proportional UI canvas fonts.
@@ -592,6 +596,27 @@ impl<'a> TimelineCanvas<'a> {
                     return Some((track.id, clip.id(), clip.start(), ClipHitZone::Body));
                 }
             }
+            // Also hit-test ghost loop repeats so clicking/right-clicking selects the parent clip
+            // instead of accidentally creating a destructive new clip on top of the loop.
+            if clip.loop_enabled() {
+                let len_beats = self.clip_len_beats(clip);
+                if len_beats > 0.01 {
+                    let song_end = self.project.end_tick(self.tempo_map, self.sample_rate);
+                    let src_len_ticks = Tick((len_beats * TICKS_PER_QUARTER as f32).round().max(1.0) as i64);
+                    let stop_tick = daw_core::clip_loop_stop_tick(
+                        track,
+                        clip.id(),
+                        clip.start(),
+                        src_len_ticks,
+                        song_end,
+                    );
+                    let gx_start = self.tick_to_x(Tick(clip.start().0 + src_len_ticks.0));
+                    let gx_end = self.tick_to_x(stop_tick);
+                    if pos.x >= gx_start && pos.x <= gx_end {
+                        return Some((track.id, clip.id(), clip.start(), ClipHitZone::GhostRepeat));
+                    }
+                }
+            }
         }
         None
     }
@@ -620,6 +645,10 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         mouse::ScrollDelta::Lines { x, y } => (-*x * 2.0, -*y * 42.0),
                         mouse::ScrollDelta::Pixels { x, y } => (-*x / 48.0, -*y),
                     };
+                    if self.modifiers.control() && dy.abs() > 0.01 {
+                        let factor = if dy < 0.0 { 1.15 } else { 1.0 / 1.15 };
+                        return Some(Action::publish(TimelineMsg::ZoomDelta(factor)).and_capture());
+                    }
                     if dx.abs() > 0.01 {
                         let next = (self.scroll_x_beats + dx).max(0.0);
                         return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
@@ -690,13 +719,16 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
                     if let Some(t) = self.project.tracks.get(idx) {
                         let y = RULER_HEIGHT + idx as f32 * TRACK_HEIGHT - self.scroll_y_px;
-                        if mute_btn_rect(y).contains(pos) {
+                        let mr = mute_btn_rect(y);
+                        if mr.y >= RULER_HEIGHT && mr.contains(pos) {
                             return Some(Action::publish(TimelineMsg::ToggleMute(t.id)).and_capture());
                         }
-                        if solo_btn_rect(y).contains(pos) {
+                        let sr = solo_btn_rect(y);
+                        if sr.y >= RULER_HEIGHT && sr.contains(pos) {
                             return Some(Action::publish(TimelineMsg::ToggleSolo(t.id)).and_capture());
                         }
-                        if lock_btn_rect(y).contains(pos) {
+                        let lr = lock_btn_rect(y);
+                        if lr.y >= RULER_HEIGHT && lr.contains(pos) {
                             return Some(Action::publish(TimelineMsg::ToggleLock(t.id)).and_capture());
                         }
                         return Some(Action::publish(TimelineMsg::SelectTrack(t.id)).and_capture());
@@ -710,6 +742,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             ClipHitZone::RightEdge => ClipDragMode::ResizeRight { track: tid, clip: cid },
                             ClipHitZone::FadeInHandle => ClipDragMode::FadeIn { track: tid, clip: cid },
                             ClipHitZone::FadeOutHandle => ClipDragMode::FadeOut { track: tid, clip: cid },
+                            ClipHitZone::GhostRepeat => ClipDragMode::None,
                             ClipHitZone::Body => {
                                 let cx = self.tick_to_x(start);
                                 ClipDragMode::Move {
@@ -720,20 +753,32 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             }
                         };
                     }
+                    state.last_empty_click = None;
                     return Some(Action::publish(TimelineMsg::SelectClip(tid, cid)).and_capture());
                 } else if pos.y >= RULER_HEIGHT && pos.x >= HEADER_WIDTH {
                     let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
                     if let Some(t) = self.project.tracks.get(idx) {
-                        let start = self.x_to_tick(pos.x);
-                        let ticks_per_bar = (self.qbeats_per_bar() * TICKS_PER_QUARTER as f32).round() as i64;
-                        let snapped = Tick((start.0 / ticks_per_bar) * ticks_per_bar);
-                        return Some(
-                            Action::publish(TimelineMsg::CreateMidiClip {
-                                track: t.id,
-                                start: snapped,
-                            })
-                            .and_capture(),
-                        );
+                        // Double-click empty MIDI lane to create a 1-bar clip (prevents stray clicks
+                        // and avoids creating silent MIDI clips on Audio-only or locked tracks).
+                        let now = std::time::Instant::now();
+                        let is_dbl = state
+                            .last_empty_click
+                            .is_some_and(|(lt, ts)| lt == t.id && now.duration_since(ts).as_millis() < 420);
+                        if is_dbl && !t.locked && t.instrument.is_some() {
+                            state.last_empty_click = None;
+                            let start = self.x_to_tick(pos.x);
+                            let ticks_per_bar = (self.qbeats_per_bar() * TICKS_PER_QUARTER as f32).round() as i64;
+                            let snapped = Tick((start.0 / ticks_per_bar) * ticks_per_bar);
+                            return Some(
+                                Action::publish(TimelineMsg::CreateMidiClip {
+                                    track: t.id,
+                                    start: snapped,
+                                })
+                                .and_capture(),
+                            );
+                        }
+                        state.last_empty_click = Some((t.id, now));
+                        return Some(Action::publish(TimelineMsg::SelectTrack(t.id)).and_capture());
                     }
                 }
             }
@@ -903,6 +948,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         mouse::Interaction::ResizingHorizontally
                     }
                     ClipHitZone::Body => mouse::Interaction::Grab,
+                    ClipHitZone::GhostRepeat => mouse::Interaction::Pointer,
                 };
             }
         }
@@ -978,12 +1024,13 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 frame.stroke(&badge, Stroke::default().with_color(Color { a: 0.65, ..accent }).with_width(1.0));
                 draw_icon(frame, track_icon_kind(track), Point::new(16.0, y + 16.0), 16.0, accent);
 
-                // Track title & subtitle (truncated cleanly; leave space for loop badge when active)
+                // Track title & subtitle (separate widths so subtitle isn't truncated for row-1 loop icon)
                 let has_looped_clip = track.clips.iter().any(|c| c.loop_enabled());
-                let hdr_text_max = (HEADER_WIDTH - if has_looped_clip { 68.0 } else { 52.0 }).max(20.0);
+                let title_max = (HEADER_WIDTH - if has_looped_clip { 68.0 } else { 52.0 }).max(20.0);
+                let subtitle_max = (HEADER_WIDTH - 52.0).max(20.0);
                 if y + 10.0 >= RULER_HEIGHT {
                     frame.fill_text(Text {
-                        content: truncate_canvas_text(&track.name, hdr_text_max, 11.5),
+                        content: truncate_canvas_text(&track.name, title_max, 11.5),
                         position: Point::new(42.0, y + 10.0),
                         color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
                         size: 11.5.into(),
@@ -1006,7 +1053,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         .map(|d| d.display_name())
                         .unwrap_or_else(|| "Audio".into());
                     frame.fill_text(Text {
-                        content: truncate_canvas_text(&inst_lbl, hdr_text_max, 9.5),
+                        content: truncate_canvas_text(&inst_lbl, subtitle_max, 9.5),
                         position: Point::new(42.0, y + 26.0),
                         color: theme::TEXT_MUTED,
                         size: 9.5.into(),
@@ -1103,7 +1150,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     };
                     frame.fill_text(Text {
                         content: gain_lbl,
-                        position: Point::new(122.0, y + 46.0),
+                        position: Point::new(HEADER_WIDTH - 48.0, y + 46.0),
                         color: theme::TEXT_MUTED,
                         size: 9.5.into(),
                         ..Text::default()
@@ -1269,7 +1316,11 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         frame.fill_text(Text {
                             content: truncate_canvas_text(raw_name, clipped_w - 12.0, 10.0),
                             position: Point::new(clipped_x + 6.0, y + 2.0),
-                            color: if track.strip.muted { theme::TEXT_MUTED } else { Color::from_rgb(0.06, 0.07, 0.09) },
+                            color: if track.strip.muted {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::contrast_fg_for(base_color)
+                            },
                             size: 10.0.into(),
                             ..Text::default()
                         });
@@ -1489,8 +1540,20 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.stroke(
                         &body,
                         Stroke::default()
-                            .with_color(if selected { Color::WHITE } else { Color { a: 0.75, ..base_color } })
-                            .with_width(if selected { 1.8 } else { 1.0 }),
+                            .with_color(if self.tour_highlight_loop && selected {
+                                theme::LCD_TEAL
+                            } else if selected {
+                                Color::WHITE
+                            } else {
+                                Color { a: 0.75, ..base_color }
+                            })
+                            .with_width(if self.tour_highlight_loop && selected {
+                                2.8
+                            } else if selected {
+                                1.8
+                            } else {
+                                1.0
+                            }),
                     );
 
                     // Logic/GarageBand-style ghost loop repeats forward to next clip or song end

@@ -46,9 +46,9 @@ pub const TOUR_STEPS: &[TourStep] = &[
         highlight: TourHighlight::Play,
     },
     TourStep {
-        title: "2/6 · Loop Any Clip (Without Getting Stuck)",
+        title: "2/6 · Repeat Any Clip (Without Getting Stuck)",
         body: "Unlike the yellow global Cycle bar, per-clip looping repeats a single clip forward across the song while the playhead keeps moving freely — even on tracks that already have music.",
-        action_hint: "Select 'House Drums' or 'French Chords' and press Ctrl+L (or right-click → Loop Clip).",
+        action_hint: "With the highlighted clip selected, press Ctrl+L (or right-click → Loop Clip).",
         highlight: TourHighlight::TimelineLoopClip,
     },
     TourStep {
@@ -59,8 +59,8 @@ pub const TOUR_STEPS: &[TourStep] = &[
     },
     TourStep {
         title: "4/6 · Record Keys & Loop Your Take",
-        body: "Select 'Lead Keys', press R (LOOP REC) to overdub with your QWERTY keyboard (A–L keys), press R again to stop recording, then press Ctrl+L to loop that recorded clip across the arrangement.",
-        action_hint: "Press R or click LOOP REC [R] in the bottom Looper bar to try it.",
+        body: "Select 'Lead Keys', press R (LOOP REC) in the Looper bar below to overdub with your typing keys (A–L), press R again to stop, then press Ctrl+L to loop that clip across the song.",
+        action_hint: "Press R or click LOOP REC [R] in the Looper bar below.",
         highlight: TourHighlight::LoopRecAndKeys,
     },
     TourStep {
@@ -117,7 +117,8 @@ pub fn highlight_box<'a>(
         .into()
 }
 
-pub fn render_welcome_card<'a>() -> Element<'a, Message> {
+pub fn render_welcome_card<'a>(win_w: f32) -> Element<'a, Message> {
+    let w = (win_w - 32.0).clamp(280.0, 430.0);
     let card = container(
         column![
             row![
@@ -153,7 +154,7 @@ pub fn render_welcome_card<'a>() -> Element<'a, Message> {
         .spacing(8),
     )
     .padding(12)
-    .width(Length::Fixed(430.0))
+    .width(Length::Fixed(w))
     .style(|_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.11, 0.12, 0.14, 0.96))),
         border: Border {
@@ -168,7 +169,8 @@ pub fn render_welcome_card<'a>() -> Element<'a, Message> {
     card.into()
 }
 
-pub fn render_coach_card<'a>(step_idx: usize) -> Element<'a, Message> {
+pub fn render_coach_card<'a>(step_idx: usize, win_w: f32) -> Element<'a, Message> {
+    let w = (win_w - 32.0).clamp(270.0, 360.0);
     let idx = step_idx.min(TOUR_STEPS.len() - 1);
     let step = &TOUR_STEPS[idx];
     let is_last = idx + 1 >= TOUR_STEPS.len();
@@ -212,7 +214,7 @@ pub fn render_coach_card<'a>(step_idx: usize) -> Element<'a, Message> {
         .spacing(7),
     )
     .padding(12)
-    .width(Length::Fixed(360.0))
+    .width(Length::Fixed(w))
     .style(|_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.11, 0.12, 0.14, 0.96))),
         border: Border {

@@ -6,7 +6,16 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.4)
+## Highlights (v2.9.0-rc.5)
+
+- **Musician-First UI/UX Pass**:
+  - **Real `File ▾` menu & responsive bars**: Replaced the wide file icon row with a vector-icon `File ▾` dropdown (New Blank, Open, Recent, Save, Save As `.alo`, Import Audio/MIDI, Export Audio/MIDI/Stems); responsive LCD collapsing below `1200px`/`1340px`, `Wrapping::None` on `Hide Editor` and toolbar controls, compact `F1–F9` pads on narrow Looper bars, slimmer Mic bar, and Piano Roll `Solo Sel`/`Mute`/`Del` moved onto the helper row.
+  - **Delayed lingering hover tooltips (`550 ms`)**: Added viewport-snapping hover descriptors across transport, `File ▾`, top-right controls, Channel Strip, timeline toolbar, editor tabs, note tools, and Looper buttons.
+  - **Timeline, ghost repeats & Guided Tour**: Clicking/right-clicking ghost loop repeats targets the parent clip instead of spawning destructive clips; empty-lane clip creation requires double-click (skipping locked & Audio-only tracks); fixed scrolled header M/S/Lock hit tests; added `Ctrl+Wheel` timeline zoom; right-aligned dB readout & separate title/subtitle truncation; added glowing teal Tour Step 2 highlight & auto-opened Looper bar on Step 4.
+  - **Clearer terminology, blank `New` & empty states**: Renamed `Loop` → `Looper`, `Keys` → `Typing`, `Free Loop` → `Clear Cycle`, `Mon` → `Monitor`; removed duplicate Looper `Click`; bordered `Chords:` `pick_list`; truly blank `New Blank Project` (0 notes); `+ New MIDI Clip` empty-state button in Piano Roll; full FX labels (`+Filter`, `+EQ`, `+Comp`, `+Delay`, `+Reverb`, `+Drive`, `+Tune`) + `All (N)` toggle parity on external FX cards.
+  - **Toasts, tabbed Settings, cleaner Plugins & WCAG contrast**: Top-level dismissible toast rendered above modals (bottom-left above Typing Keys); 5-tab Settings (`Audio & Theme`, `Folders & Plugins`, `Hotkeys`, `Layouts`, `Advanced / AI`) with per-tab viewport-clamped sizing and inline conflict/reserved-key warnings; Plugin Browser hides raw VST3 hex IDs and clamps to viewport; Manual clamps to viewport and matches new labels; brightened `TEXT_MUTED` (`#A0A0AB`) and luminance-aware clip-title contrast.
+
+### Earlier Highlights (v2.9.0-rc.4)
 
 - **Audio Engine & Timing Hardening**:
   - Fixed the RT chunk-splitter bug (`e.sample <= self.playhead`) that skipped close notes/flams/chords within `256` samples (~`5.3 ms` @ 48 kHz) of an earlier event on the same track.

@@ -23,125 +23,147 @@ impl TaktApp {
 
         // --- Logic Pro 3-Zone Top Control Bar ---
         let tour_hl = self.tour_state.highlight();
+        let wide_bar = self.win_size.width >= 1200.0;
+        let xwide_bar = self.win_size.width >= 1340.0;
         let proj_title: String = {
-            let base = crate::timeline::truncate_canvas_text(&self.project.name, 96.0, 11.0);
+            let max_px = if wide_bar { 96.0 } else { 72.0 };
+            let base = crate::timeline::truncate_canvas_text(&self.project.name, max_px, 11.0);
             if self.dirty { format!("{base} *") } else { base }
         };
         let left_controls = row![
             image(self.logo_handle.clone()).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
-            text("ANTI-LOGIC").size(12.5).color(theme::TEXT_PRIMARY),
+            text("ANTI-LOGIC").size(12.0).color(theme::TEXT_PRIMARY).wrapping(iced::widget::text::Wrapping::None),
             text("/").size(11).color(theme::TEXT_MUTED),
-            text(proj_title).size(11.0).color(theme::LCD_TEAL),
+            text(proj_title).size(11.0).color(theme::LCD_TEAL).wrapping(iced::widget::text::Wrapping::None),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
-            icon_btn(IconKind::FileNew, theme::TEXT_SECONDARY, Message::NewProject, theme::btn_ghost, [5, 6]),
-            icon_btn(IconKind::FolderOpen, theme::TEXT_SECONDARY, Message::OpenProject, theme::btn_ghost, [5, 6]),
-            button(text("Recent").size(10))
-                .style(theme::btn_tab(self.recent_menu_open))
-                .padding([5, 6])
-                .on_press(Message::ToggleRecentMenu),
-            icon_btn(IconKind::Save, theme::TEXT_SECONDARY, Message::SaveProject, theme::btn_ghost, [5, 6]),
-            button(text(".alo").size(10))
-                .style(theme::btn_control)
-                .padding([5, 6])
-                .on_press(Message::SaveProjectAs),
-            icon_btn(IconKind::ImportAudio, theme::TEXT_SECONDARY, Message::ImportAudio, theme::btn_ghost, [5, 6]),
-            icon_btn(IconKind::Bounce, theme::TEXT_SECONDARY, Message::BounceWav, theme::btn_ghost, [5, 6]),
-            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
-            icon_btn(IconKind::Undo, theme::TEXT_SECONDARY, Message::Undo, theme::btn_ghost, [5, 6]),
-            icon_btn(IconKind::Redo, theme::TEXT_SECONDARY, Message::Redo, theme::btn_ghost, [5, 6]),
+            with_tooltip(
+                button(text("File ▾").size(10.5).wrapping(iced::widget::text::Wrapping::None))
+                    .style(theme::btn_tab(self.file_menu_open))
+                    .padding([5, 8])
+                    .on_press(Message::ToggleFileMenu),
+                "New, Open, Recent, Save, Import & Export",
+            ),
+            with_tooltip(
+                icon_btn(IconKind::Undo, theme::TEXT_SECONDARY, Message::Undo, theme::btn_ghost, [5, 5]),
+                "Undo last edit (Ctrl+Z)",
+            ),
+            with_tooltip(
+                icon_btn(IconKind::Redo, theme::TEXT_SECONDARY, Message::Redo, theme::btn_ghost, [5, 5]),
+                "Redo edit (Ctrl+Shift+Z)",
+            ),
             tour::highlight_box(
                 tour_hl == tour::TourHighlight::PluginsAndPrefs,
-                button(
-                    row![
-                        icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
-                        text(if self.plugin_scan_rx.is_some() && self.scanned_plugins.is_empty() {
-                            "Scanning...".to_string()
-                        } else if self.scanned_plugins.is_empty() {
-                            "Plugins".to_string()
-                        } else {
-                            format!("Plugins ({})", self.scanned_plugins.len())
-                        })
-                        .size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(iced::Alignment::Center),
-                )
-                .style(if self.clap_browser_open { theme::btn_blue } else { theme::btn_control })
-                .padding([5, 8])
-                .on_press(Message::ToggleClapBrowser)
-                .into(),
+                with_tooltip(
+                    button(
+                        row![
+                            icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
+                            text(if self.plugin_scan_rx.is_some() && self.scanned_plugins.is_empty() {
+                                "Scan...".to_string()
+                            } else if self.scanned_plugins.is_empty() || !wide_bar {
+                                "Plugins".to_string()
+                            } else {
+                                format!("Plugins ({})", self.scanned_plugins.len())
+                            })
+                            .size(10.5)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                    )
+                    .style(if self.clap_browser_open { theme::btn_blue } else { theme::btn_control })
+                    .padding([5, 7])
+                    .on_press(Message::ToggleClapBrowser),
+                    "Browse & load CLAP, VST3 & LV2 plugins",
+                ),
             ),
-        ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center);
-
-        let transport_cluster = row![
-            icon_btn(IconKind::Rewind, theme::TEXT_PRIMARY, Message::Rewind, theme::btn_control, [6, 8]),
-            icon_btn(IconKind::Stop, theme::TEXT_PRIMARY, Message::Stop, theme::btn_control, [6, 8]),
-            tour::highlight_box(
-                tour_hl == tour::TourHighlight::Play,
-                icon_btn(
-                    if self.playing { IconKind::Pause } else { IconKind::Play },
-                    if self.playing { iced::Color::WHITE } else { theme::ACCENT_GREEN },
-                    Message::TogglePlay,
-                    if self.playing { theme::btn_green } else { theme::btn_control },
-                    [6, 10],
-                )
-                .into(),
-            ),
-            icon_btn(
-                IconKind::Record,
-                if self.recording { iced::Color::WHITE } else { theme::ACCENT_RED },
-                Message::ToggleRecord,
-                if self.recording { theme::btn_red } else { theme::btn_control },
-                [6, 8],
-            ),
-            icon_btn(
-                IconKind::Cycle,
-                if self.project.loop_enabled {
-                    iced::Color::from_rgb(0.08, 0.07, 0.03)
-                } else {
-                    theme::ACCENT_YELLOW
-                },
-                Message::ToggleLoop,
-                theme::btn_cycle(self.project.loop_enabled),
-                [6, 8],
-            ),
-            button(text(if self.metronome_on { "Click ON" } else { "Click" }).size(10))
-                .style(theme::btn_tab(self.metronome_on))
-                .padding([5, 8])
-                .on_press(Message::ToggleMetronome),
         ]
         .spacing(3)
         .align_y(iced::Alignment::Center);
 
-        let lcd = container(
-            row![
-                column![
-                    text("POSITION").size(7.5).color(theme::LCD_MUTED),
-                    text(bbt).size(13).font(iced::Font::MONOSPACE).color(theme::LCD_TEXT),
-                ]
-                .width(Length::Fixed(78.0))
-                .spacing(1)
-                .align_x(iced::Alignment::Center),
-                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
-                column![
-                    text("TEMPO").size(7.5).color(theme::LCD_MUTED),
-                    text_input("BPM", &self.bpm_draft)
-                        .id(iced::widget::Id::new(TEXT_INPUT_IDS[0]))
-                        .style(theme::lcd_input_style)
-                        .font(iced::Font::MONOSPACE)
-                        .on_input(Message::BpmInputChanged)
-                        .on_submit(Message::BpmCommit)
-                        .size(11.5)
-                        .padding([1, 3])
-                        .width(Length::Fixed(44.0)),
-                ]
-                .width(Length::Fixed(46.0))
-                .spacing(1)
-                .align_x(iced::Alignment::Center),
-                column![
-                    text("SIG").size(7.5).color(theme::LCD_MUTED),
+        let transport_cluster = row![
+            with_tooltip(
+                icon_btn(IconKind::Rewind, theme::TEXT_PRIMARY, Message::Rewind, theme::btn_control, [6, 7]),
+                "Jump to start (Bar 1)",
+            ),
+            with_tooltip(
+                icon_btn(IconKind::Stop, theme::TEXT_PRIMARY, Message::Stop, theme::btn_control, [6, 7]),
+                "Stop playback & silence notes",
+            ),
+            tour::highlight_box(
+                tour_hl == tour::TourHighlight::Play,
+                with_tooltip(
+                    icon_btn(
+                        if self.playing { IconKind::Pause } else { IconKind::Play },
+                        if self.playing { iced::Color::WHITE } else { theme::ACCENT_GREEN },
+                        Message::TogglePlay,
+                        if self.playing { theme::btn_green } else { theme::btn_control },
+                        [6, 9],
+                    ),
+                    "Play or Pause (Space)",
+                ),
+            ),
+            with_tooltip(
+                icon_btn(
+                    IconKind::Record,
+                    if self.recording { iced::Color::WHITE } else { theme::ACCENT_RED },
+                    Message::ToggleRecord,
+                    if self.recording { theme::btn_red } else { theme::btn_control },
+                    [6, 7],
+                ),
+                "Record live MIDI / Mic onto track",
+            ),
+            with_tooltip(
+                icon_btn(
+                    IconKind::Cycle,
+                    if self.project.loop_enabled {
+                        iced::Color::from_rgb(0.08, 0.07, 0.03)
+                    } else {
+                        theme::ACCENT_YELLOW
+                    },
+                    Message::ToggleLoop,
+                    theme::btn_cycle(self.project.loop_enabled),
+                    [6, 7],
+                ),
+                "Toggle yellow Cycle range (repeats whole song section)",
+            ),
+            with_tooltip(
+                button(text(if self.metronome_on { "Click ON" } else { "Click" }).size(10).wrapping(iced::widget::text::Wrapping::None))
+                    .style(theme::btn_tab(self.metronome_on))
+                    .padding([5, 7])
+                    .on_press(Message::ToggleMetronome),
+                "Toggle metronome click",
+            ),
+        ]
+        .spacing(2)
+        .align_y(iced::Alignment::Center);
+
+        let mut lcd_row = row![
+            column![
+                text("POS").size(9.0).color(theme::LCD_MUTED),
+                text(bbt).size(12.5).font(iced::Font::MONOSPACE).color(theme::LCD_TEXT),
+            ]
+            .width(Length::Fixed(74.0))
+            .spacing(1)
+            .align_x(iced::Alignment::Center),
+            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
+            column![
+                text("BPM").size(9.0).color(theme::LCD_MUTED),
+                text_input("BPM", &self.bpm_draft)
+                    .id(iced::widget::Id::new(TEXT_INPUT_IDS[0]))
+                    .style(theme::lcd_input_style)
+                    .font(iced::Font::MONOSPACE)
+                    .on_input(Message::BpmInputChanged)
+                    .on_submit(Message::BpmCommit)
+                    .size(11.5)
+                    .padding([1, 3])
+                    .width(Length::Fixed(42.0)),
+            ]
+            .width(Length::Fixed(44.0))
+            .spacing(1)
+            .align_x(iced::Alignment::Center),
+            column![
+                text("SIG").size(9.0).color(theme::LCD_MUTED),
+                with_tooltip(
                     button(
                         text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
                             .size(11.5)
@@ -151,87 +173,117 @@ impl TaktApp {
                     .style(theme::btn_ghost)
                     .padding([0, 2])
                     .on_press(Message::CycleTimeSig),
-                ]
-                .width(Length::Fixed(34.0))
-                .spacing(1)
-                .align_x(iced::Alignment::Center),
-                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
-                column![
-                    text("CPU / XR").size(7.5).color(theme::LCD_MUTED),
-                    text(format!("{:5.1}% | {:<2}", self.cpu_load * 100.0, self.xruns))
-                        .size(10)
-                        .font(iced::Font::MONOSPACE)
-                        .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::LCD_TEXT }),
-                ]
-                .width(Length::Fixed(74.0))
-                .spacing(2)
-                .align_x(iced::Alignment::Center),
-                container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
-                column![
-                    text("NOTE").size(7.5).color(theme::LCD_MUTED),
-                    text(&self.last_note_label)
-                        .size(10)
-                        .font(iced::Font::MONOSPACE)
-                        .wrapping(iced::widget::text::Wrapping::None)
-                        .color(theme::LCD_TEAL),
-                ]
-                .width(Length::Fixed(88.0))
-                .height(Length::Fixed(28.0))
-                .spacing(2)
-                .clip(true)
-                .align_x(iced::Alignment::Center),
+                    "Click to cycle time signature",
+                ),
             ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center),
-        )
-        .padding([3, 8])
-        .style(theme::lcd_style);
+            .width(Length::Fixed(34.0))
+            .spacing(1)
+            .align_x(iced::Alignment::Center),
+        ]
+        .spacing(5)
+        .align_y(iced::Alignment::Center);
+
+        if xwide_bar {
+            lcd_row = lcd_row
+                .push(container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style))
+                .push(
+                    column![
+                        text("CPU / XR").size(9.0).color(theme::LCD_MUTED),
+                        text(format!("{:4.1}% | {:<2}", self.cpu_load * 100.0, self.xruns))
+                            .size(10)
+                            .font(iced::Font::MONOSPACE)
+                            .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::LCD_TEXT }),
+                    ]
+                    .width(Length::Fixed(72.0))
+                    .spacing(1)
+                    .align_x(iced::Alignment::Center),
+                );
+        }
+        if wide_bar {
+            lcd_row = lcd_row
+                .push(container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style))
+                .push(
+                    column![
+                        text("NOTE").size(9.0).color(theme::LCD_MUTED),
+                        text(&self.last_note_label)
+                            .size(10)
+                            .font(iced::Font::MONOSPACE)
+                            .wrapping(iced::widget::text::Wrapping::None)
+                            .color(theme::LCD_TEAL),
+                    ]
+                    .width(Length::Fixed(86.0))
+                    .height(Length::Fixed(28.0))
+                    .spacing(1)
+                    .clip(true)
+                    .align_x(iced::Alignment::Center),
+                );
+        }
+
+        let lcd = container(lcd_row)
+            .padding([3, 7])
+            .style(theme::lcd_style);
 
         let right_controls = row![
             tour::highlight_box(
                 tour_hl == tour::TourHighlight::LoopRecAndKeys,
+                with_tooltip(
+                    icon_label_btn(
+                        IconKind::Cycle,
+                        "Looper",
+                        if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
+                        Message::ToggleLooperBar,
+                        theme::btn_tab(self.looper_open),
+                    ),
+                    "Show/hide live Looper overdub bar (R)",
+                ),
+            ),
+            with_tooltip(
                 icon_label_btn(
-                    IconKind::Cycle,
-                    "Loop",
-                    if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
-                    Message::ToggleLooperBar,
-                    theme::btn_tab(self.looper_open),
-                )
-                .into(),
+                    IconKind::SoundFontKeys,
+                    "Typing",
+                    if self.keys_strip_open { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    Message::ToggleKeysStrip,
+                    theme::btn_tab(self.keys_strip_open),
+                ),
+                "Show/hide Musical Typing keyboard strip",
             ),
-            icon_label_btn(
-                IconKind::SoundFontKeys,
-                "Keys",
-                if self.keys_strip_open { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
-                Message::ToggleKeysStrip,
-                theme::btn_tab(self.keys_strip_open),
+            with_tooltip(
+                icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 6]),
+                "Panic: immediately silence all stuck notes",
             ),
-            icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 6]),
             tour::highlight_box(
                 tour_hl == tour::TourHighlight::PluginsAndPrefs,
-                button(text("Prefs").size(10.5))
-                    .style(theme::btn_tab(self.settings_open))
-                    .padding([5, 7])
-                    .on_press(Message::ToggleSettings)
-                    .into(),
+                with_tooltip(
+                    button(text("Prefs").size(10.5).wrapping(iced::widget::text::Wrapping::None))
+                        .style(theme::btn_tab(self.settings_open))
+                        .padding([5, 7])
+                        .on_press(Message::ToggleSettings),
+                    "Audio, folders, hotkeys & appearance settings",
+                ),
             ),
-            icon_label_btn(
-                IconKind::Help,
-                "?",
-                if self.manual_open { iced::Color::WHITE } else { theme::LCD_TEAL },
-                Message::ToggleManual,
-                if self.manual_open { theme::btn_blue } else { theme::btn_control },
+            with_tooltip(
+                icon_label_btn(
+                    IconKind::Help,
+                    "?",
+                    if self.manual_open { iced::Color::WHITE } else { theme::LCD_TEAL },
+                    Message::ToggleManual,
+                    if self.manual_open { theme::btn_blue } else { theme::btn_control },
+                ),
+                "Open User Manual & replay Guided Tour",
             ),
-            icon_btn(
-                IconKind::Drawer,
-                if self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized) {
-                    iced::Color::WHITE
-                } else {
-                    theme::TEXT_SECONDARY
-                },
-                Message::ToggleInspector,
-                theme::btn_tab(self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized)),
-                [5, 6],
+            with_tooltip(
+                icon_btn(
+                    IconKind::Drawer,
+                    if self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized) {
+                        iced::Color::WHITE
+                    } else {
+                        theme::TEXT_SECONDARY
+                    },
+                    Message::ToggleInspector,
+                    theme::btn_tab(self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized)),
+                    [5, 6],
+                ),
+                "Show/hide left Track Inspector panel",
             ),
         ]
         .spacing(3)
@@ -397,58 +449,74 @@ impl TaktApp {
                 )
                 .push(
                     row![
-                        button(text("M").size(11))
-                            .style(theme::btn_mute(t.strip.muted))
-                            .padding([4, 10])
-                            .on_press(Message::ToggleMute(tid)),
-                        button(text("S").size(11))
-                            .style(theme::btn_solo(t.solo))
-                            .padding([4, 10])
-                            .on_press(Message::ToggleSolo(tid)),
-                        button(
-                            row![
-                                icon(
-                                    IconKind::Mic,
-                                    11.0,
-                                    if self.mic_armed { iced::Color::WHITE } else { theme::ACCENT_RED }
-                                ),
-                                text("Mic").size(9.5),
-                            ]
-                            .spacing(3)
-                            .align_y(iced::Alignment::Center),
-                        )
-                        .style(if self.mic_armed { theme::btn_red } else { theme::btn_control })
-                        .padding([4, 7])
-                        .on_press(Message::ToggleMicArm),
+                        with_tooltip(
+                            button(text("M").size(11))
+                                .style(theme::btn_mute(t.strip.muted))
+                                .padding([4, 10])
+                                .on_press(Message::ToggleMute(tid)),
+                            "Mute track (F1–F9)",
+                        ),
+                        with_tooltip(
+                            button(text("S").size(11))
+                                .style(theme::btn_solo(t.solo))
+                                .padding([4, 10])
+                                .on_press(Message::ToggleSolo(tid)),
+                            "Solo track",
+                        ),
+                        with_tooltip(
+                            button(
+                                row![
+                                    icon(
+                                        IconKind::Mic,
+                                        11.0,
+                                        if self.mic_armed { iced::Color::WHITE } else { theme::ACCENT_RED }
+                                    ),
+                                    text("Mic").size(9.5),
+                                ]
+                                .spacing(3)
+                                .align_y(iced::Alignment::Center),
+                            )
+                            .style(if self.mic_armed { theme::btn_red } else { theme::btn_control })
+                            .padding([4, 7])
+                            .on_press(Message::ToggleMicArm),
+                            "Arm microphone input (creates Audio track if needed)",
+                        ),
                         space::horizontal(),
                         tour::highlight_box(
                             tour_hl == tour::TourHighlight::DuplicateTrack,
-                            icon_btn(
-                                IconKind::Copy,
-                                theme::TEXT_SECONDARY,
-                                Message::DuplicateTrack(tid),
-                                theme::btn_neutral,
-                                [4, 6],
-                            )
-                            .into(),
+                            with_tooltip(
+                                icon_btn(
+                                    IconKind::Copy,
+                                    theme::TEXT_SECONDARY,
+                                    Message::DuplicateTrack(tid),
+                                    theme::btn_neutral,
+                                    [4, 6],
+                                ),
+                                "Duplicate track with instrument, clips & FX (Ctrl+D)",
+                            ),
                         ),
                         tour::highlight_box(
                             tour_hl == tour::TourHighlight::LockAndDrums,
-                            icon_btn(
-                                if t.locked { IconKind::Lock } else { IconKind::Unlock },
-                                if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::TEXT_SECONDARY },
-                                Message::ToggleTrackLock(tid),
-                                if t.locked { theme::btn_yellow } else { theme::btn_neutral },
-                                [4, 6],
-                            )
-                            .into(),
+                            with_tooltip(
+                                icon_btn(
+                                    if t.locked { IconKind::Lock } else { IconKind::Unlock },
+                                    if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::TEXT_SECONDARY },
+                                    Message::ToggleTrackLock(tid),
+                                    if t.locked { theme::btn_yellow } else { theme::btn_neutral },
+                                    [4, 6],
+                                ),
+                                if t.locked { "Unlock track for editing (Alt+L)" } else { "Lock track to prevent edits/deletes (Alt+L)" },
+                            ),
                         ),
-                        icon_btn(
-                            IconKind::Trash,
-                            if t.locked { theme::TEXT_MUTED } else { theme::TEXT_SECONDARY },
-                            Message::DeleteTrack(tid),
-                            theme::btn_neutral,
-                            [4, 6],
+                        with_tooltip(
+                            icon_btn(
+                                IconKind::Trash,
+                                if t.locked { theme::TEXT_MUTED } else { theme::TEXT_SECONDARY },
+                                Message::DeleteTrack(tid),
+                                theme::btn_neutral,
+                                [4, 6],
+                            ),
+                            if t.locked { "Track locked — unlock first to delete" } else { "Delete selected track" },
                         ),
                     ]
                     .spacing(4)
@@ -567,6 +635,7 @@ impl TaktApp {
             clips_cache: &self.clips_cache,
             peaks: &self.peaks,
             live_rec_preview,
+            tour_highlight_loop: tour_hl == tour::TourHighlight::TimelineLoopClip,
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -581,77 +650,107 @@ impl TaktApp {
             row![
                 text(crate::timeline::truncate_canvas_text(&self.project.name, 120.0, 11.0))
                     .size(11.0)
-                    .color(theme::TEXT_PRIMARY),
-                text("·").size(10.0).color(theme::TEXT_MUTED),
-                text("Right-click clip = menu / fades")
-                    .size(9.5)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::TEXT_PRIMARY)
+                    .wrapping(iced::widget::text::Wrapping::None),
                 space::horizontal(),
-                button(
-                    row![
-                        icon(
-                            IconKind::Mic,
-                            11.0,
-                            if self.mic_armed || self.mic_rec_active {
-                                iced::Color::WHITE
-                            } else {
-                                theme::ACCENT_RED
-                            }
-                        ),
-                        text(if self.mic_rec_active { "REC" } else { "Mic" }).size(9.5),
-                    ]
-                    .spacing(3)
-                    .align_y(iced::Alignment::Center),
-                )
-                .style(move |th, st| {
-                    if mic_hot {
-                        theme::btn_red(th, st)
-                    } else {
-                        theme::btn_tab(mic_open)(th, st)
-                    }
-                })
-                .padding([3, 6])
-                .on_press(Message::ToggleMicBar),
-                button(text("+Chords").size(9.5))
-                    .style(theme::btn_blue)
+                with_tooltip(
+                    button(
+                        row![
+                            icon(
+                                IconKind::Mic,
+                                11.0,
+                                if self.mic_armed || self.mic_rec_active {
+                                    iced::Color::WHITE
+                                } else {
+                                    theme::ACCENT_RED
+                                }
+                            ),
+                            text(if self.mic_rec_active { "REC" } else { "Mic" }).size(10.0).wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(3)
+                        .align_y(iced::Alignment::Center),
+                    )
+                    .style(move |th, st| {
+                        if mic_hot {
+                            theme::btn_red(th, st)
+                        } else {
+                            theme::btn_tab(mic_open)(th, st)
+                        }
+                    })
                     .padding([3, 6])
-                    .on_press(Message::InsertChordProgression(self.chord_mood)),
-                button(text(self.chord_mood.label()).size(9.0))
-                    .style(theme::btn_ghost)
-                    .padding([3, 5])
-                    .on_press(Message::CycleChordMood),
-                button(text("+MID").size(9.5))
-                    .style(theme::btn_control)
-                    .padding([3, 6])
-                    .on_press(Message::ImportMidiFile),
-                button(text("MID↗").size(9.5))
-                    .style(theme::btn_control)
-                    .padding([3, 6])
-                    .on_press(Message::ExportMidiFile),
-                button(text("Stems").size(9.5))
-                    .style(theme::btn_control)
-                    .padding([3, 6])
-                    .on_press(Message::BounceStems),
-                button(text("Follow").size(10.0))
-                    .style(theme::btn_tab(self.timeline_follow_playhead))
-                    .padding([3, 7])
-                    .on_press(Message::ToggleTimelineFollow),
-                button(text("Del Clip").size(10.5))
-                    .style(theme::btn_control)
-                    .padding([3, 8])
-                    .on_press(Message::DeleteSelectedClip),
-                button(text("Fit").size(10.5)).style(theme::btn_control).padding([3, 8]).on_press(Message::FitTimeline),
-                icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
-                icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),
-                icon_label_btn(
-                    IconKind::Drawer,
-                    if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { "Hide Editor" } else { "Editor" },
-                    if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
-                    Message::ToggleDrawer,
-                    theme::btn_tab(self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized)),
+                    .on_press(Message::ToggleMicBar),
+                    "Show/hide microphone recording bar",
+                ),
+                with_tooltip(
+                    button(text("+Chords").size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                        .style(theme::btn_blue)
+                        .padding([3, 7])
+                        .on_press(Message::InsertChordProgression(self.chord_mood)),
+                    "Generate a 3-track chord progression using the chosen mood preset",
+                ),
+                with_tooltip(
+                    pick_list(
+                        chords::ChordMoodPreset::ALL,
+                        Some(self.chord_mood),
+                        Message::SelectChordMood,
+                    )
+                    .style(theme::pick_list_style)
+                    .menu_style(theme::menu_style)
+                    .text_size(9.5)
+                    .width(Length::Fixed(118.0)),
+                    "Chord progression mood preset (does not change project key)",
+                ),
+                with_tooltip(
+                    button(text("Follow").size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                        .style(theme::btn_tab(self.timeline_follow_playhead))
+                        .padding([3, 7])
+                        .on_press(Message::ToggleTimelineFollow),
+                    "Auto-scroll timeline with playhead",
+                ),
+                with_tooltip(
+                    button(text("Del Clip").size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                        .style(theme::btn_control)
+                        .padding([3, 7])
+                        .on_press(Message::DeleteSelectedClip),
+                    "Delete selected clip (Delete)",
+                ),
+                with_tooltip(
+                    button(text("Fit").size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                        .style(theme::btn_control)
+                        .padding([3, 7])
+                        .on_press(Message::FitTimeline),
+                    "Fit full song horizontally in view",
+                ),
+                with_tooltip(
+                    icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
+                    "Zoom out timeline (Ctrl+Wheel)",
+                ),
+                with_tooltip(
+                    icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),
+                    "Zoom in timeline (Ctrl+Wheel)",
+                ),
+                with_tooltip(
+                    button(
+                        row![
+                            icon(
+                                IconKind::Drawer,
+                                12.0,
+                                if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                            ),
+                            text(if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { "Hide Editor" } else { "Editor" })
+                                .size(10.5)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                    )
+                    .style(theme::btn_tab(self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized)))
+                    .padding([4, 8])
+                    .on_press(Message::ToggleDrawer),
+                    "Show/hide bottom Piano Roll, Automation & FX editor",
                 ),
             ]
-            .spacing(5)
+            .spacing(4)
             .align_y(iced::Alignment::Center),
         ]
         .spacing(5);
@@ -737,13 +836,61 @@ impl TaktApp {
                 });
                 if !is_drums {
                     tab_bar = tab_bar
-                        .push(icon_btn(IconKind::ChevronDown, theme::TEXT_SECONDARY, Message::PianoOctDown, theme::btn_control, [4, 6]))
-                        .push(icon_btn(IconKind::ChevronUp, theme::TEXT_SECONDARY, Message::PianoOctUp, theme::btn_control, [4, 6]));
+                        .push(with_tooltip(
+                            icon_btn(IconKind::ChevronDown, theme::TEXT_SECONDARY, Message::PianoOctDown, theme::btn_control, [4, 6]),
+                            "Scroll piano roll down one octave",
+                        ))
+                        .push(with_tooltip(
+                            icon_btn(IconKind::ChevronUp, theme::TEXT_SECONDARY, Message::PianoOctUp, theme::btn_control, [4, 6]),
+                            "Scroll piano roll up one octave",
+                        ));
                 }
+                tab_bar = tab_bar
+                    .push(with_tooltip(
+                        button(text("Follow").size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                            .style(theme::btn_tab(self.piano_follow_playhead))
+                            .padding([4, 7])
+                            .on_press(Message::TogglePianoFollow),
+                        "Auto-scroll Piano Roll with playhead",
+                    ))
+                    .push(with_tooltip(
+                        button(text("-").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomOut),
+                        "Zoom out Piano Roll (Ctrl+Wheel)",
+                    ))
+                    .push(with_tooltip(
+                        button(text("+").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomIn),
+                        "Zoom in Piano Roll (Ctrl+Wheel)",
+                    ))
+                    .push(with_tooltip(
+                        button(text("Fit").size(10.0)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomFit),
+                        "Fit all notes inside Piano Roll",
+                    ));
+            }
+            if is_float {
+                tab_bar = tab_bar
+                    .push(with_tooltip(
+                        icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]),
+                        "Minimize editor panel",
+                    ))
+                    .push(with_tooltip(
+                        icon_btn(IconKind::Redock, theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_ghost, [3, 5]),
+                        "Redock editor into main window",
+                    ));
+            } else {
+                tab_bar = tab_bar
+                    .push(with_tooltip(
+                        icon_btn(IconKind::Undock, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Undocked { x: 260.0, y: 310.0, w: 960.0, h: 420.0 }), theme::btn_ghost, [3, 5]),
+                        "Pop editor out as floating panel",
+                    ))
+                    .push(with_tooltip(
+                        icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]),
+                        "Minimize editor panel",
+                    ));
+            }
+
+            let helper_bar: Element<'_, Message> = if self.drawer_tab == DrawerTab::PianoRoll {
                 let sel_count = self.selected_notes.len();
-                let iso_label = if self.piano_isolate_notes && sel_count > 0 {
-                    format!("Solo Sel ({sel_count})")
-                } else if sel_count > 1 {
+                let iso_label = if sel_count > 0 {
                     format!("Solo Sel ({sel_count})")
                 } else {
                     "Solo Sel".into()
@@ -751,51 +898,49 @@ impl TaktApp {
                 let mute_label = if sel_count > 1 { format!("Mute ({sel_count})") } else { "Mute Note".into() };
                 let del_label = if sel_count > 1 { format!("Del ({sel_count})") } else { "Del Note".into() };
                 let iso_on = self.piano_isolate_notes && sel_count > 0;
-                tab_bar = tab_bar
-                    .push(
-                        button(text("Follow").size(10.0))
-                            .style(theme::btn_tab(self.piano_follow_playhead))
-                            .padding([4, 7])
-                            .on_press(Message::TogglePianoFollow),
-                    )
-                    .push(button(text("-").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomOut))
-                    .push(button(text("+").size(10.5)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomIn))
-                    .push(button(text("Fit").size(10.0)).style(theme::btn_control).padding([4, 7]).on_press(Message::PianoZoomFit))
-                    .push(
-                        button(text(iso_label).size(10.5))
+                row![
+                    text("Click add · Drag move · Shift+drag select · Alt+drag mute · Ctrl+wheel zoom")
+                        .size(9.5)
+                        .color(theme::TEXT_MUTED),
+                    space::horizontal(),
+                    with_tooltip(
+                        button(text(iso_label).size(10.0).wrapping(iced::widget::text::Wrapping::None))
                             .style(theme::btn_cycle(iso_on))
-                            .padding([4, 8])
+                            .padding([3, 7])
                             .on_press(Message::ToggleIsolateNotes),
-                    )
-                    .push(button(text(mute_label).size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::ToggleSelectedNoteMute))
-                    .push(button(text(del_label).size(10.5)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::DeleteSelectedNote));
-            }
-            if is_float {
-                tab_bar = tab_bar
-                    .push(icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]))
-                    .push(icon_btn(IconKind::Redock, theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_ghost, [3, 5]));
+                        "Temporarily mute unselected notes (Ctrl+I)",
+                    ),
+                    with_tooltip(
+                        button(text(mute_label).size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                            .style(theme::btn_neutral)
+                            .padding([3, 7])
+                            .on_press(Message::ToggleSelectedNoteMute),
+                        "Mute/unmute selected note(s)",
+                    ),
+                    with_tooltip(
+                        button(text(del_label).size(10.0).wrapping(iced::widget::text::Wrapping::None))
+                            .style(theme::btn_neutral)
+                            .padding([3, 7])
+                            .on_press(Message::DeleteSelectedNote),
+                        "Delete selected note(s) (Delete)",
+                    ),
+                ]
+                .spacing(5)
+                .align_y(iced::Alignment::Center)
+                .into()
             } else {
-                tab_bar = tab_bar
-                    .push(icon_btn(IconKind::Undock, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Undocked { x: 260.0, y: 310.0, w: 960.0, h: 420.0 }), theme::btn_ghost, [3, 5]))
-                    .push(icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]));
-            }
-
-            let helper_bar: Element<'_, Message> = row![
-                text(match self.drawer_tab {
-                    DrawerTab::PianoRoll => "Click = add · Drag = move · Shift+drag = select · Alt+drag = mute · Ctrl+wheel = zoom",
-                    DrawerTab::Automation => "Click = add node · Drag = reshape curve · Right-click = delete node",
-                    DrawerTab::Instrument => "Edit instrument params, SoundFont presets, or insert/toggle FX",
-                })
-                .size(9.5)
-                .color(theme::TEXT_MUTED),
-                space::horizontal(),
-                text(crate::timeline::truncate_canvas_text(&self.notice, 260.0, 9.5))
+                row![
+                    text(match self.drawer_tab {
+                        DrawerTab::Automation => "Click = add node · Drag = reshape curve · Right-click = delete node",
+                        _ => "Edit instrument params, SoundFont presets, or insert/toggle FX",
+                    })
                     .size(9.5)
-                    .color(theme::ACCENT_YELLOW),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .into();
+                    .color(theme::TEXT_MUTED),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .into()
+            };
 
             let drawer_body: Element<'_, Message> = match self.drawer_tab {
                 DrawerTab::PianoRoll => {
@@ -839,8 +984,27 @@ impl TaktApp {
                         )
                         .map(Message::PianoRoll)
                     } else {
-                        container(text("Select or create a MIDI region on the timeline.").color(theme::TEXT_MUTED))
-                            .padding(16)
+                        let can_make_clip = sel_track.is_some_and(|t| !t.locked && t.instrument.is_some());
+                        let mut empty_col = column![
+                            text("No MIDI clip selected — double-click an instrument lane, or create one below.")
+                                .size(11.0)
+                                .color(theme::TEXT_MUTED),
+                        ]
+                        .spacing(8)
+                        .align_x(iced::Alignment::Center);
+                        if can_make_clip {
+                            empty_col = empty_col.push(
+                                button(text("+ New MIDI Clip").size(11.0))
+                                    .style(theme::btn_blue)
+                                    .padding([5, 12])
+                                    .on_press(Message::CreateClipOnSelectedTrack),
+                            );
+                        }
+                        container(empty_col)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill)
                             .into()
                     }
                 }
@@ -1056,7 +1220,14 @@ impl TaktApp {
                                     let pi = pad.index;
                                     card = card.push(
                                         row![
-                                            text(format!("Bank {} Pad {} ({}) choke={:?}  |  1-8/NP 1-8 · NP.+1-8 (9-16) · 9 Flip Bank · Hold Shift Peek", if active_b { "B" } else { "A" }, pi + 1, pad.name, pad.choke_group)).size(9.5).color(theme::TEXT_MUTED),
+                                            text(format!(
+                                                "Bank {} Pad {} ({}) · Keys 1–8 trigger · 9 flips Bank A/B · Shift peeks",
+                                                if active_b { "B" } else { "A" },
+                                                pi + 1,
+                                                pad.name
+                                            ))
+                                            .size(9.5)
+                                            .color(theme::TEXT_MUTED),
                                             space::horizontal(),
                                             button(text(if pad.muted { "Unmute" } else { "Mute" }).size(10.5))
                                                 .style(theme::btn_mute(pad.muted))
@@ -1367,13 +1538,13 @@ impl TaktApp {
                             )
                             .push(
                                 row![
-                                    button(text("+Filt").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_filter())),
-                                    button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_eq())),
-                                    button(text("+Cmp").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_compressor())),
-                                    button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_delay())),
-                                    button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_reverb())),
-                                    button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_drive())),
-                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddMasterEffect(EffectParams::default_pitch_correct())),
+                                    button(text("+Filter").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_filter())),
+                                    button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_eq())),
+                                    button(text("+Comp").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_compressor())),
+                                    button(text("+Delay").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_delay())),
+                                    button(text("+Reverb").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_reverb())),
+                                    button(text("+Drive").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_drive())),
+                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_pitch_correct())),
                                 ]
                                 .spacing(3),
                             );
@@ -1442,7 +1613,8 @@ impl TaktApp {
                                     if !loaded {
                                         card = card.push(text("Missing — state preserved").size(10).color(theme::ACCENT_YELLOW));
                                     } else if let Some(params) = self.clap_params.get(&fx_id) {
-                                        for p in params.iter().take(6) {
+                                        let fx_limit = if self.clap_show_all_params { params.len() } else { 6 };
+                                        for p in params.iter().take(fx_limit) {
                                             let pid = p.id;
                                             card = card.push(
                                                 row![
@@ -1458,6 +1630,14 @@ impl TaktApp {
                                                 .align_y(iced::Alignment::Center),
                                             );
                                         }
+                                        if params.len() > 6 {
+                                            card = card.push(
+                                                button(text(if self.clap_show_all_params { "Show Less".into() } else { format!("All ({})", params.len()) }).size(9.5))
+                                                    .style(theme::btn_ghost)
+                                                    .padding([2, 6])
+                                                    .on_press(Message::ToggleClapShowAll),
+                                            );
+                                        }
                                     }
                                     fx_col = fx_col.push(container(card).padding(8).style(theme::card_style));
                                 }
@@ -1467,13 +1647,13 @@ impl TaktApp {
                     } else {
                         fx_col = fx_col.push(
                             row![
-                                button(text("+Filt").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
-                                button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
-                                button(text("+Cmp").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
-                                button(text("+Dly").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
-                                button(text("+Rev").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
-                                button(text("+Drv").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
-                                button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 7]).on_press(Message::AddBuiltinEffect(EffectParams::default_pitch_correct())),
+                                button(text("+Filter").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_filter())),
+                                button(text("+EQ").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_eq())),
+                                button(text("+Comp").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_compressor())),
+                                button(text("+Delay").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
+                                button(text("+Reverb").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
+                                button(text("+Drive").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
+                                button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_pitch_correct())),
                             ]
                             .spacing(3),
                         );
@@ -1568,7 +1748,8 @@ impl TaktApp {
                                                 .align_y(iced::Alignment::Center),
                                             );
                                         } else if let Some(params) = self.clap_params.get(&fx_id) {
-                                            for p in params.iter().take(6) {
+                                            let fx_limit = if self.clap_show_all_params { params.len() } else { 6 };
+                                            for p in params.iter().take(fx_limit) {
                                                 let pid = p.id;
                                                 card = card.push(
                                                     row![
@@ -1582,6 +1763,14 @@ impl TaktApp {
                                                     ]
                                                     .spacing(4)
                                                     .align_y(iced::Alignment::Center),
+                                                );
+                                            }
+                                            if params.len() > 6 {
+                                                card = card.push(
+                                                    button(text(if self.clap_show_all_params { "Show Less".into() } else { format!("All ({})", params.len()) }).size(9.5))
+                                                        .style(theme::btn_ghost)
+                                                        .padding([2, 6])
+                                                        .on_press(Message::ToggleClapShowAll),
                                                 );
                                             }
                                         }
@@ -1770,8 +1959,8 @@ impl TaktApp {
                 self.playing,
                 self.looper_bars,
                 progress,
-                self.metronome_on,
                 self.quantize_idx,
+                self.win_size.width,
             ));
         }
         if self.keys_strip_open {
@@ -1929,7 +2118,7 @@ impl TaktApp {
                 8.0
             };
             let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 250.0).max(16.0));
-            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 350.0).max(60.0));
+            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 420.0).max(60.0));
             let mut mcol = column![
                 text(if is_audio { "AUDIO CLIP" } else { "MIDI CLIP" }).size(9.0).color(theme::LCD_TEAL),
             ]
@@ -2081,6 +2270,67 @@ impl TaktApp {
             layers = layers.push(backdrop);
         }
 
+        if self.file_menu_open {
+            let item = |ic: Option<IconKind>, label: &'static str, msg: Message| -> Element<'_, Message> {
+                let content: Element<'_, Message> = if let Some(k) = ic {
+                    row![icon(k, 12.0, theme::TEXT_SECONDARY), text(label).size(11.0).color(theme::TEXT_PRIMARY)]
+                        .spacing(7)
+                        .align_y(iced::Alignment::Center)
+                        .into()
+                } else {
+                    row![space::horizontal().width(Length::Fixed(12.0)), text(label).size(11.0).color(theme::TEXT_PRIMARY)]
+                        .spacing(7)
+                        .align_y(iced::Alignment::Center)
+                        .into()
+                };
+                button(content)
+                    .style(theme::btn_ghost)
+                    .padding([5, 10])
+                    .width(Length::Fill)
+                    .on_press(msg)
+                    .into()
+            };
+            let menu_card = container(
+                column![
+                    item(Some(IconKind::FileNew), "New Blank Project", Message::NewProject),
+                    item(Some(IconKind::FolderOpen), "Open Project…", Message::OpenProject),
+                    item(None, "Recent Projects…", Message::ToggleRecentMenu),
+                    container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),
+                    item(Some(IconKind::Save), "Save  (Ctrl+S)", Message::SaveProject),
+                    item(Some(IconKind::Save), "Save As (.alo)…  (Ctrl+Shift+S)", Message::SaveProjectAs),
+                    container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),
+                    item(Some(IconKind::ImportAudio), "Import Audio (WAV / FLAC)…", Message::ImportAudio),
+                    item(None, "Import MIDI (.mid)…", Message::ImportMidiFile),
+                    container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),
+                    item(Some(IconKind::Bounce), "Export Audio (WAV/MP3/FLAC)…", Message::BounceWav),
+                    item(None, "Export MIDI (.mid)…", Message::ExportMidiFile),
+                    item(None, "Export Track Stems (.wav)…", Message::BounceStems),
+                ]
+                .spacing(2),
+            )
+            .padding(6)
+            .width(Length::Fixed(242.0))
+            .style(theme::panel_style);
+            let close_bg = button(space::horizontal().width(Length::Fill).height(Length::Fill))
+                .style(|_, _| button::Style {
+                    background: Some(iced::Background::Color(iced::Color::TRANSPARENT)),
+                    ..Default::default()
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on_press(Message::ToggleFileMenu);
+            layers = layers.push(close_bg);
+            layers = layers.push(
+                column![
+                    space::vertical().height(Length::Fixed(42.0)),
+                    row![space::horizontal().width(Length::Fixed(170.0)), menu_card, space::horizontal()],
+                    space::vertical(),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            );
+        }
+
         if self.recent_menu_open {
             let mut list_col = column![].spacing(4);
             if self.app_config.recent_projects.is_empty() {
@@ -2175,6 +2425,7 @@ impl TaktApp {
             let has_track = self.selected_track.is_some();
             layers = layers.push(
                 container(clap_browser::render_clap_browser(
+                    self.win_size,
                     &self.scanned_plugins,
                     self.plugin_scan_rx.is_some(),
                     &self.clap_browser_search,
@@ -2205,6 +2456,8 @@ impl TaktApp {
         if self.settings_open {
             layers = layers.push(
                 container(settings::render_settings(
+                    self.settings_tab,
+                    self.win_size,
                     &self.app_config,
                     &self.keymap,
                     self.listening_shortcut,
@@ -2228,6 +2481,7 @@ impl TaktApp {
         if self.manual_open {
             layers = layers.push(
                 container(manual::render_manual(
+                    self.win_size,
                     self.manual_section,
                     &self.keymap,
                     Message::SelectManualSection,
@@ -2255,7 +2509,7 @@ impl TaktApp {
             match self.tour_state {
                 tour::TourState::WelcomePrompt => {
                     layers = layers.push(
-                        container(tour::render_welcome_card())
+                        container(tour::render_welcome_card(self.win_size.width))
                             .width(Length::Fill)
                             .height(Length::Fill)
                             .align_x(iced::alignment::Horizontal::Right)
@@ -2265,7 +2519,7 @@ impl TaktApp {
                 }
                 tour::TourState::Active(idx) => {
                     layers = layers.push(
-                        container(tour::render_coach_card(idx))
+                        container(tour::render_coach_card(idx, self.win_size.width))
                             .width(Length::Fill)
                             .height(Length::Fill)
                             .align_x(iced::alignment::Horizontal::Right)
@@ -2362,6 +2616,51 @@ impl TaktApp {
                         background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
                         ..Default::default()
                     }),
+            );
+        }
+
+        // Top-level notice/error toast rendered ABOVE modals so feedback never disappears
+        // when the editor is hidden or Settings/Plugins is open.
+        if !self.notice.is_empty() {
+            let max_toast_w = (self.win_size.width - 36.0).clamp(240.0, 560.0);
+            let is_warn = {
+                let low = self.notice.to_ascii_lowercase();
+                low.contains("fail") || low.contains("error") || low.contains("missing") || low.contains("locked") || low.contains("conflict") || low.contains("shadow")
+            };
+            let toast_border = if is_warn { theme::ACCENT_AMBER } else { theme::LCD_TEAL };
+            let toast = container(
+                row![
+                    text(&self.notice)
+                        .size(10.5)
+                        .color(if is_warn { theme::ACCENT_YELLOW } else { theme::TEXT_PRIMARY }),
+                    with_tooltip(
+                        icon_btn(IconKind::Close, theme::TEXT_MUTED, Message::DismissNotice, theme::btn_ghost, [2, 5]),
+                        "Dismiss message",
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            )
+            .padding([6, 10])
+            .max_width(max_toast_w)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgba(0.10, 0.11, 0.13, 0.96))),
+                border: iced::Border {
+                    color: toast_border,
+                    width: 1.2,
+                    radius: 6.0.into(),
+                },
+                shadow: iced::Shadow::default(),
+                snap: true,
+                text_color: None,
+            });
+            layers = layers.push(
+                container(toast)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Left)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 86.0, left: 266.0 }),
             );
         }
 

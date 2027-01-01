@@ -461,7 +461,7 @@ pub(crate) fn render_mic_bar<'a>(
         .style(theme::pick_list_style)
         .menu_style(theme::menu_style)
         .text_size(10.0)
-        .width(Length::Fixed(222.0));
+        .width(Length::Fixed(185.0));
 
     let meter_color = if mic_peak_hold > 0.95 {
         theme::ACCENT_RED
@@ -510,7 +510,7 @@ pub(crate) fn render_mic_bar<'a>(
             .step(0.5_f32)
             .width(Length::Fixed(72.0))
             .style(theme::slider_style(theme::LCD_TEAL)),
-        button(text(if mic_monitor_on { "Mon ON" } else { "Mon" }).size(9.5))
+        button(text(if mic_monitor_on { "Monitor ON" } else { "Monitor" }).size(9.5))
             .style(move |th, st| {
                 if mic_monitor_on {
                     theme::btn_cycle(true)(th, st)
@@ -524,7 +524,7 @@ pub(crate) fn render_mic_bar<'a>(
             peak_l: mic_level,
             peak_r: mic_level,
         })
-        .width(Length::Fixed(108.0))
+        .width(Length::Fixed(88.0))
         .height(Length::Fixed(16.0)),
         text(peak_db_label(mic_peak_hold))
             .size(9.5)

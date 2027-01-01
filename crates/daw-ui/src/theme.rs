@@ -25,11 +25,39 @@ pub const BORDER_LIGHT: Color = Color::from_rgb(0.305, 0.305, 0.333);   // #4E4E
 
 // --- Typography ---
 pub const TEXT_PRIMARY: Color = Color::from_rgb(0.910, 0.910, 0.925);   // #E8E8EC
-pub const TEXT_SECONDARY: Color = Color::from_rgb(0.710, 0.710, 0.745); // #B5B5BE
-pub const TEXT_MUTED: Color = Color::from_rgb(0.515, 0.515, 0.555);     // #83838E
+pub const TEXT_SECONDARY: Color = Color::from_rgb(0.745, 0.745, 0.780); // #BEBEC7
+pub const TEXT_MUTED: Color = Color::from_rgb(0.625, 0.625, 0.670);     // #A0A0AB (WCAG AA >= 4.5:1 on panel/headers)
 pub const LCD_TEXT: Color = Color::from_rgb(0.865, 0.925, 0.955);       // #DCECF3
 pub const LCD_TEAL: Color = Color::from_rgb(0.345, 0.855, 0.775);       // #58DAC6
-pub const LCD_MUTED: Color = Color::from_rgb(0.455, 0.545, 0.590);      // #748B96
+pub const LCD_MUTED: Color = Color::from_rgb(0.555, 0.650, 0.695);      // #8EA6B1
+
+/// Pick dark or light text with strong contrast over any colored region title bar.
+pub fn contrast_fg_for(bg: Color) -> Color {
+    let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
+    if lum >= 0.42 {
+        Color::from_rgb(0.06, 0.07, 0.09)
+    } else {
+        Color::from_rgb(0.96, 0.97, 0.99)
+    }
+}
+
+pub fn tooltip_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.09, 0.10, 0.12, 0.97))),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: BORDER_LIGHT,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 6.0,
+        },
+        snap: true,
+    }
+}
 
 // --- Logic Pro semantic accents ---
 pub const ACCENT_BLUE: Color = Color::from_rgb(0.184, 0.518, 0.961);    // #2F84F5

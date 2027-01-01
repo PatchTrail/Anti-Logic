@@ -15,6 +15,7 @@ pub fn plugin_scroll_id() -> iced::widget::Id {
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_clap_browser<'a, M: Clone + 'a>(
+    win_size: iced::Size,
     plugins: &'a [ScannedPlugin],
     scanning: bool,
     search: &'a str,
@@ -156,7 +157,13 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
-                            text(&p.id).size(9).color(theme::TEXT_MUTED),
+                            text(match p.format {
+                                PluginFormat::Clap => "CLAP · recommended cross-platform",
+                                PluginFormat::Vst3 => "VST3 · audio & dark controls view",
+                                PluginFormat::Lv2 => "LV2 · native Linux plugin",
+                            })
+                            .size(9.5)
+                            .color(theme::TEXT_MUTED),
                         ]
                         .spacing(1),
                         space::horizontal(),
@@ -215,7 +222,13 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
-                            text(&p.id).size(9).color(theme::TEXT_MUTED),
+                            text(match p.format {
+                                PluginFormat::Clap => "CLAP · recommended cross-platform",
+                                PluginFormat::Vst3 => "VST3 · audio & dark controls view",
+                                PluginFormat::Lv2 => "LV2 · native Linux plugin",
+                            })
+                            .size(9.5)
+                            .color(theme::TEXT_MUTED),
                         ]
                         .spacing(1),
                         space::horizontal(),
@@ -262,8 +275,8 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         .height(Length::Fill),
     )
     .padding(14)
-    .width(Length::Fixed(760.0))
-    .height(Length::Fixed(480.0))
+    .width(Length::Fixed((win_size.width - 40.0).clamp(360.0, 760.0)))
+    .height(Length::Fixed((win_size.height - 48.0).clamp(300.0, 520.0)))
     .style(theme::panel_style)
     .into()
 }

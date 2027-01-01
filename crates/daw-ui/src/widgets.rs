@@ -6,8 +6,9 @@ use crate::types::Message;
 use daw_core::{DeviceKind, Track};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry};
-use iced::widget::{button, row, text};
+use iced::widget::{button, row, text, tooltip};
 use iced::{Element, Point, Rectangle, Renderer, Size, Theme};
+use std::time::Duration;
 
 pub(crate) struct MeterProgram {
     pub(crate) peak_l: f32,
@@ -105,6 +106,25 @@ pub(crate) fn icon_label_btn<'a>(
     .style(style)
     .padding([5, 8])
     .on_press(msg)
+    .into()
+}
+
+/// Attach a short lingering hover descriptor (shows after ~550 ms without clicking)
+/// so buttons and icons stay clean while explaining their purpose on hover.
+pub(crate) fn with_tooltip<'a>(
+    el: impl Into<Element<'a, Message>>,
+    tip: &'a str,
+) -> Element<'a, Message> {
+    tooltip(
+        el,
+        text(tip).size(10.5).color(theme::TEXT_PRIMARY),
+        tooltip::Position::Bottom,
+    )
+    .delay(Duration::from_millis(550))
+    .gap(5.0)
+    .padding(6.0)
+    .snap_within_viewport(true)
+    .style(theme::tooltip_style)
     .into()
 }
 
