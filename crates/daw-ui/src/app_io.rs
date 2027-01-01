@@ -4,17 +4,40 @@
 use crate::*;
 
 impl TaktApp {
+    /// Stop active transport/recording, rewind scroll & playhead, and drop stale plugin handles
+    /// before replacing the loaded project (prevents past-end minimap panics and lingering audio).
+    fn reset_transport_and_views_for_project_load(&mut self) {
+        self.playing = false;
+        self.recording = false;
+        self.recording_notes.clear();
+        self.mic_rec_active = false;
+        self.mic_rec_buffer.clear();
+        self.mic_rec_target_track = None;
+        self.mic_auto_created_track = None;
+        self.playhead_samples = 0;
+        if let Some(a) = &mut self.audio {
+            a.send_transport(TransportCmd::Stop);
+            a.send_transport(TransportCmd::Seek(0));
+            a.all_notes_off();
+        }
+        self.scroll_x_beats = 0.0;
+        self.scroll_y_px = 0.0;
+        self.piano_scroll_x_beats = 0.0;
+        self.clap_instances.clear();
+        self.clap_params.clear();
+        self.device_latencies.clear();
+    }
+
     pub(crate) fn load_folder(&mut self, dir: &std::path::Path) {
         match project_io::load_project_any(dir) {
             Ok(loaded) => {
+                self.reset_transport_and_views_for_project_load();
                 self.project = loaded.project;
                 self.project_folder = Some(loaded.folder.clone());
                 self.project_file = loaded.alo_file.clone();
                 let recent_entry = loaded.alo_file.clone().unwrap_or_else(|| loaded.folder.clone());
                 self.app_config.push_recent(recent_entry);
                 let _ = config::save_config(&self.app_config);
-                self.piano_scroll_x_beats = 0.0;
-                self.scroll_x_beats = 0.0;
                 self.recent_menu_open = false;
                 self.ids = self.project.next_id_gen();
                 self.undo.clear();
@@ -122,6 +145,7 @@ impl TaktApp {
         let Ok(project) = project_io::load_alo_project_from_bytes(bytes) else {
             return;
         };
+        self.reset_transport_and_views_for_project_load();
         self.project = project;
         self.project_folder = None;
         self.project_file = None;
@@ -152,6 +176,7 @@ impl TaktApp {
     }
 
     pub(crate) fn force_new_project(&mut self) {
+        self.reset_transport_and_views_for_project_load();
         let mut proj = Project::new_starter();
         proj.name = "Untitled".into();
         proj.loop_enabled = false;

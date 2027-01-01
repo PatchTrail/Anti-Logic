@@ -392,7 +392,10 @@ impl TaktApp {
         if let Some(target) = open_folder {
             app.load_folder(&target);
         } else {
-            app.load_bundled_demo();
+            match app.app_config.startup_mode {
+                config::StartupProjectMode::Demo => app.load_bundled_demo(),
+                config::StartupProjectMode::Blank => app.force_new_project(),
+            }
         }
         app.auto_frame_piano_roll();
         app
@@ -1688,6 +1691,7 @@ impl TaktApp {
                 self.pending_action = None;
             }
             Message::SetThemePreset(preset) => self.set_theme_preset(preset),
+            Message::SetStartupMode(mode) => self.set_startup_mode(mode),
             Message::ImportMidiFile => self.import_midi_dialog(),
             Message::ExportMidiFile => self.export_midi_dialog(),
             Message::BounceStems => self.bounce_stems_dialog(),

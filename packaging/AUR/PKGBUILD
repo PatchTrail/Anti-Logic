@@ -1,7 +1,7 @@
 # Maintainer: PatchTrail
 pkgname=anti-logic
-pkgver=2.9.0rc5
-_tag=2.9.0-rc.5
+pkgver=2.9.0rc6
+_tag=2.9.0-rc.6
 pkgrel=1
 pkgdesc="Native Rust DAW with CLAP/VST3/LV2 hosting, self-contained .alo projects, live mic recording, and built-in Pitch Correct FX"
 arch=('x86_64')

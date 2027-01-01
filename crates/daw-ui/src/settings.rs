@@ -70,6 +70,16 @@ pub(crate) fn render_settings<'a>(
     .text_size(11)
     .width(Length::Fixed(150.0));
 
+    let startup_pick = pick_list(
+        crate::config::StartupProjectMode::ALL,
+        Some(cfg.startup_mode),
+        Message::SetStartupMode,
+    )
+    .style(theme::pick_list_style)
+    .menu_style(theme::menu_style)
+    .text_size(11)
+    .width(Length::Fixed(190.0));
+
     let audio_card = container(
         column![
             text("AUDIO ENGINE & THEME (restart app to apply rate/buffer)").size(10).color(theme::LCD_TEAL),
@@ -117,6 +127,16 @@ pub(crate) fn render_settings<'a>(
                     .style(theme::btn_neutral)
                     .padding([3, 8])
                     .on_press(Message::ExportThemeJson),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text("Startup Project:").size(11).color(theme::TEXT_SECONDARY),
+                crate::widgets::with_tooltip(
+                    startup_pick,
+                    "Choose what opens on launch: demo song or a blank project (applies next launch)",
+                ),
+                text("(applies on next launch)").size(9.0).color(theme::TEXT_MUTED),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -395,7 +415,7 @@ pub(crate) fn render_settings<'a>(
         crate::types::SettingsTab::Neural => models_card.into(),
     };
     let target_h = match active_tab {
-        crate::types::SettingsTab::Audio => 320.0,
+        crate::types::SettingsTab::Audio => 360.0,
         crate::types::SettingsTab::Paths => 250.0,
         crate::types::SettingsTab::Layouts => 260.0,
         crate::types::SettingsTab::Shortcuts => 580.0,

@@ -6,7 +6,14 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.5)
+## Highlights (v2.9.0-rc.6)
+
+- **Tour & Project-Switch Crash Fix + Startup Project Option**:
+  - Fixed a Rust panic (`clamp(10.0, 0.0)`) when starting the Guided Tour or loading a shorter song while playing/scrolled past its end (`minimap_viewport_rect` and `fade_handle_xs` safe clamping).
+  - Unified `reset_transport_and_views_for_project_load()` across Open, Guided Tour, embedded demos, and New Blank Project: stops active playback/recording, resets playhead and scroll positions to `0`, and clears stale external plugin handles/latencies before hydrating the new project.
+  - Added **Settings → Audio & Theme → Startup Project** (`Demo Song (Back Again)` or `Blank Project`), persisted in `config.json` (defaults to demo for existing configs; applies on next launch).
+
+### Earlier Highlights (v2.9.0-rc.5)
 
 - **Musician-First UI/UX Pass**:
   - **Real `File ▾` menu & responsive bars**: Replaced the wide file icon row with a vector-icon `File ▾` dropdown (New Blank, Open, Recent, Save, Save As `.alo`, Import Audio/MIDI, Export Audio/MIDI/Stems); responsive LCD collapsing below `1200px`/`1340px`, `Wrapping::None` on `Hide Editor` and toolbar controls, compact `F1–F9` pads on narrow Looper bars, slimmer Mic bar, and Piano Roll `Solo Sel`/`Mute`/`Del` moved onto the helper row.

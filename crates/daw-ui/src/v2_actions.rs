@@ -1,7 +1,7 @@
 //! Cohesive `impl TaktApp` actions for v2.0.0 customization & I/O:
 //! Theme presets, remappable `keymap.json` shortcuts, `.mid` import/export, and stem bounce.
 
-use crate::config::{self, ThemePreset};
+use crate::config::{self, StartupProjectMode, ThemePreset};
 use crate::keymap::{self, ShortcutAction};
 use crate::types::Message;
 use crate::{TaktApp, audio_files, midi_io};
@@ -12,6 +12,12 @@ impl TaktApp {
         self.app_config.theme_preset = preset;
         let _ = config::save_config(&self.app_config);
         self.notice = format!("Theme set to {}", preset.label());
+    }
+
+    pub(crate) fn set_startup_mode(&mut self, mode: StartupProjectMode) {
+        self.app_config.startup_mode = mode;
+        let _ = config::save_config(&self.app_config);
+        self.notice = format!("Startup project set to {} (applies on next launch)", mode.label());
     }
 
     pub(crate) fn import_midi_dialog(&mut self) {

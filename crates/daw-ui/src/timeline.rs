@@ -199,9 +199,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineOverviewCanvas<'a> {
         }
 
         // Current viewport box (bright translucent frame like Adobe Audition)
-        let vx0 = (self.scroll_x_beats / total).clamp(0.0, 1.0) * w;
-        let vw = ((self.visible_beats / total) * w).clamp(10.0, w - vx0);
-        let vp_rect = rounded_rect(vx0 + 0.5, 1.0, (vw - 1.0).max(8.0), h - 2.0, 3.0);
+        let (vx0, vw) = minimap_viewport_rect(self.scroll_x_beats, self.visible_beats, total, w);
+        let vp_rect = rounded_rect(vx0 + 0.5, 1.0, (vw - 1.0).max(0.0), h - 2.0, 3.0);
         frame.fill(&vp_rect, Color::from_rgba(0.88, 0.94, 1.0, 0.12));
         frame.stroke(
             &vp_rect,
@@ -436,14 +435,35 @@ pub(crate) fn truncate_canvas_text(s: &str, max_px: f32, font_px: f32) -> String
     }
 }
 
+/// Compute safe `(x, width)` for the minimap viewport frame without panicking when
+/// `scroll_x_beats` exceeds `total_beats` (e.g. switching to a shorter song) or on narrow views.
+fn minimap_viewport_rect(scroll_x_beats: f32, visible_beats: f32, total_beats: f32, w: f32) -> (f32, f32) {
+    if !w.is_finite() || w <= 0.0 || !total_beats.is_finite() || total_beats <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let min_vw = 10.0_f32.min(w);
+    let vis = if visible_beats.is_finite() { visible_beats.max(0.0) } else { 0.0 };
+    let vw = ((vis / total_beats) * w).clamp(min_vw, w);
+    let scr = if scroll_x_beats.is_finite() { scroll_x_beats } else { 0.0 };
+    let max_x = (w - vw).max(0.0);
+    let vx0 = ((scr / total_beats) * w).clamp(0.0, max_x);
+    (vx0, vw)
+}
+
 fn fade_handle_xs(x: f32, w: f32, fi_t: f32, fo_t: f32, clip_len_ticks: f32) -> (f32, f32) {
-    let mut fi_hx = (x + (fi_t / clip_len_ticks) * w).clamp(x + 5.0, x + w - 5.0);
-    let mut fo_hx = (x + w - (fo_t / clip_len_ticks) * w).clamp(x + 5.0, x + w - 5.0);
+    if !w.is_finite() || w <= 10.0 || !clip_len_ticks.is_finite() || clip_len_ticks <= 0.0 {
+        let mid = x + w.max(0.0) * 0.5;
+        return (mid, mid);
+    }
+    let lo = x + 5.0;
+    let hi = (x + w - 5.0).max(lo);
+    let mut fi_hx = (x + (fi_t / clip_len_ticks) * w).clamp(lo, hi);
+    let mut fo_hx = (x + w - (fo_t / clip_len_ticks) * w).clamp(lo, hi);
     // Keep handles visually separated so neither ever hides underneath the other
     if fo_hx - fi_hx < 10.0 {
         let mid = 0.5 * (fi_hx + fo_hx);
-        fi_hx = (mid - 5.0).max(x + 5.0);
-        fo_hx = (mid + 5.0).min(x + w - 5.0);
+        fi_hx = (mid - 5.0).max(lo);
+        fo_hx = (mid + 5.0).min(hi);
     }
     (fi_hx, fo_hx)
 }
@@ -1862,6 +1882,27 @@ mod tests {
         let (mi, mo) = fade_handle_xs(100.0, 200.0, 3840.0, 3840.0, 7680.0);
         assert!(mo - mi >= 10.0, "expected separated fade handles when touching, got {mi} and {mo}");
         assert!(mi >= 105.0 && mo <= 295.0);
+        // Very narrow clips must never panic on clamp(min > max).
+        let (ni, no) = fade_handle_xs(50.0, 6.0, 100.0, 100.0, 1000.0);
+        assert_eq!(ni, no);
+        let (zi, zo) = fade_handle_xs(50.0, 0.0, 0.0, 0.0, 1000.0);
+        assert_eq!(zi, zo);
+    }
+
+    #[test]
+    fn minimap_viewport_rect_never_panics_past_end_or_narrow() {
+        // Switching from a long playing song to shorter Robot Intro (32 beats):
+        let (x, w) = minimap_viewport_rect(42.0, 16.0, 32.0, 800.0);
+        assert!(x >= 0.0 && w >= 10.0 && x + w <= 800.001, "got x={x} w={w}");
+        // Scroll well beyond total with small viewport:
+        let (x2, w2) = minimap_viewport_rect(999.0, 0.1, 32.0, 500.0);
+        assert!(x2 >= 0.0 && w2 >= 10.0 && x2 + w2 <= 500.001, "got x={x2} w={w2}");
+        // Tiny / zero / NaN widths:
+        let (x3, w3) = minimap_viewport_rect(10.0, 4.0, 32.0, 6.0);
+        assert_eq!((x3, w3), (0.0, 6.0));
+        assert_eq!(minimap_viewport_rect(10.0, 4.0, 0.0, 800.0), (0.0, 0.0));
+        let (x4, w4) = minimap_viewport_rect(f32::NAN, f32::NAN, 32.0, 400.0);
+        assert!(x4.is_finite() && w4.is_finite() && x4 + w4 <= 400.001);
     }
 
     #[test]

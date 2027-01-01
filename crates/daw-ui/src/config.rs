@@ -48,12 +48,37 @@ impl std::fmt::Display for ThemePreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StartupProjectMode {
+    #[default]
+    Demo,
+    Blank,
+}
+
+impl StartupProjectMode {
+    pub const ALL: &'static [Self] = &[Self::Demo, Self::Blank];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Demo => "Demo Song (Back Again)",
+            Self::Blank => "Blank Project",
+        }
+    }
+}
+
+impl std::fmt::Display for StartupProjectMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub sample_rate: u32,
     pub buffer_size: u32,
     pub theme_preset: ThemePreset,
+    pub startup_mode: StartupProjectMode,
     pub custom_clap_paths: Vec<PathBuf>,
     pub custom_vst3_paths: Vec<PathBuf>,
     pub custom_lv2_paths: Vec<PathBuf>,
@@ -87,6 +112,7 @@ impl Default for AppConfig {
             sample_rate: 48_000,
             buffer_size: 128,
             theme_preset: ThemePreset::LogicGraphite,
+            startup_mode: StartupProjectMode::Demo,
             custom_clap_paths: Vec::new(),
             custom_vst3_paths: Vec::new(),
             custom_lv2_paths: Vec::new(),
@@ -173,6 +199,7 @@ mod tests {
         let cfg = AppConfig {
             sample_rate: 44_100,
             buffer_size: 256,
+            startup_mode: StartupProjectMode::Blank,
             custom_clap_paths: vec![PathBuf::from("/opt/my-clap")],
             onboarding_complete: true,
             saved_layouts: vec![SavedLayout {
@@ -190,6 +217,7 @@ mod tests {
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.sample_rate, 44_100);
         assert_eq!(loaded.buffer_size, 256);
+        assert_eq!(loaded.startup_mode, StartupProjectMode::Blank);
         assert_eq!(loaded.saved_layouts.len(), 1);
         assert!(loaded.onboarding_complete);
 
@@ -199,6 +227,7 @@ mod tests {
         let loaded_min = load_config_from(&minimal).unwrap();
         assert_eq!(loaded_min.sample_rate, 96_000);
         assert_eq!(loaded_min.buffer_size, 128);
+        assert_eq!(loaded_min.startup_mode, StartupProjectMode::Demo);
         assert!(!loaded_min.onboarding_complete);
 
         let mut rec_cfg = AppConfig::default();

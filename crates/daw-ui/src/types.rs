@@ -327,6 +327,7 @@ pub(crate) enum Message {
     ConfirmDiscardAndQuit,
     CancelQuit,
     SetThemePreset(crate::config::ThemePreset),
+    SetStartupMode(crate::config::StartupProjectMode),
     ExportThemeJson,
     ImportMidiFile,
     ExportMidiFile,
