@@ -89,6 +89,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     }
     let mut filter_bar = row![
         text_input("Search plugins (name, vendor, URI)...", search)
+            .id(iced::widget::Id::new(crate::types::TEXT_INPUT_IDS[3]))
             .style(theme::text_input_style)
             .on_input(on_search)
             .on_submit(on_search_submit)

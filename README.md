@@ -6,7 +6,41 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.3)
+## Highlights (v2.9.0-rc.4)
+
+- **Audio Engine & Timing Hardening**:
+  - Fixed the RT chunk-splitter bug (`e.sample <= self.playhead`) that skipped close notes/flams/chords within `256` samples (~`5.3 ms` @ 48 kHz) of an earlier event on the same track.
+  - Excluded drum one-shots from the 128-entry `active_notes` tracker and added overflow fallback (`all_notes_off`) so sustained instruments cannot hang after Stop/Seek/loop wrap.
+  - Unified transport reset (`reset_transport_state`) clears PDC delay rings, resets `pitch_bend` to `0`, resets metronome beat tracking, and wraps `playhead >= loop_end_sample` pre-chunk.
+  - Raised live track/device slot limits (`32 → 64` tracks, `64 → 128` device slots), preserved live `SetParam` track gain/pan overrides until the next snapshot, and added early-exit `audio_clips` scanning.
+- **Industry-Aligned Looping & Export Parity**:
+  - Looped **audio** clips now step in exact **samples** (matching Ableton Live Warp-Off / REAPER Timebase: Time) — eliminating silence gaps across tempo changes (`120 → 60 BPM`).
+  - Looped **MIDI & audio** clip fades now span the full looped region (matching Logic Pro): fade-in on pass 0 only, fade-out only at the final stop — zero seam pumping.
+  - Fixed `Project::end_tick` for non-`/4` time signatures (`6/8`, `3/2`, `7/8`), clamped audio `source_length`, prevented `pitch_bend` boundary leaks (`< win_end`), capped loop expansion (`4096` repeats/clip), and fixed `clip_loop_stop_tick` for same-tick/interior/earlier overlaps.
+  - **Master Bus external plugins (CLAP/VST3/LV2)** now hydrate, save state, persist parameters, and survive Undo/Redo; **offline bounce & stem export** now instantiate active external plugins (matching PDC) and **fail loudly** instead of silently dropping unbypassed missing plugins.
+- **Safety, Track Lock, Recovery & Keyboard Focus**:
+  - Guarded **Start/Replay Tour** behind the unsaved-changes confirmation dialog.
+  - **Autosave recovery** now always reloads bundled assets when `project_folder` is `None`, hides the Welcome prompt, and keeps `recovery.json` on disk until a successful Save or explicit Discard.
+  - Complete **Track Lock** protection across instrument swaps, presets, drum kits/pads, FX add/bypass/remove/params, rename, gain/pan, automation, MIDI recording, Loop Rec (also rejects Audio-only tracks), and Mic recording (auto-creates an unlocked Audio track).
+  - Real Iced `is_focused` tracking + `Escape` fallback for `kb.enabled`; `format_key_combo` preserves `Super` and warns on reserved Musical Typing / drum / `F1–F9` keys.
+- **Security, Portability & Media Fidelity**:
+  - Hardened `load_alo_zip_v2` with bounded header/asset reads, streaming FNV-64 extraction, and zip-bomb ratio rejection; blocked path traversal in both `kit:` and plain `Bundled` keys inside `Project::validate()` and `resolve_bundled_key()`.
+  - Fixed `bundled_data_dir()` / `user_kits_root()` for Windows (`LOCALAPPDATA`/`APPDATA`) and validated Unix `XDG_DATA_HOME`; deduplicated `load_kit_by_id` assets; hardened `Project::validate()` against `NaN`/`INF`, empty `tempo_map`, negative lengths/fades, and unsorted automation (with zero-alloc unsorted fallback in `evaluate`).
+  - Trimmed `rubato` `output_delay()` + flushed tail in `resample_stereo` (sample-aligned transients), added ITU-style `>2`-channel downmix, and upgraded `.mid` import to preserve mid-song tempo changes and split Format 0 multi-channel tracks (labeling ch 10 drums).
+- **89/89 workspace tests** (`1` ignored live X11), **`2/2` zero-alloc `rt_check`**, and clean **`x86_64-pc-windows-gnu`** check *(Windows `.exe`/`.zip` builds remain Experimental / Untested on native Windows hardware)*.
+
+### Industry-Standard Comparison (v2.9.0-rc.4)
+
+| Behavior | Industry Standard | Anti-Logic (`v2.9.0-rc.4`) |
+|---|---|---|
+| **Looped region fades** | Logic Pro: fade-in at absolute start, fade-out at final stop (no seam pumping) | **Aligned** (continuous span fade-in/fade-out) |
+| **Unwarped audio loop + BPM change** | Ableton Live (Warp Off) / REAPER (Timebase: Time): constant sample length | **Aligned** (sample-stepped repeats, zero gap drift) |
+| **Missing unbypassed plugin on bounce** | Logic / Ableton / REAPER: never silently render dry broken audio | **Aligned** (explicit error naming plugin; bypassed plugins allowed) |
+| **Crash recovery retention** | Keep recovery snapshot until Save or explicit Discard | **Aligned** (`recovery.json` retained across load until Save/Discard) |
+| **Track Lock (padlock)** | Logic *Track Protect* locks regions + recording only; *Freeze* locks FX/mixer | **Stricter** (locks regions, recording, mixer, FX & automation until a separate Freeze feature exists) |
+| **Lone looped clip extent** | Logic / GarageBand: loops to next region or draggable end-of-project marker | **Partial** (loops to next clip or song end `max(4 bars, latest end)`; draggable end marker planned) |
+
+### Earlier Highlights (v2.9.0-rc.3)
 
 - **Track Uniformity & `Duplicate Track` (`Ctrl+D`)**: Clone any track with its instrument, preset, clips (including loop state & fades), FX chain, and remapped automation — swap Piano → Organ in one click! New tracks auto-number (`GeneralUser GS 2`, `Elec Drums 2`, etc.), and adding multiple GeneralUser GS tracks reuses the already-loaded 32 MB `.sf2` asset in RAM.
 - **Interactive Guided Tour (`Robot Intro`, 122 BPM)**: Widget-highlighted 6-step onboarding tour (zero brittle pixel cutouts) walking through playback (`Space`), per-clip looping (`Ctrl+L`, even on already-filled tracks!), `Duplicate Track`, `LOOP REC [R]` + typing keys, dual-bank drums (`9` / `Shift` peek) + Track Lock, and Plugins / Prefs / Manual. Replayable anytime from **`?`** or **`Prefs`**, or skip straight to setting up your Plugins & Export folders.

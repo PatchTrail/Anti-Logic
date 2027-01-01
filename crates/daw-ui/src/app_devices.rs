@@ -54,6 +54,36 @@ pub(crate) fn load_external_plugin(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn hydrate_clap_device(
+    dev: &Device,
+    is_instrument_slot: bool,
+    scanned_plugins: &[ScannedPlugin],
+    sample_rate: u32,
+    device_latencies: &mut HashMap<DeviceId, u32>,
+    clap_params: &mut HashMap<DeviceId, Vec<ClapParamInfo>>,
+    clap_instances: &mut HashMap<DeviceId, HostedPlugin>,
+    audio: &mut AudioHost,
+) {
+    let DeviceKind::Clap { plugin_id, state, param_values, .. } = &dev.kind else {
+        return;
+    };
+    if let Some(meta) = scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
+        && let Ok((hosted, params, proc)) = load_external_plugin(
+            &meta,
+            is_instrument_slot && meta.is_instrument,
+            sample_rate,
+            state,
+            param_values,
+        )
+    {
+        device_latencies.insert(dev.id, proc.latency_samples());
+        audio.install_processor(dev.id, LiveProcessorPayload::External(proc));
+        clap_params.insert(dev.id, params);
+        clap_instances.insert(dev.id, hosted);
+    }
+}
+
 impl TaktApp {
     pub(crate) fn device_kind_tag(kind: &DeviceKind) -> u8 {
         match kind {
@@ -132,16 +162,17 @@ impl TaktApp {
                             a.install_processor(inst.id, LiveProcessorPayload::SoundFont(synth));
                         }
                     }
-                    DeviceKind::Clap { plugin_id, state, param_values, .. } => {
-                        if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-                            && let Ok((hosted, params, proc)) =
-                                load_external_plugin(&meta, meta.is_instrument, self.sample_rate, state, param_values)
-                        {
-                            self.device_latencies.insert(inst.id, proc.latency_samples());
-                            a.install_processor(inst.id, LiveProcessorPayload::External(proc));
-                            self.clap_params.insert(inst.id, params);
-                            self.clap_instances.insert(inst.id, hosted);
-                        }
+                    DeviceKind::Clap { .. } => {
+                        hydrate_clap_device(
+                            inst,
+                            true,
+                            &self.scanned_plugins,
+                            self.sample_rate,
+                            &mut self.device_latencies,
+                            &mut self.clap_params,
+                            &mut self.clap_instances,
+                            a,
+                        );
                     }
                     _ => {}
                 }
@@ -160,32 +191,49 @@ impl TaktApp {
                             ))),
                         );
                     }
-                    DeviceKind::Clap { plugin_id, state, param_values, .. } => {
-                        if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-                            && let Ok((hosted, params, proc)) =
-                                load_external_plugin(&meta, false, self.sample_rate, state, param_values)
-                        {
-                            self.device_latencies.insert(fx.id, proc.latency_samples());
-                            a.install_processor(fx.id, LiveProcessorPayload::External(proc));
-                            self.clap_params.insert(fx.id, params);
-                            self.clap_instances.insert(fx.id, hosted);
-                        }
+                    DeviceKind::Clap { .. } => {
+                        hydrate_clap_device(
+                            fx,
+                            false,
+                            &self.scanned_plugins,
+                            self.sample_rate,
+                            &mut self.device_latencies,
+                            &mut self.clap_params,
+                            &mut self.clap_instances,
+                            a,
+                        );
                     }
                     _ => {}
                 }
             }
         }
         for fx in &self.project.master.effects {
-            if needs_rebuild(fx)
-                && let DeviceKind::BuiltinEffect(p) = fx.kind
-            {
-                a.install_processor(
-                    fx.id,
-                    LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
-                        p,
-                        self.sample_rate as f32,
-                    ))),
-                );
+            if !needs_rebuild(fx) {
+                continue;
+            }
+            match &fx.kind {
+                DeviceKind::BuiltinEffect(p) => {
+                    a.install_processor(
+                        fx.id,
+                        LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                            *p,
+                            self.sample_rate as f32,
+                        ))),
+                    );
+                }
+                DeviceKind::Clap { .. } => {
+                    hydrate_clap_device(
+                        fx,
+                        false,
+                        &self.scanned_plugins,
+                        self.sample_rate,
+                        &mut self.device_latencies,
+                        &mut self.clap_params,
+                        &mut self.clap_instances,
+                        a,
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -418,16 +466,17 @@ impl TaktApp {
                             a.install_processor(inst.id, LiveProcessorPayload::SoundFont(synth));
                         }
                     }
-                    DeviceKind::Clap { plugin_id, state, param_values, .. } => {
-                        if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-                            && let Ok((hosted, params, proc)) =
-                                load_external_plugin(&meta, meta.is_instrument, self.sample_rate, state, param_values)
-                        {
-                            self.device_latencies.insert(inst.id, proc.latency_samples());
-                            a.install_processor(inst.id, LiveProcessorPayload::External(proc));
-                            self.clap_params.insert(inst.id, params);
-                            self.clap_instances.insert(inst.id, hosted);
-                        }
+                    DeviceKind::Clap { .. } => {
+                        hydrate_clap_device(
+                            inst,
+                            true,
+                            &self.scanned_plugins,
+                            self.sample_rate,
+                            &mut self.device_latencies,
+                            &mut self.clap_params,
+                            &mut self.clap_instances,
+                            a,
+                        );
                     }
                     _ => {}
                 }
@@ -443,51 +492,84 @@ impl TaktApp {
                             ))),
                         );
                     }
-                    DeviceKind::Clap { plugin_id, state, param_values, .. } => {
-                        if let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-                            && let Ok((hosted, params, proc)) =
-                                load_external_plugin(&meta, false, self.sample_rate, state, param_values)
-                        {
-                            self.device_latencies.insert(fx.id, proc.latency_samples());
-                            a.install_processor(fx.id, LiveProcessorPayload::External(proc));
-                            self.clap_params.insert(fx.id, params);
-                            self.clap_instances.insert(fx.id, hosted);
-                        }
+                    DeviceKind::Clap { .. } => {
+                        hydrate_clap_device(
+                            fx,
+                            false,
+                            &self.scanned_plugins,
+                            self.sample_rate,
+                            &mut self.device_latencies,
+                            &mut self.clap_params,
+                            &mut self.clap_instances,
+                            a,
+                        );
                     }
                     _ => {}
                 }
             }
         }
         for fx in &self.project.master.effects {
-            if let DeviceKind::BuiltinEffect(p) = fx.kind {
-                a.install_processor(
-                    fx.id,
-                    LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
-                        p,
-                        self.sample_rate as f32,
-                    ))),
-                );
+            match &fx.kind {
+                DeviceKind::BuiltinEffect(p) => {
+                    a.install_processor(
+                        fx.id,
+                        LiveProcessorPayload::Effect(Box::new(BuiltinEffectDsp::from_params(
+                            *p,
+                            self.sample_rate as f32,
+                        ))),
+                    );
+                }
+                DeviceKind::Clap { .. } => {
+                    hydrate_clap_device(
+                        fx,
+                        false,
+                        &self.scanned_plugins,
+                        self.sample_rate,
+                        &mut self.device_latencies,
+                        &mut self.clap_params,
+                        &mut self.clap_instances,
+                        a,
+                    );
+                }
+                _ => {}
             }
         }
     }
 
     pub(crate) fn capture_all_clap_states(&mut self) {
-        for t in &mut self.project.tracks {
-            if let Some(inst) = &mut t.instrument
-                && let DeviceKind::Clap { ref mut state, .. } = inst.kind
-                && let Some(host) = self.clap_instances.get_mut(&inst.id)
+        let capture_dev = |dev: &mut Device, instances: &mut HashMap<DeviceId, HostedPlugin>| {
+            if let DeviceKind::Clap { ref mut state, .. } = dev.kind
+                && let Some(host) = instances.get_mut(&dev.id)
                 && let Ok(bytes) = host.save_state()
             {
                 *state = bytes;
             }
-            for fx in &mut t.strip.effects {
-                if let DeviceKind::Clap { ref mut state, .. } = fx.kind
-                    && let Some(host) = self.clap_instances.get_mut(&fx.id)
-                    && let Ok(bytes) = host.save_state()
-                {
-                    *state = bytes;
-                }
+        };
+        for t in &mut self.project.tracks {
+            if let Some(inst) = &mut t.instrument {
+                capture_dev(inst, &mut self.clap_instances);
             }
+            for fx in &mut t.strip.effects {
+                capture_dev(fx, &mut self.clap_instances);
+            }
+        }
+        for fx in &mut self.project.master.effects {
+            capture_dev(fx, &mut self.clap_instances);
+        }
+    }
+
+    pub(crate) fn ensure_plugins_for_bounce(&mut self) {
+        if !self.scanned_plugins.is_empty() || !audio_files::has_active_external_plugins(&self.project) {
+            return;
+        }
+        if let Some(bin) = daw_plugins::locate_scanner_binary() {
+            let (plugins, _) = daw_plugins::scan_all_out_of_process_with_paths(
+                &bin,
+                &self.app_config.custom_clap_paths,
+                &self.app_config.custom_vst3_paths,
+                &self.app_config.custom_lv2_paths,
+            );
+            self.scanned_plugins = plugins;
         }
     }
 
@@ -516,12 +598,26 @@ mod tests {
     use super::*;
 
     fn sine_freq_estimate(buf: &[f32], sr: u32, start: usize, len: usize) -> f32 {
-        let mut crossings = 0usize;
         let end = (start + len).min(buf.len());
+        let mut first: Option<f32> = None;
+        let mut last: Option<f32> = None;
+        let mut crossings = 0usize;
         for i in (start + 1)..end {
             if buf[i - 1] <= 0.0 && buf[i] > 0.0 {
+                let frac = (-buf[i - 1]) / (buf[i] - buf[i - 1]).max(1e-12);
+                let pos = (i - 1) as f32 + frac;
+                if first.is_none() {
+                    first = Some(pos);
+                }
+                last = Some(pos);
                 crossings += 1;
             }
+        }
+        if crossings >= 2
+            && let (Some(a), Some(b)) = (first, last)
+            && b > a
+        {
+            return (crossings - 1) as f32 * sr as f32 / (b - a);
         }
         crossings as f32 * sr as f32 / (end - start).max(1) as f32
     }

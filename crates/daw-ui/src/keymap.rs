@@ -167,8 +167,42 @@ pub fn format_key_combo(key: &Key, mods: Modifiers) -> Option<String> {
     if mods.alt() {
         parts.push("Alt");
     }
+    if mods.logo() {
+        parts.push("Super");
+    }
     parts.push(&tok);
     Some(parts.join("+"))
+}
+
+/// Returns a human-readable warning if `spec` is a bare key that shadows Musical Typing,
+/// drum pad/bank triggers, or live track mute pads.
+pub fn reserved_typing_conflict(spec: &str) -> Option<&'static str> {
+    let mut has_mod = false;
+    let mut key_tok = "";
+    for part in spec.split('+') {
+        let p = part.trim();
+        match p.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "shift" | "alt" | "super" | "meta" | "logo" | "cmd" => {
+                has_mod = true;
+            }
+            "" => {}
+            _ => key_tok = p,
+        }
+    }
+    if has_mod {
+        return None;
+    }
+    match key_tok.to_ascii_uppercase().as_str() {
+        "A" | "S" | "D" | "F" | "G" | "H" | "J" | "K" | "L" | ";" | "W" | "E" | "T" | "Y"
+        | "U" | "O" | "P" => Some("Musical Typing note key"),
+        "Z" | "X" | "C" | "V" => Some("Musical Typing octave/velocity key"),
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => Some("Drum pad trigger (1–8)"),
+        "9" => Some("Drum Bank A/B flip (9)"),
+        "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" => {
+            Some("Track mute pad (F1–F9)")
+        }
+        _ => None,
+    }
 }
 
 fn matches_binding_str(spec: &str, key: &Key, mods: Modifiers) -> bool {
@@ -176,6 +210,7 @@ fn matches_binding_str(spec: &str, key: &Key, mods: Modifiers) -> bool {
     let mut need_ctrl = false;
     let mut need_shift = false;
     let mut need_alt = false;
+    let mut need_logo = false;
     let mut key_tok = "";
     for part in spec.split('+') {
         let p = part.trim();
@@ -183,11 +218,16 @@ fn matches_binding_str(spec: &str, key: &Key, mods: Modifiers) -> bool {
             "ctrl" | "control" => need_ctrl = true,
             "shift" => need_shift = true,
             "alt" => need_alt = true,
+            "super" | "meta" | "logo" | "cmd" => need_logo = true,
             "" => {}
             _ => key_tok = p,
         }
     }
-    if mods.control() != need_ctrl || mods.shift() != need_shift || mods.alt() != need_alt {
+    if mods.control() != need_ctrl
+        || mods.shift() != need_shift
+        || mods.alt() != need_alt
+        || mods.logo() != need_logo
+    {
         return false;
     }
     match (key_tok.to_ascii_lowercase().as_str(), key) {
@@ -291,5 +331,11 @@ mod tests {
             loaded.find_conflict(ShortcutAction::LoopClip, "ctrl+shift+s"),
             Some(ShortcutAction::Save)
         );
+        assert_eq!(
+            format_key_combo(&Key::Character("l".into()), Modifiers::LOGO),
+            Some("Super+L".into())
+        );
+        assert!(reserved_typing_conflict("A").is_some());
+        assert!(reserved_typing_conflict("Ctrl+L").is_none());
     }
 }

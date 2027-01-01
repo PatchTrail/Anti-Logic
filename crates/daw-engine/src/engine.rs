@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_CHUNK_FRAMES: usize = 256;
-pub const MAX_LIVE_SLOTS: usize = 64;
-const MAX_TRACK_SLOTS: usize = 32;
+pub const MAX_LIVE_SLOTS: usize = 128;
+const MAX_TRACK_SLOTS: usize = 64;
 const MAX_ACTIVE_NOTES: usize = 128;
 const MAX_RETIRED_RETRY: usize = 32;
 const MAX_PDC_FRAMES: usize = 16_384;
@@ -197,6 +197,8 @@ struct TrackRuntime {
     track_id: Option<TrackId>,
     gain_smooth: SmoothedParam,
     pan_smooth: SmoothedParam,
+    live_gain_override: Option<f32>,
+    live_pan_override: Option<f32>,
     pdc_l: Vec<f32>,
     pdc_r: Vec<f32>,
     pdc_write: usize,
@@ -210,6 +212,8 @@ impl TrackRuntime {
             track_id: None,
             gain_smooth: SmoothedParam::new(1.0, 12.0, sample_rate),
             pan_smooth: SmoothedParam::new(0.0, 12.0, sample_rate),
+            live_gain_override: None,
+            live_pan_override: None,
             pdc_l: vec![0.0; MAX_PDC_FRAMES],
             pdc_r: vec![0.0; MAX_PDC_FRAMES],
             pdc_write: 0,
@@ -237,6 +241,7 @@ pub struct AudioEngine {
     device_slots: Vec<LiveDeviceSlot>,
     track_rt: Vec<TrackRuntime>,
     active_notes: [ActiveNote; MAX_ACTIVE_NOTES],
+    active_notes_overflowed: bool,
     retired_retry: Vec<Option<RetiredItem>>,
 
     // Master smoothing
@@ -306,6 +311,7 @@ impl AudioEngine {
             device_slots,
             track_rt,
             active_notes: [ActiveNote::default(); MAX_ACTIVE_NOTES],
+            active_notes_overflowed: false,
             retired_retry,
             master_gain: SmoothedParam::new(1.0, 12.0, sr_f),
             master_pan: SmoothedParam::new(0.0, 12.0, sr_f),
@@ -397,9 +403,30 @@ impl AudioEngine {
         self.is_playing
     }
 
+    fn reset_transport_state(&mut self) {
+        self.release_all_scheduled_notes();
+        for rt in &mut self.track_rt {
+            rt.reset_pdc();
+        }
+        self.metronome_last_beat = -1;
+        self.metronome_env = 0.0;
+        for slot in &mut self.device_slots {
+            if let Some(dsp) = &mut slot.dsp {
+                match dsp {
+                    DeviceDsp::Synth(s) => s.set_pitch_bend(0),
+                    DeviceDsp::SoundFont(sf) => {
+                        sf.synth.process_midi_message(0, 0xE0, 0, 64);
+                    }
+                    DeviceDsp::External(ext) => ext.pitch_bend(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn seek(&mut self, sample: u64) {
         if self.playhead != sample {
-            self.release_all_scheduled_notes();
+            self.reset_transport_state();
             self.playhead = sample;
         }
     }
@@ -470,7 +497,7 @@ impl AudioEngine {
                     TransportCmd::Play => self.is_playing = true,
                     TransportCmd::Stop => {
                         self.is_playing = false;
-                        self.release_all_scheduled_notes();
+                        self.reset_transport_state();
                     }
                     TransportCmd::Seek(pos) => self.seek(pos),
                     TransportCmd::SetLoop { .. } => {}
@@ -511,6 +538,10 @@ impl AudioEngine {
 
         // Update existing smooth targets WITHOUT resetting DSP state (voices, delays, reverb tails stay intact!).
         for t in &new_snap.tracks {
+            if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(t.id)) {
+                rt.live_gain_override = None;
+                rt.live_pan_override = None;
+            }
             self.update_track_rt_targets(t.id, t.gain_db, t.pan);
             if let Some((dev_id, _, cfg)) = &t.instrument
                 && let Some(slot) = self.find_device_slot_mut(*dev_id)
@@ -795,12 +826,16 @@ impl AudioEngine {
         match target {
             ParamId::TrackGain(tid) => {
                 if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(tid)) {
-                    rt.gain_smooth.set_target(db_to_linear(value));
+                    let lin = db_to_linear(value);
+                    rt.live_gain_override = Some(lin);
+                    rt.gain_smooth.set_target(lin);
                 }
             }
             ParamId::TrackPan(tid) => {
                 if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(tid)) {
-                    rt.pan_smooth.set_target(value.clamp(-1.0, 1.0));
+                    let clamped = value.clamp(-1.0, 1.0);
+                    rt.live_pan_override = Some(clamped);
+                    rt.pan_smooth.set_target(clamped);
                 }
             }
             ParamId::Device { device, param } => {
@@ -906,12 +941,16 @@ impl AudioEngine {
         pitch: u8,
         velocity: u8,
     ) {
+        let mut is_drum = false;
         if let Some(slot) = self.find_device_slot_mut(device_id)
             && let Some(dsp) = &mut slot.dsp
         {
             match dsp {
                 DeviceDsp::Synth(s) => s.note_on(pitch, velocity),
-                DeviceDsp::Drums(d) => d.note_on(pitch, velocity),
+                DeviceDsp::Drums(d) => {
+                    is_drum = true;
+                    d.note_on(pitch, velocity);
+                }
                 DeviceDsp::SoundFont(sf) => {
                     sf.synth.process_midi_message(0, 0x90, pitch as i32, velocity as i32);
                 }
@@ -919,17 +958,21 @@ impl AudioEngine {
                 DeviceDsp::Effect(_) => {}
             }
         }
-        if let Some(nid) = note_id
-            && let Some(free) = self.active_notes.iter_mut().find(|a| !a.in_use)
+        if !is_drum
+            && let Some(nid) = note_id
         {
-            *free = ActiveNote {
-                in_use: true,
-                track_id,
-                device_id,
-                clip_id,
-                note_id: nid,
-                pitch,
-            };
+            if let Some(free) = self.active_notes.iter_mut().find(|a| !a.in_use) {
+                *free = ActiveNote {
+                    in_use: true,
+                    track_id,
+                    device_id,
+                    clip_id,
+                    note_id: nid,
+                    pitch,
+                };
+            } else {
+                self.active_notes_overflowed = true;
+            }
         }
     }
 
@@ -965,6 +1008,11 @@ impl AudioEngine {
     }
 
     fn release_all_scheduled_notes(&mut self) {
+        if self.active_notes_overflowed {
+            self.panic_all_notes();
+            self.active_notes_overflowed = false;
+            return;
+        }
         for i in 0..MAX_ACTIVE_NOTES {
             if self.active_notes[i].in_use {
                 let n = self.active_notes[i];
@@ -1038,6 +1086,18 @@ impl AudioEngine {
         while offset < total_frames {
             let mut frames = (total_frames - offset).min(MAX_CHUNK_FRAMES);
 
+            // Pre-chunk wrap if playhead started strictly past loop end.
+            if self.is_playing
+                && let Some(snap) = &self.snapshot
+                && snap.loop_enabled
+                && snap.loop_end_sample > snap.loop_start_sample
+                && self.playhead >= snap.loop_end_sample
+            {
+                let start = snap.loop_start_sample;
+                self.reset_transport_state();
+                self.playhead = start;
+            }
+
             // Split chunk at loop boundary AND exact next scheduled event boundary.
             if self.is_playing
                 && let Some(snap) = &self.snapshot
@@ -1053,7 +1113,7 @@ impl AudioEngine {
                 }
                 let block_end = self.playhead + frames as u64;
                 for track in &snap.tracks {
-                    let start_idx = track.events.partition_point(|e| e.sample < self.playhead);
+                    let start_idx = track.events.partition_point(|e| e.sample <= self.playhead);
                     if let Some(ev) = track.events.get(start_idx)
                         && ev.sample > self.playhead
                         && ev.sample < block_end
@@ -1191,7 +1251,10 @@ impl AudioEngine {
                         let block_end = cur_pos + frames as u64;
                         let fade_len = self.overlap_fade_samples;
                         for clip in &track.audio_clips {
-                            if clip.end_sample <= cur_pos || clip.start_sample >= block_end {
+                            if clip.start_sample >= block_end {
+                                break;
+                            }
+                            if clip.end_sample <= cur_pos {
                                 continue;
                             }
                             let buf_len = clip.buffer.len();
@@ -1292,8 +1355,20 @@ impl AudioEngine {
                     };
                     let target_pan = auto_pan.unwrap_or(track.pan);
                     if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track.id)) {
-                        rt.gain_smooth.set_target(target_gain);
-                        rt.pan_smooth.set_target(target_pan);
+                        let g_tgt = if !audible {
+                            0.0
+                        } else if let Some(ag) = auto_gain_db {
+                            db_to_linear(ag)
+                        } else {
+                            rt.live_gain_override.unwrap_or(target_gain)
+                        };
+                        let p_tgt = if let Some(ap) = auto_pan {
+                            ap
+                        } else {
+                            rt.live_pan_override.unwrap_or(target_pan)
+                        };
+                        rt.gain_smooth.set_target(g_tgt);
+                        rt.pan_smooth.set_target(p_tgt);
                         let mut tp_l = 0.0f32;
                         let mut tp_r = 0.0f32;
                         for i in 0..frames {
@@ -1439,7 +1514,7 @@ impl AudioEngine {
                     }
                 });
                 if let Some(start) = wrap_to {
-                    self.release_all_scheduled_notes();
+                    self.reset_transport_state();
                     self.playhead = start;
                 }
             }
@@ -1863,5 +1938,289 @@ mod tests {
         eng.process_planar(&mut l, &mut r);
         let peak_with_rehydrate = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak_with_rehydrate > 0.01, "expected restored track to be audible after rebuild (got {peak_with_rehydrate})");
+    }
+
+    #[test]
+    fn chunk_splitter_fires_close_events_within_256_samples() {
+        use daw_core::SynthParams;
+        // 48 kHz @ 120 BPM with 960 TPQ = exactly 25 samples per tick, so Tick(4) == sample 100.
+        let mut p = Project::new_starter();
+        p.tempo_map = vec![TempoEvent::new(Tick::ZERO, 120.0)];
+        p.tracks[0].instrument = Some(daw_core::Device {
+            id: DeviceId(1),
+            bypassed: false,
+            kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+        });
+        if let Clip::Midi { notes, length, .. } = &mut p.tracks[0].clips[0] {
+            *length = Tick::from_beats(2);
+            *notes = vec![
+                MidiNote {
+                    id: NoteId(1),
+                    pitch: 60,
+                    start: Tick::ZERO,
+                    length: Tick(2), // ends at sample 50
+                    velocity: 100,
+                    muted: false,
+                },
+                MidiNote {
+                    id: NoteId(2),
+                    pitch: 64,
+                    start: Tick(4), // starts at sample 100 (within MAX_CHUNK_FRAMES=256)
+                    length: Tick::from_beats(1),
+                    velocity: 100,
+                    muted: false,
+                },
+            ];
+        }
+        let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        assert_eq!(snap.tracks[0].events.iter().find(|e| e.note_id == Some(NoteId(2))).unwrap().sample, 100);
+
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(snap);
+        eng.set_playing(true);
+        let mut l = vec![0.0f32; 256];
+        let mut r = vec![0.0f32; 256];
+        eng.process_planar(&mut l, &mut r);
+
+        let active_ids: Vec<NoteId> = eng
+            .active_notes
+            .iter()
+            .filter(|a| a.in_use)
+            .map(|a| a.note_id)
+            .collect();
+        assert!(
+            active_ids.contains(&NoteId(2)),
+            "expected second note 100 samples after first to fire, active={active_ids:?}"
+        );
+        assert!(
+            !active_ids.contains(&NoteId(1)),
+            "expected first note's NoteOff at sample 50 to fire, active={active_ids:?}"
+        );
+    }
+
+    #[test]
+    fn drum_oneshots_do_not_overflow_active_notes_tracker() {
+        use daw_core::{AutomationCurve, SynthParams, Track};
+        let mut p = Project::new_starter();
+        p.tracks.clear();
+        p.loop_enabled = false;
+        p.tempo_map = vec![TempoEvent::new(Tick::ZERO, 120.0)];
+        let drum_notes: Vec<MidiNote> = (0..130)
+            .map(|i| MidiNote {
+                id: NoteId(100 + i),
+                pitch: 36 + (i % 16) as u8,
+                start: Tick::ZERO,
+                length: Tick(3840),
+                velocity: 100,
+                muted: false,
+            })
+            .collect();
+        p.tracks.push(Track {
+            id: TrackId(1),
+            name: "Drums".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: Some(daw_core::Device {
+                id: DeviceId(1),
+                bypassed: false,
+                kind: DeviceKind::DrumSampler {
+                    kit_id: "electronic".into(),
+                    pads: Vec::new(),
+                    kit_b_id: "acoustic".into(),
+                    pads_b: Vec::new(),
+                },
+            }),
+            clips: vec![Clip::Midi {
+                id: ClipId(1),
+                name: "D".into(),
+                start: Tick::ZERO,
+                length: Tick(7680),
+                content_offset_ticks: Tick::ZERO,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick::ZERO,
+                fade_in_curve: AutomationCurve::Linear,
+                fade_out_curve: AutomationCurve::Linear,
+                notes: drum_notes,
+                pitch_bend: Vec::new(),
+                loop_enabled: false,
+            }],
+            automation: Vec::new(),
+            color_index: 0,
+            locked: false,
+        });
+        p.tracks.push(Track {
+            id: TrackId(2),
+            name: "Synth".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: Some(daw_core::Device {
+                id: DeviceId(2),
+                bypassed: false,
+                kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+            }),
+            clips: vec![Clip::Midi {
+                id: ClipId(2),
+                name: "S".into(),
+                start: Tick(100),
+                length: Tick(7680),
+                content_offset_ticks: Tick::ZERO,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick::ZERO,
+                fade_in_curve: AutomationCurve::Linear,
+                fade_out_curve: AutomationCurve::Linear,
+                notes: vec![MidiNote {
+                    id: NoteId(999),
+                    pitch: 69,
+                    start: Tick::ZERO,
+                    length: Tick(7000),
+                    velocity: 110,
+                    muted: false,
+                }],
+                pitch_bend: Vec::new(),
+                loop_enabled: false,
+            }],
+            automation: Vec::new(),
+            color_index: 1,
+            locked: false,
+        });
+        let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.install_processor_direct(DeviceId(1), LiveProcessorPayload::Drums(Box::new(DrumSampler::new(48_000.0))));
+        eng.install_processor_direct(DeviceId(2), LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(48_000.0, SynthParams::default()))));
+        eng.set_snapshot_direct(snap);
+        eng.set_playing(true);
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
+        eng.process_planar(&mut l, &mut r);
+        assert!(eng.active_notes.iter().filter(|a| a.in_use).count() == 1);
+        eng.set_playing(false);
+        let mut after_l = vec![0.0f32; 24_000];
+        let mut after_r = vec![0.0f32; 24_000];
+        eng.process_planar(&mut after_l, &mut after_r);
+        let tail_peak = after_l[16_000..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(tail_peak < 1e-3, "expected synth silenced after Stop, got {tail_peak}");
+    }
+
+    #[test]
+    fn pdc_resets_on_seek_loop_wraps_pre_chunk_and_supports_35_tracks() {
+        use daw_core::{AutomationCurve, EffectParams, SynthParams, Track};
+        // PDC reset on seek
+        let mut p = Project::new_starter();
+        p.tracks[0].strip.effects.clear();
+        p.tracks[0].instrument = Some(daw_core::Device {
+            id: DeviceId(1),
+            bypassed: false,
+            kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+        });
+        let mut t2 = p.tracks[0].clone();
+        t2.id = TrackId(2);
+        t2.instrument = None;
+        t2.clips.clear();
+        t2.strip.effects.push(daw_core::Device {
+            id: DeviceId(99),
+            bypassed: false,
+            kind: DeviceKind::BuiltinEffect(EffectParams::Filter { cutoff_hz: 12000.0, resonance: 0.7, mode: 0, mix: 0.0 }),
+        });
+        p.tracks.push(t2);
+        let mut lat = HashMap::new();
+        lat.insert(DeviceId(99), 8_000u32);
+        let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &lat));
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(snap);
+        eng.set_playing(true);
+        let mut l = vec![0.0f32; 12_000];
+        let mut r = vec![0.0f32; 12_000];
+        eng.process_planar(&mut l, &mut r);
+        eng.seek(48_000 * 100);
+        l.fill(0.0);
+        r.fill(0.0);
+        eng.process_planar(&mut l[..4000], &mut r[..4000]);
+        assert!(l[..4000].iter().fold(0.0f32, |m, x| m.max(x.abs())) < 1e-3);
+
+        // Pre-chunk wrap when playhead starts past loop_end
+        let mut pl = Project::new_starter();
+        pl.tempo_map = vec![TempoEvent::new(Tick::ZERO, 120.0)];
+        pl.loop_enabled = true;
+        pl.loop_start = Tick::ZERO;
+        pl.loop_end = Tick::from_beats(1);
+        if let Clip::Midi { notes, length, .. } = &mut pl.tracks[0].clips[0] {
+            *length = Tick::from_beats(4);
+            *notes = vec![MidiNote {
+                id: NoteId(1),
+                pitch: 69,
+                start: Tick(1200),
+                length: Tick(960),
+                velocity: 127,
+                muted: false,
+            }];
+        }
+        let snap_l = Arc::new(ArrangementSnapshot::compile(&pl, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut eng_l = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng_l.set_snapshot_direct(snap_l);
+        eng_l.seek(30_000);
+        eng_l.set_playing(true);
+        let mut bl = vec![0.0f32; 256];
+        let mut br = vec![0.0f32; 256];
+        eng_l.process_planar(&mut bl, &mut br);
+        assert!(bl.iter().fold(0.0f32, |m, x| m.max(x.abs())) < 1e-3);
+
+        // Track #35 audible (cap raised from 32 -> 64)
+        let mut p35 = Project::new_starter();
+        p35.tracks.clear();
+        p35.loop_enabled = false;
+        for i in 0..35u64 {
+            p35.tracks.push(Track {
+                id: TrackId(i + 1),
+                name: format!("T{i}"),
+                strip: daw_core::ChannelStrip { muted: i != 34, ..Default::default() },
+                solo: false,
+                instrument: Some(daw_core::Device {
+                    id: DeviceId(i + 1),
+                    bypassed: false,
+                    kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+                }),
+                clips: vec![Clip::Midi {
+                    id: ClipId(i + 1),
+                    name: "C".into(),
+                    start: Tick::ZERO,
+                    length: Tick(3840),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    notes: vec![MidiNote { id: NoteId(i + 1), pitch: 60, start: Tick::ZERO, length: Tick(2000), velocity: 120, muted: false }],
+                    pitch_bend: Vec::new(),
+                    loop_enabled: false,
+                }],
+                automation: Vec::new(),
+                color_index: 0,
+                locked: false,
+            });
+        }
+        let s35 = Arc::new(ArrangementSnapshot::compile(&p35, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut e35 = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        e35.set_snapshot_direct(s35);
+        e35.set_playing(true);
+        let mut l35 = vec![0.0f32; 4096];
+        let mut r35 = vec![0.0f32; 4096];
+        e35.process_planar(&mut l35, &mut r35);
+        assert!(l35.iter().fold(0.0f32, |m, x| m.max(x.abs())) > 0.01);
+    }
+
+    #[test]
+    fn set_param_track_gain_persists_without_snapshot() {
+        let (mut cmd_tx, cmd_rx) = rtrb::RingBuffer::new(16);
+        let p = Project::new_starter();
+        let tid = p.tracks[0].id;
+        let snap = Arc::new(ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new()));
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), Some(cmd_rx), None, None);
+        eng.set_snapshot_direct(snap);
+        eng.set_playing(true);
+        cmd_tx.push(EngineCommand::SetParam { target: ParamId::TrackGain(tid), value: -80.0 }).unwrap();
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
+        eng.process_planar(&mut l, &mut r);
+        assert!(l[3000..].iter().fold(0.0f32, |m, x| m.max(x.abs())) < 0.01);
     }
 }

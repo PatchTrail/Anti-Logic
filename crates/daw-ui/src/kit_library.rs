@@ -45,7 +45,7 @@ impl std::fmt::Display for DrumKitEntry {
 }
 
 pub fn user_kits_dir() -> Option<PathBuf> {
-    project_io::bundled_data_dir().parent().map(|p| p.join("kits"))
+    project_io::user_kits_root()
 }
 
 /// Return all available drum kits: bundled (`acoustic`, `electronic`), built-in procedural
@@ -218,7 +218,12 @@ pub fn load_kit_by_id(
     let gen_root = user_kits_dir().map(|d| d.join(&kit.id));
 
     for (idx, (name, rel_file, choke)) in kit.pads.iter().enumerate().take(16) {
-        let asset_id = ids.asset();
+        let bundled_key = format!("kit:{}/{rel_file}", kit.id);
+        let existing_id = project.assets.iter().find_map(|a| match &a.location {
+            AssetLocation::Bundled { key } if *key == bundled_key => Some(a.id),
+            _ => None,
+        });
+        let asset_id = existing_id.unwrap_or_else(|| ids.asset());
         let disk_path = if let Some(ref root) = kit.root_dir {
             Some(root.join(rel_file))
         } else {
@@ -243,33 +248,23 @@ pub fn load_kit_by_id(
             let f = buf.len() as u64;
             peaks.insert(asset_id, WaveformPeaks::from_stereo(&buf.left, &buf.right, 256));
             audio_assets.insert(asset_id, buf);
-            (
-                f,
-                AssetLocation::Bundled {
-                    key: format!("kit:{}/{rel_file}", kit.id),
-                },
-                true,
-            )
+            (f, AssetLocation::Bundled { key: bundled_key }, true)
         } else {
             missing.push(format!("{name} ({rel_file})"));
-            (
-                0,
-                AssetLocation::Bundled {
-                    key: format!("kit:{}/{rel_file}", kit.id),
-                },
-                false,
-            )
+            (0, AssetLocation::Bundled { key: bundled_key }, false)
         };
 
         let asset_opt = if ok {
-            project.assets.push(Asset {
-                id: asset_id,
-                location: loc,
-                kind: AssetKind::Audio {
-                    sample_rate: target_sr,
-                    frames,
-                },
-            });
+            if existing_id.is_none() {
+                project.assets.push(Asset {
+                    id: asset_id,
+                    location: loc,
+                    kind: AssetKind::Audio {
+                        sample_rate: target_sr,
+                        frames,
+                    },
+                });
+            }
             Some(asset_id)
         } else {
             None
@@ -424,5 +419,17 @@ mod tests {
             let peak = kick.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
             assert!(peak > 0.25 && peak <= 1.0, "{id} kick peak out of range: {peak}");
         }
+    }
+
+    #[test]
+    fn load_kit_by_id_deduplicates_assets() {
+        let mut proj = Project::new_starter();
+        let mut ids = proj.next_id_gen();
+        let mut aa = HashMap::new();
+        let mut peaks = HashMap::new();
+        let _ = load_kit_by_id(&mut proj, &mut ids, &mut aa, &mut peaks, 48_000, "lofi");
+        let count1 = proj.assets.len();
+        let _ = load_kit_by_id(&mut proj, &mut ids, &mut aa, &mut peaks, 48_000, "lofi");
+        assert_eq!(proj.assets.len(), count1);
     }
 }

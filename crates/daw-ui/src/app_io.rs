@@ -51,8 +51,20 @@ impl TaktApp {
     }
 
     pub(crate) fn reload_assets_from_folder(&mut self, folder: &std::path::Path, warnings: &mut Vec<String>) {
+        self.reload_assets_opt(Some(folder), warnings);
+    }
+
+    /// Reload project assets from `folder` (when known) while always resolving bundled assets
+    /// (drums, SoundFont, procedural kits) even when recovering an unsaved project or demo.
+    pub(crate) fn reload_assets_opt(&mut self, folder: Option<&std::path::Path>, warnings: &mut Vec<String>) {
         for asset in self.project.assets.clone() {
-            if let Some(path) = project_io::resolve_asset_path(folder, &asset.location) {
+            let resolved = match &asset.location {
+                AssetLocation::Bundled { key } => project_io::resolve_bundled_key(key),
+                AssetLocation::Project { .. } => {
+                    folder.and_then(|dir| project_io::resolve_asset_path(dir, &asset.location))
+                }
+            };
+            if let Some(path) = resolved {
                 match asset.kind {
                     AssetKind::Audio { .. } => {
                         match audio_files::decode_audio_file(&path, self.sample_rate) {
@@ -70,8 +82,19 @@ impl TaktApp {
                         Err(e) => warnings.push(e),
                     },
                 }
-            } else if let AssetLocation::Project { path } = &asset.location {
-                warnings.push(path.clone());
+            } else {
+                match &asset.location {
+                    AssetLocation::Project { path } => {
+                        if folder.is_some() {
+                            warnings.push(path.clone());
+                        } else {
+                            warnings.push(format!("{path} (original asset folder unknown)"));
+                        }
+                    }
+                    AssetLocation::Bundled { key } => {
+                        warnings.push(format!("Bundled asset '{key}'"));
+                    }
+                }
             }
         }
     }
@@ -189,6 +212,11 @@ impl TaktApp {
                 } else {
                     self.notice = format!("Project not found: {}", path.display());
                 }
+                iced::Task::none()
+            }
+            Some(PendingDiscardAction::StartTour) => {
+                self.load_tour_demo();
+                self.tour_state = tour::TourState::Active(0);
                 iced::Task::none()
             }
             None => iced::Task::none(),

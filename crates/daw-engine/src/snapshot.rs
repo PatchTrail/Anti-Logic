@@ -273,7 +273,6 @@ impl ArrangementSnapshot {
                     } => {
                         let win_start = content_offset_ticks.0.max(0);
                         let clip_len = length.0.max(0);
-                        let clip_len_f = clip_len.max(1) as f32;
                         let fi_f = fade_in_ticks.0.max(0) as f32;
                         let fo_f = fade_out_ticks.0.max(0) as f32;
                         let has_fade = fi_f > 0.0 || fo_f > 0.0;
@@ -282,8 +281,15 @@ impl ArrangementSnapshot {
                         } else {
                             Tick(start.0 + clip_len)
                         };
+                        // Treat looped regions as one continuous span (matching Logic Pro):
+                        // fade-in applies only at the start of pass 0, fade-out only at the final stop.
+                        let total_span_f = (stop_tick.0 - start.0).max(clip_len).max(1) as f32;
+                        const MAX_REPEATS_PER_CLIP: usize = 4096;
                         let mut rep_start = start.0;
-                        while rep_start < stop_tick.0 || (rep_start == start.0 && clip_len == 0) {
+                        let mut rep_idx = 0usize;
+                        while (rep_start < stop_tick.0 || (rep_start == start.0 && clip_len == 0))
+                            && rep_idx < MAX_REPEATS_PER_CLIP
+                        {
                             let rep_len = (stop_tick.0 - rep_start).min(clip_len);
                             let win_end = win_start + rep_len;
                             for n in notes {
@@ -302,9 +308,17 @@ impl ArrangementSnapshot {
                                 let abs_start = Tick(rep_start + rel_start);
                                 let abs_end = Tick(rep_start + (vis_hi - win_start));
                                 let vel = if has_fade {
-                                    // Sample fade slightly inside the note so a long chord at bar 1 swells gently
-                                    let probe = rel_start as f32 + ((vis_hi - vis_lo).min(480) as f32) * 0.5;
-                                    let g = clip_fade_gain(probe, clip_len_f, fi_f, fo_f, *fade_in_curve, *fade_out_curve);
+                                    let region_pos = (rep_start - start.0) as f32
+                                        + rel_start as f32
+                                        + ((vis_hi - vis_lo).min(480) as f32) * 0.5;
+                                    let g = clip_fade_gain(
+                                        region_pos,
+                                        total_span_f,
+                                        fi_f,
+                                        fo_f,
+                                        *fade_in_curve,
+                                        *fade_out_curve,
+                                    );
                                     (n.velocity as f32 * g).round().clamp(1.0, 127.0) as u8
                                 } else {
                                     n.velocity.clamp(1, 127)
@@ -334,7 +348,7 @@ impl ArrangementSnapshot {
                                 });
                             }
                             for &(rel_tick, val) in pitch_bend {
-                                if rel_tick.0 >= win_start && rel_tick.0 <= win_end {
+                                if rel_tick.0 >= win_start && rel_tick.0 < win_end {
                                     let abs_tick = Tick(rep_start + (rel_tick.0 - win_start));
                                     events.push(ScheduledEvent {
                                         sample: tempo_map.tick_to_samples(abs_tick, sample_rate),
@@ -349,6 +363,7 @@ impl ArrangementSnapshot {
                                 break;
                             }
                             rep_start += clip_len;
+                            rep_idx += 1;
                         }
                     }
                     Clip::Audio {
@@ -388,7 +403,15 @@ impl ArrangementSnapshot {
                         } else {
                             end_tick
                         };
-                        let stop_sample = tempo_map.tick_to_samples(stop_tick, sample_rate);
+                        let stop_sample = if *loop_enabled {
+                            if stop_tick == end_tick {
+                                end_sample
+                            } else {
+                                tempo_map.tick_to_samples(stop_tick, sample_rate)
+                            }
+                        } else {
+                            end_sample
+                        };
                         let fade_in_samples = if fade_in_ticks.0 > 0 {
                             tempo_map
                                 .tick_to_samples(Tick(start.0 + fade_in_ticks.0), sample_rate)
@@ -406,10 +429,13 @@ impl ArrangementSnapshot {
                         } else {
                             0.0
                         };
-                        let mut rep_start_tick = start.0;
-                        while rep_start_tick < stop_tick.0 {
-                            let rep_start_sample =
-                                tempo_map.tick_to_samples(Tick(rep_start_tick), sample_rate);
+                        // Step unstretched audio clip repeats strictly in samples (matching Ableton Warp-Off /
+                        // REAPER Timebase: Time) so tempo changes never insert gaps or chop repeats.
+                        // Apply fade-in only on the first pass and fade-out only at the final stop.
+                        const MAX_AUDIO_REPEATS: usize = 4096;
+                        let mut rep_start_sample = start_sample;
+                        let mut rep_idx = 0usize;
+                        while rep_start_sample < stop_sample && rep_idx < MAX_AUDIO_REPEATS {
                             let max_rep_len = if *loop_enabled {
                                 stop_sample.saturating_sub(rep_start_sample) as usize
                             } else {
@@ -419,13 +445,16 @@ impl ArrangementSnapshot {
                             if rep_len == 0 {
                                 break;
                             }
+                            let rep_end_sample = rep_start_sample + rep_len as u64;
+                            let is_first = rep_idx == 0;
+                            let is_last = !*loop_enabled || rep_end_sample >= stop_sample;
                             audio_clips.push(ScheduledAudioClip {
                                 clip_id: *id,
                                 start_sample: rep_start_sample,
-                                end_sample: rep_start_sample + rep_len as u64,
+                                end_sample: rep_end_sample,
                                 overlap_fade_start: None,
-                                fade_in_samples,
-                                fade_out_samples,
+                                fade_in_samples: if is_first { fade_in_samples } else { 0.0 },
+                                fade_out_samples: if is_last { fade_out_samples } else { 0.0 },
                                 fade_in_curve: *fade_in_curve,
                                 fade_out_curve: *fade_out_curve,
                                 source_offset_frames: offset,
@@ -434,7 +463,8 @@ impl ArrangementSnapshot {
                             if !*loop_enabled {
                                 break;
                             }
-                            rep_start_tick += clip_len_ticks;
+                            rep_start_sample = rep_end_sample;
+                            rep_idx += 1;
                         }
                     }
                 }
@@ -636,5 +666,137 @@ mod tests {
             .collect();
         // Rep 0: 0, 2400; Rep 1: 3840, 6240; Rep 2 (trimmed to 1920): 7680 (skips 10080 >= 9600); Break: 9600
         assert_eq!(ons, vec![0, 2400, 3840, 6240, 7680, 9600]);
+    }
+
+    #[test]
+    fn looped_audio_gapless_under_tempo_change_and_fades_span_full_loop() {
+        use daw_core::{AssetId, TempoEvent, Track};
+        let mut p = Project::new_starter();
+        p.tracks.clear();
+        p.loop_enabled = false;
+        p.tempo_map = vec![
+            TempoEvent::new(Tick::ZERO, 120.0),
+            TempoEvent::new(Tick::from_bars(1, 4), 60.0),
+        ];
+        let aid = AssetId(10);
+        let mut assets = HashMap::new();
+        assets.insert(aid, AudioBuffer { left: vec![0.5; 50_000].into(), right: vec![0.5; 50_000].into() });
+        p.tracks.push(Track {
+            id: TrackId(1),
+            name: "Audio".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: None,
+            clips: vec![
+                Clip::Audio {
+                    id: ClipId(1),
+                    name: "Loop".into(),
+                    start: Tick::ZERO,
+                    asset: aid,
+                    source_offset: 0,
+                    source_length: 50_000,
+                    fade_in_ticks: Tick::from_beats(1),
+                    fade_out_ticks: Tick::from_beats(1),
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    loop_enabled: true,
+                },
+                Clip::Audio {
+                    id: ClipId(2),
+                    name: "Stop".into(),
+                    start: Tick::from_bars(8, 4),
+                    asset: aid,
+                    source_offset: 0,
+                    source_length: 50_000,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    loop_enabled: false,
+                },
+            ],
+            automation: Vec::new(),
+            color_index: 0,
+            locked: false,
+        });
+        let snap = ArrangementSnapshot::compile(&p, 48_000, &assets, &HashMap::new());
+        let ac: Vec<_> = snap.tracks[0].audio_clips.iter().filter(|c| c.clip_id == ClipId(1)).collect();
+        assert!(ac.len() >= 3);
+        for w in ac.windows(2) {
+            assert_eq!(w[1].start_sample, w[0].end_sample, "looped audio seam must stay gapless in samples");
+        }
+        assert!(ac[0].fade_in_samples > 0.0 && ac[0].fade_out_samples == 0.0);
+        assert!(ac[1].fade_in_samples == 0.0 && ac[1].fade_out_samples == 0.0);
+        assert!(ac.last().unwrap().fade_out_samples > 0.0);
+    }
+
+    #[test]
+    fn looped_midi_fade_spans_full_region_pitch_bend_no_leak_and_repeats_capped() {
+        use daw_core::Track;
+        let mut p = Project::new_starter();
+        p.tracks.clear();
+        p.loop_enabled = false;
+        p.tracks.push(Track {
+            id: TrackId(1),
+            name: "Lead".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: Some(daw_core::Device {
+                id: DeviceId(1),
+                bypassed: false,
+                kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+            }),
+            clips: vec![
+                Clip::Midi {
+                    id: ClipId(1),
+                    name: "FadeLoop".into(),
+                    start: Tick::ZERO,
+                    length: Tick::from_bars(1, 4),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::from_beats(2),
+                    fade_out_ticks: Tick::from_beats(2),
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    notes: vec![MidiNote { id: NoteId(1), pitch: 60, start: Tick::ZERO, length: Tick(480), velocity: 120, muted: false }],
+                    pitch_bend: vec![(Tick(3840), 8000)],
+                    loop_enabled: true,
+                },
+                Clip::Midi {
+                    id: ClipId(2),
+                    name: "Stop".into(),
+                    start: Tick::from_bars(2, 4),
+                    length: Tick::from_bars(1, 4),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    notes: Vec::new(),
+                    pitch_bend: Vec::new(),
+                    loop_enabled: false,
+                },
+            ],
+            automation: Vec::new(),
+            color_index: 0,
+            locked: false,
+        });
+        let snap = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
+        let vels: Vec<u8> = snap.tracks[0].events.iter().filter_map(|e| match e.kind {
+            ScheduledEventKind::NoteOn { velocity, .. } => Some(velocity),
+            _ => None,
+        }).collect();
+        assert_eq!(vels.len(), 2);
+        assert!(vels[0] < 40, "pass 0 fades in from start");
+        assert_eq!(vels[1], 120, "repeat 2 must not pump down inside the looped region");
+        assert!(snap.tracks[0].events.iter().all(|e| !matches!(e.kind, ScheduledEventKind::PitchBend { .. })));
+
+        // 1-tick looped clip cap
+        if let Clip::Midi { length, notes, .. } = &mut p.tracks[0].clips[0] {
+            *length = Tick(1);
+            notes[0].length = Tick(1);
+        }
+        p.tracks[0].clips[1].set_start(Tick::from_bars(8, 4));
+        let capped = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
+        assert!(capped.tracks[0].events.len() <= 4096 * 2, "repeat cap must bound 1-tick loop expansion");
     }
 }

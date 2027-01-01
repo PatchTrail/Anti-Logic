@@ -8,7 +8,7 @@ use daw_engine::{ArrangementSnapshot, AudioBuffer, AudioEngine, LiveProcessorPay
 use rubato::audioadapter::Adapter;
 use rubato::audioadapter_buffers::owned::SequentialOwned;
 use rubato::{
-    Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
     WindowFunction,
 };
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
@@ -125,9 +125,29 @@ pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, St
         if planes.len() == 1 {
             left.extend_from_slice(&planes[0]);
             right.extend_from_slice(&planes[0]);
-        } else {
+        } else if planes.len() == 2 {
             left.extend_from_slice(&planes[0]);
             right.extend_from_slice(&planes[1]);
+        } else {
+            // Proper ITU-style folddown for >2-channel surround files (keeps center/surrounds audible).
+            let frames = planes[0].len();
+            let center_w = std::f32::consts::FRAC_1_SQRT_2;
+            for i in 0..frames {
+                let mut l = planes[0][i];
+                let mut r = planes[1][i];
+                if planes.len() >= 3 {
+                    let c = planes[2][i] * center_w;
+                    l += c;
+                    r += c;
+                }
+                for extra in &planes[3..] {
+                    let s = extra[i] * 0.5;
+                    l += s;
+                    r += s;
+                }
+                left.push(l.clamp(-1.0, 1.0));
+                right.push(r.clamp(-1.0, 1.0));
+            }
         }
     }
 
@@ -181,39 +201,49 @@ pub fn resample_stereo(
     )
     .map_err(|e| format!("Failed to construct resampler: {e}"))?;
 
+    let delay = resampler.output_delay();
     let expected_out = ((left.len() as f64) * ratio).ceil() as usize;
-    let mut out_l = Vec::with_capacity(expected_out + chunk);
-    let mut out_r = Vec::with_capacity(expected_out + chunk);
+    let total_in_needed = left.len() + ((delay as f64 / ratio).ceil() as usize) + chunk;
+    let mut out_l = Vec::with_capacity(expected_out + delay + chunk);
+    let mut out_r = Vec::with_capacity(expected_out + delay + chunk);
 
     let mut pos = 0usize;
     let mut in_flat = vec![0.0f32; chunk * 2];
     let mut out_buf = SequentialOwned::new(0.0f32, 2, resampler.output_frames_max());
 
-    while pos < left.len() {
-        let take = (left.len() - pos).min(chunk);
-        in_flat[..take].copy_from_slice(&left[pos..pos + take]);
-        in_flat[chunk..chunk + take].copy_from_slice(&right[pos..pos + take]);
+    // Push all real samples plus trailing zero-pad chunks to flush the sinc filter's output delay.
+    while pos < total_in_needed {
+        let take = if pos < left.len() {
+            (left.len() - pos).min(chunk)
+        } else {
+            0
+        };
+        if take > 0 {
+            in_flat[..take].copy_from_slice(&left[pos..pos + take]);
+            in_flat[chunk..chunk + take].copy_from_slice(&right[pos..pos + take]);
+        }
         if take < chunk {
             in_flat[take..chunk].fill(0.0);
             in_flat[chunk + take..chunk * 2].fill(0.0);
         }
         let in_buf = SequentialOwned::new_from(in_flat.clone(), 2, chunk)
             .map_err(|e| format!("Resampler input adapter error: {e}"))?;
-        let indexing = if take < chunk {
-            Some(Indexing::new().partial_len(take))
-        } else {
-            None
-        };
         let (_nbr_in, nbr_out) = resampler
-            .process_into_buffer(&in_buf, &mut out_buf, indexing.as_ref())
+            .process_into_buffer(&in_buf, &mut out_buf, None)
             .map_err(|e| format!("Resampling failed: {e}"))?;
         for f_idx in 0..nbr_out {
             out_l.push(out_buf.read_sample(0, f_idx).unwrap_or(0.0));
             out_r.push(out_buf.read_sample(1, f_idx).unwrap_or(0.0));
         }
-        pos += take;
+        pos += chunk;
     }
 
+    // Trim leading sinc filter group delay so transients stay sample-aligned.
+    let drop_n = delay.min(out_l.len());
+    if drop_n > 0 {
+        out_l.drain(..drop_n);
+        out_r.drain(..drop_n);
+    }
     out_l.truncate(expected_out);
     out_r.truncate(expected_out);
     Ok((out_l, out_r))
@@ -243,13 +273,41 @@ pub fn load_soundfont(path: &Path) -> Result<Arc<SoundFont>, String> {
     Ok(Arc::new(sf))
 }
 
+/// Returns true if any audible track or the Master Bus has a non-bypassed external plugin.
+pub fn has_active_external_plugins(project: &Project) -> bool {
+    let any_solo = project.any_solo();
+    let track_has = project.tracks.iter().any(|t| {
+        if t.strip.muted || (any_solo && !t.solo) {
+            return false;
+        }
+        let inst_has = t
+            .instrument
+            .as_ref()
+            .is_some_and(|d| !d.bypassed && matches!(d.kind, DeviceKind::Clap { .. }));
+        let fx_has = t
+            .strip
+            .effects
+            .iter()
+            .any(|d| !d.bypassed && matches!(d.kind, DeviceKind::Clap { .. }));
+        inst_has || fx_has
+    });
+    let master_has = project
+        .master
+        .effects
+        .iter()
+        .any(|d| !d.bypassed && matches!(d.kind, DeviceKind::Clap { .. }));
+    track_has || master_has
+}
+
 /// Deterministically bounce a `Project` to a 32-bit float stereo WAV using the exact same
 /// `daw_engine::AudioEngine` used in live playback.
+#[allow(clippy::too_many_arguments)]
 pub fn bounce_project_to_wav(
     project: &Project,
     audio_assets: &HashMap<AssetId, AudioBuffer>,
     soundfonts: &HashMap<AssetId, Arc<SoundFont>>,
     device_latencies: &HashMap<DeviceId, u32>,
+    scanned_plugins: &[daw_plugins::ScannedPlugin],
     output_path: &Path,
     sample_rate: u32,
     tail_secs: f32,
@@ -257,6 +315,63 @@ pub fn bounce_project_to_wav(
     let mut bounce_proj = project.clone();
     // Disable looping during offline bounce so the render runs start -> end cleanly.
     bounce_proj.loop_enabled = false;
+
+    // Instantiate external plugins BEFORE compiling the snapshot so PDC matches live playback,
+    // and fail loudly instead of silently dropping unbypassed plugins.
+    let mut hosted_plugins: Vec<crate::HostedPlugin> = Vec::new();
+    let mut ext_payloads: Vec<(DeviceId, LiveProcessorPayload)> = Vec::new();
+    let mut bounce_latencies = device_latencies.clone();
+    let any_solo = bounce_proj.any_solo();
+
+    let mut load_dev = |dev: &daw_core::Device, is_inst_slot: bool| -> Result<(), String> {
+        if dev.bypassed {
+            return Ok(());
+        }
+        let DeviceKind::Clap {
+            plugin_id,
+            plugin_name,
+            state,
+            param_values,
+            ..
+        } = &dev.kind
+        else {
+            return Ok(());
+        };
+        let meta = scanned_plugins
+            .iter()
+            .find(|p| p.id == *plugin_id)
+            .ok_or_else(|| {
+                format!(
+                    "Cannot bounce: plugin '{plugin_name}' ({plugin_id}) is missing — scan Plugins or bypass/remove it."
+                )
+            })?;
+        let (hosted, _params, proc) = crate::app_devices::load_external_plugin(
+            meta,
+            is_inst_slot && meta.is_instrument,
+            sample_rate,
+            state,
+            param_values,
+        )?;
+        bounce_latencies.insert(dev.id, proc.latency_samples());
+        ext_payloads.push((dev.id, LiveProcessorPayload::External(proc)));
+        hosted_plugins.push(hosted);
+        Ok(())
+    };
+
+    for track in &bounce_proj.tracks {
+        if track.strip.muted || (any_solo && !track.solo) {
+            continue;
+        }
+        if let Some(inst) = &track.instrument {
+            load_dev(inst, true)?;
+        }
+        for fx in &track.strip.effects {
+            load_dev(fx, false)?;
+        }
+    }
+    for fx in &bounce_proj.master.effects {
+        load_dev(fx, false)?;
+    }
 
     let tempo_map = bounce_proj.build_tempo_map();
     let end_tick = bounce_proj.end_tick(&tempo_map, sample_rate);
@@ -268,11 +383,15 @@ pub fn bounce_project_to_wav(
         &bounce_proj,
         sample_rate,
         audio_assets,
-        device_latencies,
+        &bounce_latencies,
     ));
 
     let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
     engine.set_snapshot_direct(snap.clone());
+
+    for (dev_id, payload) in ext_payloads {
+        engine.install_processor_direct(dev_id, payload);
+    }
 
     // Install off-thread SoundFonts and drum pad buffers directly into the offline engine.
     for track in &bounce_proj.tracks {
@@ -368,6 +487,7 @@ pub fn bounce_project_to_wav(
     writer
         .finalize()
         .map_err(|e| format!("WAV finalize error: {e}"))?;
+    drop(hosted_plugins);
 
     let rms = (sum_sq / (rendered.max(1) * 2) as f64).sqrt() as f32;
     Ok(BounceReport {
@@ -428,11 +548,13 @@ pub fn transcode_wav_for_export(wav_path: &Path, out_path: &Path) -> Result<(), 
 }
 
 /// Bounce a project directly to `.wav`, `.mp3`, `.m4a`, `.aac`, or `.flac` based on `out_path` extension.
+#[allow(clippy::too_many_arguments)]
 pub fn bounce_project_to_path(
     project: &Project,
     audio_assets: &HashMap<AssetId, AudioBuffer>,
     soundfonts: &HashMap<AssetId, Arc<rustysynth::SoundFont>>,
     device_latencies: &HashMap<DeviceId, u32>,
+    scanned_plugins: &[daw_plugins::ScannedPlugin],
     out_path: &Path,
     sample_rate: u32,
     tail_seconds: f32,
@@ -448,6 +570,7 @@ pub fn bounce_project_to_path(
             audio_assets,
             soundfonts,
             device_latencies,
+            scanned_plugins,
             out_path,
             sample_rate,
             tail_seconds,
@@ -462,6 +585,7 @@ pub fn bounce_project_to_path(
         audio_assets,
         soundfonts,
         device_latencies,
+        scanned_plugins,
         &tmp_wav,
         sample_rate,
         tail_seconds,
@@ -479,6 +603,7 @@ pub fn bounce_project_stems(
     audio_assets: &HashMap<AssetId, AudioBuffer>,
     soundfonts: &HashMap<AssetId, Arc<rustysynth::SoundFont>>,
     device_latencies: &HashMap<DeviceId, u32>,
+    scanned_plugins: &[daw_plugins::ScannedPlugin],
     out_dir: &Path,
     sample_rate: u32,
     tail_secs: f32,
@@ -518,6 +643,7 @@ pub fn bounce_project_stems(
                 audio_assets,
                 soundfonts,
                 device_latencies,
+                scanned_plugins,
                 &dest,
                 sample_rate,
                 tail_secs,
@@ -532,6 +658,7 @@ pub fn bounce_project_stems(
                 audio_assets,
                 soundfonts,
                 device_latencies,
+                scanned_plugins,
                 &tmp_wav,
                 sample_rate,
                 tail_secs,
@@ -661,8 +788,8 @@ mod tests {
         let wav1 = dir.path().join("bounce1.wav");
         let wav2 = dir.path().join("bounce2.wav");
 
-        let r1 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &wav1, 48_000, 0.5).unwrap();
-        let r2 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &wav2, 48_000, 0.5).unwrap();
+        let r1 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &[], &wav1, 48_000, 0.5).unwrap();
+        let r2 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &[], &wav2, 48_000, 0.5).unwrap();
         assert!(r1.peak > 0.05);
         assert_eq!(r1.frames, r2.frames);
         assert_eq!(
@@ -691,6 +818,7 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
+            &[],
             dir.path(),
             48_000,
             0.25,
@@ -700,5 +828,58 @@ mod tests {
         assert_eq!(stems.len(), 1);
         assert!(stems[0].file_name().unwrap().to_string_lossy().starts_with("01-synth-lead"));
         assert!(std::fs::metadata(&stems[0]).unwrap().len() > 1000);
+    }
+
+    #[test]
+    fn bounce_fails_loudly_on_missing_active_external_plugin() {
+        let mut proj = Project::new_starter();
+        proj.master.effects.push(daw_core::Device {
+            id: DeviceId(777),
+            bypassed: false,
+            kind: DeviceKind::Clap {
+                plugin_id: "org.test.missing".into(),
+                format: daw_core::PluginFormat::Clap,
+                plugin_name: "Ghost Reverb".into(),
+                state: Vec::new(),
+                param_values: Vec::new(),
+            },
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.wav");
+        let err = bounce_project_to_wav(&proj, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.25)
+            .expect_err("bounce must not silently drop an unbypassed missing plugin");
+        assert!(err.contains("Ghost Reverb"), "unexpected error: {err}");
+
+        proj.master.effects[0].bypassed = true;
+        bounce_project_to_wav(&proj, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.25)
+            .expect("bypassed missing plugin should not block bounce");
+    }
+
+    #[test]
+    fn resample_stereo_preserves_impulse_alignment_and_downmixes_6ch() {
+        let dir = tempfile::tempdir().unwrap();
+        let imp = dir.path().join("imp_44k.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 44_100, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut w = hound::WavWriter::create(&imp, spec).unwrap();
+        for i in 0..200 {
+            w.write_sample(if i == 100 { 1.0f32 } else { 0.0f32 }).unwrap();
+        }
+        w.finalize().unwrap();
+        let dec = decode_audio_file(&imp, 48_000).unwrap();
+        let (max_idx, max_val) = dec.buffer.left.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+        let expected = (100.0f64 * 48_000.0 / 44_100.0).round() as i64;
+        assert!((max_idx as i64 - expected).abs() <= 2, "expected peak near {expected}, got {max_idx} (val={max_val})");
+
+        let surr = dir.path().join("center_only_6ch.wav");
+        let spec6 = hound::WavSpec { channels: 6, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w6 = hound::WavWriter::create(&surr, spec6).unwrap();
+        for _ in 0..500 {
+            for ch in 0..6 {
+                w6.write_sample(if ch == 2 { 20_000i16 } else { 0i16 }).unwrap();
+            }
+        }
+        w6.finalize().unwrap();
+        let dec6 = decode_audio_file(&surr, 48_000).unwrap();
+        assert!(dec6.buffer.left.iter().fold(0.0f32, |m, x| m.max(x.abs())) > 0.3);
     }
 }

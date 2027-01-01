@@ -171,13 +171,14 @@ pub fn import_mid_into_project(
     let scale = TICKS_PER_QUARTER as f64 / ppq;
     let mut tracks_added = 0usize;
     let mut notes_added = 0usize;
+    let mut imported_tempos: Vec<TempoEvent> = Vec::new();
 
     for (ti, tr) in smf.tracks.iter().enumerate() {
         let mut abs_src: u64 = 0;
         let mut name: Option<String> = None;
         let mut active: HashMap<(u8, u8), Vec<(i64, u8)>> = HashMap::new();
-        let mut notes: Vec<MidiNote> = Vec::new();
-        let mut max_end: i64 = 0;
+        let mut ch_notes: std::collections::BTreeMap<u8, (Vec<MidiNote>, i64)> =
+            std::collections::BTreeMap::new();
 
         for ev in tr {
             abs_src += ev.delta.as_int() as u64;
@@ -189,15 +190,13 @@ pub fn import_mid_into_project(
                         name = Some(s);
                     }
                 }
-                TrackEventKind::Meta(MetaMessage::Tempo(us)) if ti == 0 && tick == 0 => {
-                    let bpm = (60_000_000.0 / us.as_int().max(1) as f64).clamp(20.0, 300.0);
-                    if project.tempo_map.is_empty() {
-                        project.tempo_map.push(TempoEvent::new(Tick::ZERO, bpm));
-                    } else {
-                        project.tempo_map[0].bpm = bpm;
-                    }
+                TrackEventKind::Meta(MetaMessage::Tempo(us)) => {
+                    let bpm = (60_000_000.0 / us.as_int().max(1) as f64).clamp(20.0, 400.0);
+                    imported_tempos.push(TempoEvent::new(Tick(tick), bpm));
                 }
-                TrackEventKind::Meta(MetaMessage::TimeSignature(num, den_pow, _, _)) if ti == 0 && tick == 0 => {
+                TrackEventKind::Meta(MetaMessage::TimeSignature(num, den_pow, _, _))
+                    if ti == 0 && tick == 0 =>
+                {
                     let den = 1u8.checked_shl(den_pow as u32).unwrap_or(4).max(1);
                     project.time_sig = (num.max(1), den);
                 }
@@ -208,14 +207,15 @@ pub fn import_mid_into_project(
                             .or_default()
                             .push((tick, vel.as_int()));
                     }
-                    MidiMessage::NoteOff { key, .. }
-                    | MidiMessage::NoteOn { key, .. } => {
-                        if let Some(stack) = active.get_mut(&(channel.as_int(), key.as_int()))
+                    MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, .. } => {
+                        let ch = channel.as_int();
+                        if let Some(stack) = active.get_mut(&(ch, key.as_int()))
                             && let Some((on_t, vel)) = stack.pop()
                         {
                             let len = (tick - on_t).max(60);
-                            max_end = max_end.max(on_t + len);
-                            notes.push(MidiNote {
+                            let entry = ch_notes.entry(ch).or_insert_with(|| (Vec::new(), 0));
+                            entry.1 = entry.1.max(on_t + len);
+                            entry.0.push(MidiNote {
                                 id: ids.note(),
                                 pitch: key.as_int(),
                                 start: Tick(on_t),
@@ -230,45 +230,84 @@ pub fn import_mid_into_project(
                 _ => {}
             }
         }
-        if notes.is_empty() {
-            continue;
+        let multi_channel = ch_notes.len() > 1;
+        for (ch, (mut notes, max_end)) in ch_notes {
+            if notes.is_empty() {
+                continue;
+            }
+            notes.sort_by_key(|n| (n.start.0, n.pitch));
+            notes_added += notes.len();
+            let bar = daw_core::ticks_per_bar(project.time_sig);
+            let clip_len = ((max_end + bar - 1) / bar).max(1) * bar;
+            let base = name
+                .clone()
+                .unwrap_or_else(|| format!("MIDI Track {}", tracks_added + 1));
+            let tname = if multi_channel {
+                if ch == 9 {
+                    format!("{base} (Ch 10 Drums)")
+                } else {
+                    format!("{base} (Ch {})", ch + 1)
+                }
+            } else if ch == 9 && name.is_none() {
+                "MIDI Drums (Ch 10)".into()
+            } else {
+                base
+            };
+            let dev_id = ids.device();
+            let color_index = (project.tracks.len() % 8) as u8;
+            project.tracks.push(Track {
+                id: ids.track(),
+                name: tname.clone(),
+                strip: Default::default(),
+                solo: false,
+                instrument: Some(Device {
+                    id: dev_id,
+                    bypassed: false,
+                    kind: DeviceKind::BuiltinSynth(SynthParams::default()),
+                }),
+                clips: vec![Clip::Midi {
+                    id: ids.clip(),
+                    name: tname,
+                    start: Tick::ZERO,
+                    length: Tick(clip_len),
+                    content_offset_ticks: Tick::ZERO,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    notes,
+                    pitch_bend: Vec::new(),
+                    loop_enabled: false,
+                }],
+                automation: Vec::new(),
+                color_index,
+                locked: false,
+            });
+            tracks_added += 1;
         }
-        notes.sort_by_key(|n| (n.start.0, n.pitch));
-        notes_added += notes.len();
-        let bar = daw_core::ticks_per_bar(project.time_sig);
-        let clip_len = ((max_end + bar - 1) / bar).max(1) * bar;
-        let tname = name.unwrap_or_else(|| format!("MIDI Track {}", tracks_added + 1));
-        let dev_id = ids.device();
-        let color_index = (project.tracks.len() % 8) as u8;
-        project.tracks.push(Track {
-            id: ids.track(),
-            name: tname.clone(),
-            strip: Default::default(),
-            solo: false,
-            instrument: Some(Device {
-                id: dev_id,
-                bypassed: false,
-                kind: DeviceKind::BuiltinSynth(SynthParams::default()),
-            }),
-            clips: vec![Clip::Midi {
-                id: ids.clip(),
-                name: tname,
-                start: Tick::ZERO,
-                length: Tick(clip_len),
-                content_offset_ticks: Tick::ZERO,
-                fade_in_ticks: Tick::ZERO,
-                fade_out_ticks: Tick::ZERO,
-                fade_in_curve: AutomationCurve::Linear,
-                fade_out_curve: AutomationCurve::Linear,
-                notes,
-                pitch_bend: Vec::new(),
-                loop_enabled: false,
-            }],
-            automation: Vec::new(),
-            color_index,
-            locked: false,
-        });
-        tracks_added += 1;
+    }
+
+    if !imported_tempos.is_empty() {
+        imported_tempos.sort_by_key(|e| e.tick);
+        let mut dedup: Vec<TempoEvent> = Vec::with_capacity(imported_tempos.len() + 1);
+        for ev in imported_tempos {
+            if let Some(last) = dedup.last_mut()
+                && last.tick == ev.tick
+            {
+                *last = ev;
+            } else {
+                dedup.push(ev);
+            }
+        }
+        if dedup[0].tick.0 > 0 {
+            let base = project
+                .tempo_map
+                .first()
+                .copied()
+                .unwrap_or_else(|| TempoEvent::new(Tick::ZERO, 120.0));
+            dedup.insert(0, TempoEvent::new(Tick::ZERO, base.bpm));
+        }
+        project.tempo_map = dedup;
     }
 
     if tracks_added == 0 {
@@ -297,5 +336,31 @@ mod tests {
         assert_eq!(tracks, 1);
         assert_eq!(notes, exported);
         assert!((target.build_tempo_map().initial_bpm() - 120.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn import_format0_splits_channels_and_keeps_mid_song_tempo() {
+        let mid = midly::Smf {
+            header: midly::Header::new(midly::Format::SingleTrack, midly::Timing::Metrical(480.into())),
+            tracks: vec![vec![
+                midly::TrackEvent { delta: 0.into(), kind: midly::TrackEventKind::Meta(MetaMessage::Tempo(500_000.into())) },
+                midly::TrackEvent { delta: 0.into(), kind: midly::TrackEventKind::Midi { channel: 0.into(), message: MidiMessage::NoteOn { key: 60.into(), vel: 100.into() } } },
+                midly::TrackEvent { delta: 480.into(), kind: midly::TrackEventKind::Midi { channel: 0.into(), message: MidiMessage::NoteOff { key: 60.into(), vel: 0.into() } } },
+                midly::TrackEvent { delta: 0.into(), kind: midly::TrackEventKind::Meta(MetaMessage::Tempo(1_000_000.into())) },
+                midly::TrackEvent { delta: 0.into(), kind: midly::TrackEventKind::Midi { channel: 9.into(), message: MidiMessage::NoteOn { key: 36.into(), vel: 110.into() } } },
+                midly::TrackEvent { delta: 480.into(), kind: midly::TrackEventKind::Midi { channel: 9.into(), message: MidiMessage::NoteOff { key: 36.into(), vel: 0.into() } } },
+                midly::TrackEvent { delta: 0.into(), kind: midly::TrackEventKind::Meta(MetaMessage::EndOfTrack) },
+            ]],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("fmt0.mid");
+        mid.save(&p).unwrap();
+        let mut proj = Project::new_starter();
+        proj.tracks.clear();
+        let mut ids = proj.next_id_gen();
+        let (tracks, notes) = import_mid_into_project(&mut proj, &mut ids, &p).unwrap();
+        assert_eq!((tracks, notes), (2, 2));
+        assert_eq!(proj.tempo_map.len(), 2);
+        assert!(proj.tracks[1].name.contains("Drums"));
     }
 }

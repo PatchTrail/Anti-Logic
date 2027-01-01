@@ -71,14 +71,51 @@ struct AloV2Manifest {
     embedded_assets: BTreeMap<String, String>,
 }
 
-/// Deterministic 64-bit FNV-1a checksum formatted as 16 lowercase hex characters.
-fn fnv64_hex(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+const MAX_MANIFEST_BYTES: u64 = 1 * 1024 * 1024;
+const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TOTAL_EXTRACT_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ZIP_BOMB_RATIO: u64 = 100;
+const ZIP_BOMB_MIN_BYTES: u64 = 1 * 1024 * 1024;
+
+/// Incremental FNV-1a update used when streaming archive entries to disk.
+fn fnv64_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash = hash.wrapping_mul(FNV_PRIME);
     }
-    format!("{hash:016x}")
+    hash
+}
+
+/// Deterministic 64-bit FNV-1a checksum formatted as 16 lowercase hex characters.
+fn fnv64_hex(bytes: &[u8]) -> String {
+    format!("{:016x}", fnv64_update(FNV_OFFSET, bytes))
+}
+
+fn read_zip_entry_limited<R: std::io::Read>(
+    entry: &mut zip::read::ZipFile<'_, R>,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if entry.size() > max_bytes {
+        return Err(format!(
+            ".alo entry '{label}' exceeds maximum allowed size ({} > {max_bytes} bytes)",
+            entry.size()
+        ));
+    }
+    let mut buf = Vec::new();
+    entry
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read '{label}': {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            ".alo entry '{label}' exceeds maximum allowed size ({max_bytes} bytes)"
+        ));
+    }
+    Ok(buf)
 }
 
 /// Reject absolute paths, drive prefixes, backslashes, or `..` traversal components.
@@ -98,13 +135,20 @@ fn is_safe_rel_path(path: &str) -> bool {
     true
 }
 
-/// Reject absolute paths or `..` traversal components inside relative project asset paths.
+/// Reject absolute paths or `..` traversal components inside project AND bundled asset paths.
 fn validate_asset_paths(project: &Project) -> Result<(), String> {
     for asset in &project.assets {
-        if let AssetLocation::Project { path } = &asset.location
-            && !is_safe_rel_path(path)
-        {
-            return Err(format!("Unsafe asset path traversal rejected: '{path}'"));
+        match &asset.location {
+            AssetLocation::Project { path } => {
+                if !is_safe_rel_path(path) {
+                    return Err(format!("Unsafe asset path traversal rejected: '{path}'"));
+                }
+            }
+            AssetLocation::Bundled { key } => {
+                if !daw_core::is_safe_bundled_key(key) {
+                    return Err(format!("Unsafe bundled asset key rejected: '{key}'"));
+                }
+            }
         }
     }
     Ok(())
@@ -620,12 +664,12 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
     let mut archive = ZipArchive::new(file)
         .map_err(|_| "Not a valid Anti-Logic (.alo) archive (corrupt ZIP structure)".to_string())?;
 
-    let mut manifest_raw = Vec::new();
-    archive
-        .by_name(MANIFEST_FILE)
-        .map_err(|_| "Invalid .alo archive (missing manifest.json)".to_string())?
-        .read_to_end(&mut manifest_raw)
-        .map_err(|e| format!("Failed to read {MANIFEST_FILE}: {e}"))?;
+    let manifest_raw = {
+        let mut entry = archive
+            .by_name(MANIFEST_FILE)
+            .map_err(|_| "Invalid .alo archive (missing manifest.json)".to_string())?;
+        read_zip_entry_limited(&mut entry, MAX_MANIFEST_BYTES, MANIFEST_FILE)?
+    };
     let manifest: AloV2Manifest = serde_json::from_slice(&manifest_raw)
         .map_err(|_| "Invalid .alo archive (corrupt manifest.json)".to_string())?;
     if manifest.format != ALO_FORMAT_MAGIC {
@@ -638,12 +682,12 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
         ));
     }
 
-    let mut project_raw = Vec::new();
-    archive
-        .by_name(PROJECT_FILE)
-        .map_err(|_| format!("Invalid .alo archive (missing {PROJECT_FILE})"))?
-        .read_to_end(&mut project_raw)
-        .map_err(|e| format!("Failed to read {PROJECT_FILE}: {e}"))?;
+    let project_raw = {
+        let mut entry = archive
+            .by_name(PROJECT_FILE)
+            .map_err(|_| format!("Invalid .alo archive (missing {PROJECT_FILE})"))?;
+        read_zip_entry_limited(&mut entry, MAX_PROJECT_BYTES, PROJECT_FILE)?
+    };
     let actual_sum = fnv64_hex(&strip_json_ws(&project_raw));
     if !actual_sum.eq_ignore_ascii_case(&manifest.project_checksum_fnv64) {
         return Err("Project checksum mismatch — this .alo file may be corrupted or modified externally".to_string());
@@ -655,6 +699,8 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
 
     let session_dir = create_session_dir(&path.display().to_string())?;
     let extract_res = (|| -> Result<(), String> {
+        let mut total_extracted: u64 = 0;
+        let mut io_buf = vec![0u8; 64 * 1024];
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
@@ -669,23 +715,66 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
             if !is_safe_rel_path(&name) {
                 return Err(format!("Unsafe path inside .alo archive rejected: '{name}'"));
             }
-            let mut buf = Vec::new();
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("Failed to extract '{name}': {e}"))?;
-            if let Some(expected) = manifest.embedded_assets.get(&name) {
-                let got = fnv64_hex(&buf);
-                if !got.eq_ignore_ascii_case(expected) {
-                    return Err(format!("Embedded asset '{name}' checksum mismatch — .alo archive may be corrupted"));
-                }
+            let declared_size = entry.size();
+            let comp_size = entry.compressed_size();
+            if declared_size > MAX_ASSET_BYTES {
+                return Err(format!(
+                    "Embedded asset '{name}' exceeds maximum size ({declared_size} > {MAX_ASSET_BYTES} bytes)"
+                ));
+            }
+            if declared_size > ZIP_BOMB_MIN_BYTES
+                && (comp_size == 0 || declared_size / comp_size > MAX_ZIP_BOMB_RATIO)
+            {
+                return Err(format!(
+                    "Embedded asset '{name}' rejected: suspicious compression ratio ({declared_size} bytes from {comp_size} compressed)"
+                ));
             }
             let out_path = session_dir.join(&name);
             if let Some(p) = out_path.parent() {
                 fs::create_dir_all(p)
                     .map_err(|e| format!("Failed to create extracted dir: {e}"))?;
             }
-            fs::write(&out_path, &buf)
-                .map_err(|e| format!("Failed to write extracted asset '{name}': {e}"))?;
+            let mut out_file = std::io::BufWriter::new(
+                File::create(&out_path)
+                    .map_err(|e| format!("Failed to write extracted asset '{name}': {e}"))?,
+            );
+            let mut entry_written: u64 = 0;
+            let mut hash = FNV_OFFSET;
+            loop {
+                let n = entry
+                    .read(&mut io_buf)
+                    .map_err(|e| format!("Failed to extract '{name}': {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                entry_written += n as u64;
+                total_extracted += n as u64;
+                if entry_written > MAX_ASSET_BYTES || total_extracted > MAX_TOTAL_EXTRACT_BYTES {
+                    return Err(format!(
+                        "Embedded asset '{name}' rejected: extracted data exceeds archive safety limit"
+                    ));
+                }
+                if entry_written > ZIP_BOMB_MIN_BYTES
+                    && (comp_size == 0 || entry_written / comp_size > MAX_ZIP_BOMB_RATIO)
+                {
+                    return Err(format!(
+                        "Embedded asset '{name}' rejected: suspicious compression ratio"
+                    ));
+                }
+                hash = fnv64_update(hash, &io_buf[..n]);
+                out_file
+                    .write_all(&io_buf[..n])
+                    .map_err(|e| format!("Failed to write extracted asset '{name}': {e}"))?;
+            }
+            out_file
+                .flush()
+                .map_err(|e| format!("Failed to flush extracted asset '{name}': {e}"))?;
+            if let Some(expected) = manifest.embedded_assets.get(&name) {
+                let got = format!("{hash:016x}");
+                if !got.eq_ignore_ascii_case(expected) {
+                    return Err(format!("Embedded asset '{name}' checksum mismatch — .alo archive may be corrupted"));
+                }
+            }
         }
         Ok(())
     })();
@@ -839,46 +928,111 @@ pub fn default_autosave_dir() -> PathBuf {
     )
 }
 
+/// Canonical writable app data directory (`anti-logic/kits`) with legacy `takt/kits` read fallback.
+pub fn user_kits_root() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var("LOCALAPPDATA")
+            .ok()
+            .or_else(|| std::env::var("APPDATA").ok())
+            .filter(|s| !s.is_empty())
+            .map(|d| PathBuf::from(d).join("anti-logic").join("kits"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.is_empty()
+            && Path::new(&xdg).is_absolute()
+        {
+            return Some(PathBuf::from(xdg).join("anti-logic").join("kits"));
+        }
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join(".local/share/anti-logic/kits"))
+    }
+}
+
 pub fn bundled_data_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        let primary = PathBuf::from(&xdg).join("anti-logic").join("bundled");
-        if primary.exists() {
+    #[cfg(windows)]
+    {
+        if let Some(base) = std::env::var("LOCALAPPDATA")
+            .ok()
+            .or_else(|| std::env::var("APPDATA").ok())
+            .filter(|s| !s.is_empty())
+        {
+            return PathBuf::from(base).join("anti-logic").join("bundled");
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("bundled")))
+            .unwrap_or_else(|| PathBuf::from("bundled"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.is_empty()
+            && Path::new(&xdg).is_absolute()
+        {
+            let primary = PathBuf::from(&xdg).join("anti-logic").join("bundled");
+            if primary.exists() {
+                return primary;
+            }
+            let legacy = PathBuf::from(xdg).join("takt").join("bundled");
+            if legacy.exists() {
+                return legacy;
+            }
             return primary;
         }
-        PathBuf::from(xdg).join("takt").join("bundled")
-    } else if let Ok(home) = std::env::var("HOME") {
-        let primary = PathBuf::from(&home).join(".local/share/anti-logic/bundled");
-        if primary.exists() {
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            let primary = PathBuf::from(&home).join(".local/share/anti-logic/bundled");
+            if primary.exists() {
+                return primary;
+            }
+            let legacy = PathBuf::from(&home).join(".local/share/takt/bundled");
+            if legacy.exists() {
+                return legacy;
+            }
             return primary;
         }
-        PathBuf::from(home).join(".local/share/takt/bundled")
-    } else {
         PathBuf::from("/usr/share/anti-logic/bundled")
     }
 }
 
 /// Parse `project.json` directly from an in-memory `.alo` v2 archive (used for the built-in demo).
 pub fn load_alo_project_from_bytes(bytes: &[u8]) -> Result<Project, String> {
-    use std::io::Read;
     let cursor = std::io::Cursor::new(bytes);
     let mut zip = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid demo .alo archive: {e}"))?;
-    let mut proj_json = String::new();
-    zip.by_name("project.json")
-        .map_err(|e| format!("Missing project.json in demo archive: {e}"))?
-        .read_to_string(&mut proj_json)
-        .map_err(|e| format!("Failed to read demo project.json: {e}"))?;
+    let proj_raw = {
+        let mut entry = zip
+            .by_name("project.json")
+            .map_err(|e| format!("Missing project.json in demo archive: {e}"))?;
+        read_zip_entry_limited(&mut entry, MAX_PROJECT_BYTES, "project.json")?
+    };
     let project: Project =
-        serde_json::from_str(&proj_json).map_err(|e| format!("Corrupt demo project.json: {e}"))?;
+        serde_json::from_slice(&proj_raw).map_err(|e| format!("Corrupt demo project.json: {e}"))?;
+    validate_asset_paths(&project)?;
     project.validate()?;
     Ok(project)
 }
 
 /// Resolve a bundled asset key (e.g. `generaluser-gs`, `drums/acoustic/00_kick.wav`, `kit:lofi/...`)
-/// to an existing path on disk if present.
+/// to an existing path on disk if present. Rejects any path-traversal component.
 pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
+    if !daw_core::is_safe_bundled_key(key) {
+        return None;
+    }
     if let Some(rest) = key.strip_prefix("kit:") {
-        if let Some(kits_root) = bundled_data_dir().parent().map(|p| p.join("kits")) {
+        if let Some(kits_root) = user_kits_root() {
             let candidate = kits_root.join(rest);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        if let Some(legacy_root) = bundled_data_dir().parent().map(|p| p.join("kits")) {
+            let candidate = legacy_root.join(rest);
             if candidate.exists() {
                 return Some(candidate);
             }
@@ -1479,5 +1633,39 @@ mod tests {
                 .all(|a| matches!(a.location, AssetLocation::Bundled { .. })),
             "tour .alo must only reference bundled assets"
         );
+    }
+
+    #[test]
+    fn rejects_bundled_key_traversal_and_zip_bomb() {
+        assert!(resolve_bundled_key("kit:../../../../../../etc/hostname").is_none());
+        assert!(resolve_bundled_key("../../../../../../etc/hostname").is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let seed = Project::new_starter();
+        let seed_dir = dir.path().join("seed");
+        save_project_folder(&seed_dir, &seed).unwrap();
+        let seed_alo = dir.path().join("seed.alo");
+        save_alo_file(&seed_alo, &seed, Some(&seed_dir)).unwrap();
+        let orig_manifest = {
+            let mut z = zip::ZipArchive::new(File::open(&seed_alo).unwrap()).unwrap();
+            let mut s = String::new();
+            z.by_name(MANIFEST_FILE).unwrap().read_to_string(&mut s).unwrap();
+            s
+        };
+        let bomb_path = dir.path().join("bomb.alo");
+        let mut zw = zip::ZipWriter::new(File::create(&bomb_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file(MANIFEST_FILE, opts).unwrap();
+        zw.write_all(orig_manifest.as_bytes()).unwrap();
+        zw.start_file(PROJECT_FILE, opts).unwrap();
+        zw.write_all(&serde_json::to_vec(&seed).unwrap()).unwrap();
+        zw.start_file("assets/zeros_20mb.wav", opts).unwrap();
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..20 {
+            zw.write_all(&chunk).unwrap();
+        }
+        zw.finish().unwrap();
+        let err = load_project_any(&bomb_path).expect_err("20MB zero zip bomb must be rejected");
+        assert!(err.contains("ratio") || err.contains("limit"), "unexpected err: {err}");
     }
 }

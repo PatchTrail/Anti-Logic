@@ -115,6 +115,19 @@ impl TaktApp {
         let Some(tid) = self.selected_track else {
             return;
         };
+        if self.is_track_locked(tid) {
+            self.notice = "Track is locked — unlock it to record notes".into();
+            return;
+        }
+        let is_audio = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.id == tid)
+            .is_some_and(|t| t.instrument.is_none());
+        if is_audio {
+            return;
+        }
         let tick = self.current_tick();
         let clip_id = if let Some(cid) = self.selected_clip
             && self
@@ -759,6 +772,15 @@ impl TaktApp {
                 }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     self.drag_handle = DragHandle::None;
+                    return iced::Task::batch(
+                        crate::types::TEXT_INPUT_IDS
+                            .iter()
+                            .enumerate()
+                            .map(|(i, id)| {
+                                iced::widget::operation::is_focused(iced::widget::Id::new(*id))
+                                    .map(move |focused| Message::TextFocusResult(i, focused))
+                            }),
+                    );
                 }
                 Event::Keyboard(KbEvent::ModifiersChanged(m)) => {
                     self.kb_modifiers = m;
@@ -777,6 +799,14 @@ impl TaktApp {
                             self.kb.enabled = !self.settings_open;
                             self.update_key_binding(act, combo);
                         }
+                        return iced::Task::none();
+                    }
+                    if !self.kb.enabled
+                        && !self.settings_open
+                        && matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape))
+                    {
+                        self.text_focus = [false; 4];
+                        self.kb.enabled = true;
                         return iced::Task::none();
                     }
                     if self.kb.enabled && !repeat {

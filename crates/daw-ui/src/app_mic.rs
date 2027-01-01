@@ -236,7 +236,7 @@ impl TaktApp {
                 self.project
                     .tracks
                     .iter()
-                    .any(|t| t.id == *tid && t.instrument.is_none())
+                    .any(|t| t.id == *tid && t.instrument.is_none() && !t.locked)
             })
             .unwrap_or_else(|| {
                 let before = self.project.clone();
@@ -584,13 +584,24 @@ mod tests {
         let dec = audio_files::decode_audio_file(&dir.path().join(&take.rel_path), dst_sr).unwrap();
         let start = dst_sr as usize / 10;
         let end = start + dst_sr as usize / 4;
+        let mut first: Option<f32> = None;
+        let mut last: Option<f32> = None;
         let mut crossings = 0usize;
         for i in (start + 1)..end {
             if dec.buffer.left[i - 1] <= 0.0 && dec.buffer.left[i] > 0.0 {
+                let frac = (-dec.buffer.left[i - 1]) / (dec.buffer.left[i] - dec.buffer.left[i - 1]).max(1e-12);
+                let pos = (i - 1) as f32 + frac;
+                if first.is_none() {
+                    first = Some(pos);
+                }
+                last = Some(pos);
                 crossings += 1;
             }
         }
-        let hz = crossings as f32 * dst_sr as f32 / (end - start) as f32;
+        let hz = match (first, last) {
+            (Some(a), Some(b)) if crossings >= 2 && b > a => (crossings - 1) as f32 * dst_sr as f32 / (b - a),
+            _ => crossings as f32 * dst_sr as f32 / (end - start) as f32,
+        };
         assert!((hz - 440.0).abs() < 4.0, "expected ~440 Hz, got {hz:.2} Hz");
     }
 

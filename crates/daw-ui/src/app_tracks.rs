@@ -22,6 +22,14 @@ fn unique_track_name(tracks: &[Track], base: &str) -> String {
 }
 
 impl TaktApp {
+    fn track_of_device(&self, dev_id: DeviceId) -> Option<TrackId> {
+        self.project.tracks.iter().find_map(|t| {
+            let on_inst = t.instrument.as_ref().is_some_and(|d| d.id == dev_id);
+            let on_fx = t.strip.effects.iter().any(|d| d.id == dev_id);
+            (on_inst || on_fx).then_some(t.id)
+        })
+    }
+
     fn start_plugin_scan(&mut self) {
         if self.plugin_scan_rx.is_some() {
             self.notice = "Plugin scan already running...".into();
@@ -82,6 +90,10 @@ impl TaktApp {
                 let Some(tid) = self.selected_track else {
                     return Ok(iced::Task::none());
                 };
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to switch instruments".into();
+                    return Ok(iced::Task::none());
+                }
                 let before = self.project.clone();
                 let new_dev: Option<Device> = match choice {
                     InstrumentChoice::Synth => {
@@ -239,9 +251,15 @@ impl TaktApp {
                 self.notice = "Switched track instrument".into();
             }
             Message::SelectSoundFontPreset(preset) => {
+                let Some(tid) = self.selected_track else {
+                    return Ok(iced::Task::none());
+                };
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to change presets".into();
+                    return Ok(iced::Task::none());
+                }
                 let before = self.project.clone();
-                if let Some(tid) = self.selected_track
-                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
                     && let DeviceKind::SoundFont { bank: ref mut b, program: ref mut p, .. } = inst.kind
                 {
@@ -501,6 +519,10 @@ impl TaktApp {
             }
             Message::SelectDrumBankKit { bank_b, kit_id } => {
                 if let Some(tid) = self.selected_track {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to swap drum kits".into();
+                        return Ok(iced::Task::none());
+                    }
                     let before = self.project.clone();
                     let (new_pads, _) = kit_library::load_kit_by_id(
                         &mut self.project,
@@ -555,6 +577,7 @@ impl TaktApp {
             Message::DrumPadParamChanged(pad_idx, param_id, val) => {
                 let bank_b = self.effective_drum_bank_b();
                 if let Some(tid) = self.selected_track
+                    && !self.is_track_locked(tid)
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
                     && let DeviceKind::DrumSampler { ref mut pads, ref mut pads_b, .. } = inst.kind
@@ -577,9 +600,15 @@ impl TaktApp {
             }
             Message::DrumPadToggleMute(pad_idx) => {
                 let bank_b = self.effective_drum_bank_b();
+                let Some(tid) = self.selected_track else {
+                    return Ok(iced::Task::none());
+                };
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to mute drum pads".into();
+                    return Ok(iced::Task::none());
+                }
                 let before = self.project.clone();
-                if let Some(tid) = self.selected_track
-                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
                     && let DeviceKind::DrumSampler { ref mut pads, ref mut pads_b, .. } = inst.kind
                 {
@@ -591,9 +620,15 @@ impl TaktApp {
                 self.commit_edit("Toggle Drum Pad Mute", before);
             }
             Message::SoundFontProgramChanged(program) => {
+                let Some(tid) = self.selected_track else {
+                    return Ok(iced::Task::none());
+                };
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to change presets".into();
+                    return Ok(iced::Task::none());
+                }
                 let before = self.project.clone();
-                if let Some(tid) = self.selected_track
-                    && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
                     && let DeviceKind::SoundFont { program: ref mut p, .. } = inst.kind
                 {
@@ -603,6 +638,7 @@ impl TaktApp {
             }
             Message::SoundFontParamChanged(param_id, val) => {
                 if let Some(tid) = self.selected_track
+                    && !self.is_track_locked(tid)
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
                     && let DeviceKind::SoundFont {
@@ -632,6 +668,10 @@ impl TaktApp {
             }
             Message::AddBuiltinEffect(params) => {
                 if let Some(tid) = self.selected_track {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to add effects".into();
+                        return Ok(iced::Task::none());
+                    }
                     let before = self.project.clone();
                     let dev_id = self.ids.device();
                     if let Some(a) = &mut self.audio {
@@ -656,6 +696,10 @@ impl TaktApp {
                 }
             }
             Message::ToggleEffectBypass(fx_id) => {
+                if self.track_of_device(fx_id).is_some_and(|tid| self.is_track_locked(tid)) {
+                    self.notice = "Track is locked — unlock it to bypass effects".into();
+                    return Ok(iced::Task::none());
+                }
                 let before = self.project.clone();
                 for t in &mut self.project.tracks {
                     if let Some(fx) = t.strip.effects.iter_mut().find(|d| d.id == fx_id) {
@@ -665,6 +709,10 @@ impl TaktApp {
                 self.commit_edit("Toggle Effect Bypass", before);
             }
             Message::RemoveEffect(fx_id) => {
+                if self.track_of_device(fx_id).is_some_and(|tid| self.is_track_locked(tid)) {
+                    self.notice = "Track is locked — unlock it to remove effects".into();
+                    return Ok(iced::Task::none());
+                }
                 let before = self.project.clone();
                 for t in &mut self.project.tracks {
                     t.strip.effects.retain(|d| d.id != fx_id);
@@ -672,6 +720,9 @@ impl TaktApp {
                 self.commit_edit("Remove Effect", before);
             }
             Message::EffectParamChanged(fx_id, param_id, val) => {
+                if self.track_of_device(fx_id).is_some_and(|tid| self.is_track_locked(tid)) {
+                    return Ok(iced::Task::none());
+                }
                 for t in &mut self.project.tracks {
                     if let Some(fx) = t.strip.effects.iter_mut().find(|d| d.id == fx_id)
                         && let DeviceKind::BuiltinEffect(ref mut p) = fx.kind
@@ -895,18 +946,35 @@ impl TaktApp {
                 }
             }
             Message::TrackNameChanged(s) => {
+                self.text_focus[1] = true;
                 self.kb.enabled = false;
                 self.track_name_draft = s;
             }
             Message::TrackNameCommit => {
-                self.kb.enabled = true;
+                self.text_focus = [false; 4];
+                self.kb.enabled = !self.settings_open;
                 if let Some(tid) = self.selected_track {
+                    if self.is_track_locked(tid) {
+                        self.sync_drafts();
+                        self.notice = "Track is locked — unlock it to rename".into();
+                        return Ok(iced::Task::none());
+                    }
+                    let name = self.track_name_draft.trim().to_string();
+                    if name.is_empty() {
+                        return Ok(iced::Task::none());
+                    }
+                    let changed = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == tid)
+                        .is_some_and(|t| t.name != name);
+                    if !changed {
+                        return Ok(iced::Task::none());
+                    }
                     let before = self.project.clone();
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
-                        let name = self.track_name_draft.trim();
-                        if !name.is_empty() {
-                            t.name = name.to_string();
-                        }
+                        t.name = name;
                     }
                     self.commit_edit("Rename Track", before);
                     self.grid_cache.clear();
@@ -914,6 +982,10 @@ impl TaktApp {
             }
             Message::TrackGainChanged(v) => {
                 if let Some(tid) = self.selected_track {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to adjust volume".into();
+                        return Ok(iced::Task::none());
+                    }
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
                         t.strip.gain_db = v;
                     }
@@ -926,6 +998,10 @@ impl TaktApp {
             }
             Message::TrackPanChanged(v) => {
                 if let Some(tid) = self.selected_track {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to adjust pan".into();
+                        return Ok(iced::Task::none());
+                    }
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
                         t.strip.pan = v;
                     }
@@ -953,6 +1029,7 @@ impl TaktApp {
             }
             Message::SynthParamChanged(param_id, val) => {
                 if let Some(tid) = self.selected_track
+                    && !self.is_track_locked(tid)
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     && let Some(inst) = &mut t.instrument
                     && let DeviceKind::BuiltinSynth(ref mut p) = inst.kind
@@ -984,7 +1061,8 @@ impl TaktApp {
             Message::ToggleClapBrowser => {
                 if self.clap_browser_open {
                     self.clap_browser_open = false;
-                    self.kb.enabled = true;
+                    self.text_focus[3] = false;
+                    self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
                 } else {
                     self.clap_browser_open = true;
                     self.tour_on_action(tour::TourEvent::OpenedPluginsOrPrefs);
@@ -994,7 +1072,8 @@ impl TaktApp {
                 }
             }
             Message::PluginBrowserSearchChanged(s) => {
-                self.kb.enabled = s.is_empty();
+                self.text_focus[3] = true;
+                self.kb.enabled = false;
                 self.clap_browser_search = s;
                 return Ok(iced::widget::operation::snap_to(
                     clap_browser::plugin_scroll_id(),
@@ -1002,11 +1081,13 @@ impl TaktApp {
                 ));
             }
             Message::PluginBrowserSearchSubmit => {
-                self.kb.enabled = true;
+                self.text_focus[3] = false;
+                self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
             }
             Message::ClearPluginBrowserSearch => {
                 self.clap_browser_search.clear();
-                self.kb.enabled = true;
+                self.text_focus[3] = false;
+                self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
                 return Ok(iced::widget::operation::snap_to(
                     clap_browser::plugin_scroll_id(),
                     iced::widget::operation::RelativeOffset::START,
@@ -1020,15 +1101,18 @@ impl TaktApp {
                 ));
             }
             Message::ClapFilterChanged(s) => {
-                self.kb.enabled = s.is_empty();
+                self.text_focus[2] = true;
+                self.kb.enabled = false;
                 self.clap_param_filter = s;
             }
             Message::ClearClapFilter => {
                 self.clap_param_filter.clear();
-                self.kb.enabled = true;
+                self.text_focus[2] = false;
+                self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
             }
             Message::ClapFilterSubmit => {
-                self.kb.enabled = true;
+                self.text_focus[2] = false;
+                self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
             }
             Message::ToggleClapShowAll => {
                 self.clap_show_all_params = !self.clap_show_all_params;
@@ -1209,6 +1293,10 @@ impl TaktApp {
                 let Some(tid) = self.selected_track else {
                     return Ok(iced::Task::none());
                 };
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to add plugin effects".into();
+                    return Ok(iced::Task::none());
+                }
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return Ok(iced::Task::none());
                 };
@@ -1269,15 +1357,17 @@ impl TaktApp {
                 }
             }
             Message::ClapParamChanged(dev_id, pid, val) => {
+                if self.track_of_device(dev_id).is_some_and(|tid| self.is_track_locked(tid)) {
+                    return Ok(iced::Task::none());
+                }
                 if let Some(list) = self.clap_params.get_mut(&dev_id)
                     && let Some(p) = list.iter_mut().find(|p| p.id == pid)
                 {
                     p.current = val as f64;
                 }
-                for t in &mut self.project.tracks {
-                    if let Some(inst) = &mut t.instrument
-                        && inst.id == dev_id
-                        && let DeviceKind::Clap { ref mut param_values, .. } = inst.kind
+                let set_param = |dev: &mut Device| {
+                    if dev.id == dev_id
+                        && let DeviceKind::Clap { ref mut param_values, .. } = dev.kind
                     {
                         if let Some(e) = param_values.iter_mut().find(|(id, _)| *id == pid) {
                             e.1 = val as f64;
@@ -1285,17 +1375,17 @@ impl TaktApp {
                             param_values.push((pid, val as f64));
                         }
                     }
-                    for fx in &mut t.strip.effects {
-                        if fx.id == dev_id
-                            && let DeviceKind::Clap { ref mut param_values, .. } = fx.kind
-                        {
-                            if let Some(e) = param_values.iter_mut().find(|(id, _)| *id == pid) {
-                                e.1 = val as f64;
-                            } else {
-                                param_values.push((pid, val as f64));
-                            }
-                        }
+                };
+                for t in &mut self.project.tracks {
+                    if let Some(inst) = &mut t.instrument {
+                        set_param(inst);
                     }
+                    for fx in &mut t.strip.effects {
+                        set_param(fx);
+                    }
+                }
+                for fx in &mut self.project.master.effects {
+                    set_param(fx);
                 }
                 if let Some(a) = &mut self.audio {
                     a.send_param(ParamId::Device { device: dev_id, param: pid }, val);

@@ -34,8 +34,8 @@ impl Tick {
     pub fn format_bbt(self, time_sig: (u8, u8)) -> String {
         let num = time_sig.0.max(1) as i64;
         let den = time_sig.1.max(1) as i64;
-        let ticks_per_beat = (TICKS_PER_QUARTER * 4) / den;
-        let ticks_per_bar = ticks_per_beat * num;
+        let ticks_per_beat = ((TICKS_PER_QUARTER * 4) / den).max(1);
+        let ticks_per_bar = (ticks_per_beat * num).max(1);
         let t = self.0.max(0);
         let bar = t / ticks_per_bar + 1;
         let rem = t % ticks_per_bar;
@@ -49,7 +49,7 @@ impl Tick {
 pub fn ticks_per_bar(time_sig: (u8, u8)) -> i64 {
     let num = time_sig.0.max(1) as i64;
     let den = time_sig.1.max(1) as i64;
-    ((TICKS_PER_QUARTER * 4) / den) * num
+    (((TICKS_PER_QUARTER * 4) / den).max(1) * num).max(1)
 }
 
 impl Add for Tick {
@@ -75,9 +75,10 @@ pub struct TempoEvent {
 
 impl TempoEvent {
     pub fn new(tick: Tick, bpm: f64) -> Self {
+        let safe_bpm = if bpm.is_finite() { bpm } else { 120.0 };
         Self {
             tick,
-            bpm: bpm.clamp(20.0, 400.0),
+            bpm: safe_bpm.clamp(20.0, 400.0),
         }
     }
 }
@@ -178,9 +179,9 @@ impl TempoMap {
         self.seconds_to_tick(sec)
     }
 
-    /// Convert seconds from project start to a musical tick.
+    /// Convert seconds from project start to the enclosing musical tick (floored).
     pub fn seconds_to_tick(&self, seconds: f64) -> Tick {
-        if seconds <= 0.0 {
+        if !seconds.is_finite() || seconds <= 0.0 {
             return Tick::ZERO;
         }
         let idx = self
@@ -189,7 +190,8 @@ impl TempoMap {
             .saturating_sub(1);
         let seg = &self.segments[idx];
         let dt = (seconds - seg.start_seconds) / seg.seconds_per_tick;
-        Tick(seg.start_tick + dt.round() as i64)
+        // Tiny epsilon avoids under-flooring exact tick boundaries from f64 division rounding.
+        Tick(seg.start_tick + (dt + 1e-9).floor() as i64)
     }
 
     /// Convert a fractional sample offset to fractional tick (for sub-sample automation / playhead).
@@ -261,5 +263,15 @@ mod tests {
         assert_eq!(Tick::ZERO.format_bbt((4, 4)), "1.1.000");
         assert_eq!(Tick::from_beats(5).format_bbt((4, 4)), "2.2.000");
         assert_eq!(Tick(960 + 240).format_bbt((4, 4)), "1.2.240");
+    }
+
+    #[test]
+    fn tempo_event_sanitizes_non_finite_and_samples_to_tick_floors() {
+        let ev = TempoEvent::new(Tick::ZERO, f64::NAN);
+        assert_eq!(ev.bpm, 120.0);
+        let tm = TempoMap::from_events(&[ev]);
+        // 25 samples per tick at 120 BPM / 48 kHz -> sample 24 is 0.96 ticks (must floor to 0)
+        assert_eq!(tm.samples_to_tick(24, 48_000), Tick(0));
+        assert_eq!(tm.samples_to_tick(25, 48_000), Tick(1));
     }
 }

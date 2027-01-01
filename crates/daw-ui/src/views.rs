@@ -128,6 +128,7 @@ impl TaktApp {
                 column![
                     text("TEMPO").size(7.5).color(theme::LCD_MUTED),
                     text_input("BPM", &self.bpm_draft)
+                        .id(iced::widget::Id::new(TEXT_INPUT_IDS[0]))
                         .style(theme::lcd_input_style)
                         .font(iced::Font::MONOSPACE)
                         .on_input(Message::BpmInputChanged)
@@ -367,6 +368,7 @@ impl TaktApp {
             inspector_col = inspector_col
                 .push(
                     text_input("Track name", &self.track_name_draft)
+                        .id(iced::widget::Id::new(TEXT_INPUT_IDS[1]))
                         .style(theme::text_input_style)
                         .on_input(Message::TrackNameChanged)
                         .on_submit(Message::TrackNameCommit)
@@ -1231,6 +1233,7 @@ impl TaktApp {
                                     card = card.push(
                                         row![
                                             text_input("Filter params...", &self.clap_param_filter)
+                                                .id(iced::widget::Id::new(TEXT_INPUT_IDS[2]))
                                                 .style(theme::text_input_style)
                                                 .on_input(Message::ClapFilterChanged)
                                                 .on_submit(Message::ClapFilterSubmit)

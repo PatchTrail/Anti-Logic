@@ -1,6 +1,6 @@
 //! Headless audio soak and offline WAV bounce CLI entry points.
 
-use crate::{DEFAULT_BUFFER, DEFAULT_SR, audio_files, project_io};
+use crate::{DEFAULT_BUFFER, DEFAULT_SR, audio_files, config, project_io};
 use daw_audio::AudioHost;
 use daw_core::{AssetKind, Project};
 use daw_engine::{ArrangementSnapshot, LiveMidiMsg, TransportCmd};
@@ -84,11 +84,28 @@ pub(crate) fn run_headless_bounce(path: &std::path::Path, out_wav: &std::path::P
             }
         }
     }
+    let scanned_plugins = if audio_files::has_active_external_plugins(&loaded.project) {
+        if let Some(bin) = daw_plugins::locate_scanner_binary() {
+            let cfg = config::load_config();
+            daw_plugins::scan_all_out_of_process_with_paths(
+                &bin,
+                &cfg.custom_clap_paths,
+                &cfg.custom_vst3_paths,
+                &cfg.custom_lv2_paths,
+            )
+            .0
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
     let rep = audio_files::bounce_project_to_wav(
         &loaded.project,
         &audio_assets,
         &soundfonts,
         &HashMap::new(),
+        &scanned_plugins,
         out_wav,
         DEFAULT_SR,
         2.0,

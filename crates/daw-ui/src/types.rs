@@ -122,12 +122,20 @@ impl std::fmt::Display for SfPresetChoice {
     }
 }
 
+pub(crate) const TEXT_INPUT_IDS: [&str; 4] = [
+    "bpm_input",
+    "track_name_input",
+    "clap_param_filter",
+    "plugin_search_input",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingDiscardAction {
     Quit,
     NewProject,
     OpenDialog,
     OpenRecent(std::path::PathBuf),
+    StartTour,
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +324,7 @@ pub(crate) enum Message {
     PianoRoll(PianoRollMsg),
     Automation(AutomationMsg),
     // Events & loop tick
+    TextFocusResult(usize, bool),
     AppEvent(Event),
     FrameTick,
 }

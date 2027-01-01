@@ -330,7 +330,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let out_wav = dir.path().join("phase3b_full.wav");
-        let report = bounce_project_to_wav(&proj, &audio_assets, &soundfonts, &HashMap::new(), &out_wav, 48_000, 1.0).unwrap();
+        let report = bounce_project_to_wav(&proj, &audio_assets, &soundfonts, &HashMap::new(), &[], &out_wav, 48_000, 1.0).unwrap();
         assert!(report.peak.is_finite() && report.peak > 0.05, "expected real audio, got peak={}", report.peak);
         assert!(report.rms.is_finite() && report.rms > 0.005, "expected real rms, got {}", report.rms);
 

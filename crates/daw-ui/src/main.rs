@@ -193,6 +193,7 @@ struct TaktApp {
     pending_recovery: Option<PathBuf>,
     close_confirm_open: bool,
     pending_action: Option<PendingDiscardAction>,
+    text_focus: [bool; 4],
     last_autosave: Instant,
     dirty: bool,
 }
@@ -380,6 +381,7 @@ impl TaktApp {
             pending_recovery,
             close_confirm_open: false,
             pending_action: None,
+            text_focus: [false; 4],
             last_autosave: Instant::now(),
             dirty: false,
         };
@@ -517,6 +519,22 @@ impl TaktApp {
                     self.recording = false;
                     self.notice = "Loop overdub stopped — playback continuing".into();
                 } else {
+                    if let Some(tid) = self.selected_track {
+                        if self.is_track_locked(tid) {
+                            self.notice = "Track is locked — unlock it or select another track to loop-record".into();
+                            return iced::Task::none();
+                        }
+                        let is_audio = self
+                            .project
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .is_some_and(|t| t.instrument.is_none());
+                        if is_audio {
+                            self.notice = "Select a Synth, Drum, or SoundFont track for MIDI loop recording (use Mic for Audio)".into();
+                            return iced::Task::none();
+                        }
+                    }
                     let bar_ticks = ticks_per_bar(self.project.time_sig);
                     let before = self.project.clone();
                     let (loop_start, loop_len) = if self.project.loop_end.0 > self.project.loop_start.0 {
@@ -783,11 +801,13 @@ impl TaktApp {
                 }
             }
             Message::BpmInputChanged(s) => {
+                self.text_focus[0] = true;
                 self.kb.enabled = false;
                 self.bpm_draft = s;
             }
             Message::BpmCommit => {
-                self.kb.enabled = true;
+                self.text_focus = [false; 4];
+                self.kb.enabled = !self.settings_open;
                 if let Ok(bpm) = self.bpm_draft.trim().parse::<f64>() {
                     let clamped = bpm.clamp(20.0, 400.0);
                     let before = self.project.clone();
@@ -1038,11 +1058,14 @@ impl TaktApp {
                     dlg = dlg.set_directory(dir);
                 }
                 if let Some(out) = dlg.save_file() {
+                    self.capture_all_clap_states();
+                    self.ensure_plugins_for_bounce();
                     match audio_files::bounce_project_to_path(
                         &self.project,
                         &self.audio_assets,
                         &self.soundfonts,
                         &self.device_latencies,
+                        &self.scanned_plugins,
                         &out,
                         self.sample_rate,
                         1.5,
@@ -1077,6 +1100,10 @@ impl TaktApp {
             Message::ApplyAutoPreset(preset) => {
                 let choices = self.automation_choices();
                 if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to edit automation".into();
+                        return iced::Task::none();
+                    }
                     let sel = &choices[self.auto_target_idx.min(choices.len() - 1)];
                     let min_val = f32::from_bits(sel.min_bits);
                     let max_val = f32::from_bits(sel.max_bits);
@@ -1133,6 +1160,10 @@ impl TaktApp {
                     value,
                     index,
                 } => {
+                    if self.is_track_locked(track) {
+                        self.notice = "Track is locked — unlock it to edit automation".into();
+                        return iced::Task::none();
+                    }
                     if index.is_some() {
                         self.undo.begin_group("Edit Automation", &self.project);
                     }
@@ -1176,6 +1207,10 @@ impl TaktApp {
                     target,
                     index,
                 } => {
+                    if self.is_track_locked(track) {
+                        self.notice = "Track is locked — unlock it to edit automation".into();
+                        return iced::Task::none();
+                    }
                     let before = self.project.clone();
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track)
                         && let Some(l) = t.automation.iter_mut().find(|l| l.target == target)
@@ -1208,6 +1243,12 @@ impl TaktApp {
                 }
             }            Message::Timeline(tmsg) => return self.handle_timeline_msg(tmsg),
             Message::PianoRoll(pmsg) => return self.handle_piano_roll_msg(pmsg),
+            Message::TextFocusResult(idx, focused) => {
+                if let Some(slot) = self.text_focus.get_mut(idx) {
+                    *slot = focused;
+                }
+                self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
+            }
             Message::AppEvent(ev) => return self.handle_app_event(ev),
             Message::FrameTick => return self.handle_frame_tick(),
             Message::ExportThemeJson => self.export_theme_json_action(),
@@ -1577,19 +1618,19 @@ impl TaktApp {
                             self.peaks.clear();
                             self.soundfonts.clear();
                             let mut warnings = Vec::new();
-                            if let Some(folder) = self.project_folder.clone() {
-                                self.reload_assets_from_folder(&folder, &mut warnings);
-                            } else if !self.project.assets.is_empty() {
-                                warnings.push("Original asset folder unknown".into());
-                            }
+                            let folder = self.project_folder.clone();
+                            self.reload_assets_opt(folder.as_deref(), &mut warnings);
                             self.missing_assets = warnings.clone();
                             self.hydrate_all_devices();
                             self.auto_frame_piano_roll();
                             self.sync_drafts();
                             self.compile_and_send_snapshot();
                             self.invalidate_timeline();
+                            self.tour_state = tour::TourState::Inactive;
                             self.dirty = true;
-                            project_io::clear_recovery(&rec);
+                            // Keep recovery.json on disk until the user successfully saves or explicitly discards,
+                            // so another crash before the next autosave tick cannot lose the recovered work.
+                            self.last_autosave = Instant::now();
                             self.notice = if warnings.is_empty() {
                                 format!("Recovered '{}'", self.project.name)
                             } else {
@@ -1656,8 +1697,13 @@ impl TaktApp {
                 self.clap_browser_open = false;
                 self.listening_shortcut = None;
                 self.kb.enabled = true;
-                self.load_tour_demo();
-                self.tour_state = tour::TourState::Active(0);
+                if self.dirty {
+                    self.pending_action = Some(PendingDiscardAction::StartTour);
+                    self.close_confirm_open = true;
+                } else {
+                    self.load_tour_demo();
+                    self.tour_state = tour::TourState::Active(0);
+                }
             }
             Message::SkipGuidedTourToPrefs => {
                 self.manual_open = false;

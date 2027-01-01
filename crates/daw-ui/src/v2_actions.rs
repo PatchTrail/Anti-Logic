@@ -75,11 +75,13 @@ impl TaktApp {
             return;
         };
         self.capture_all_clap_states();
+        self.ensure_plugins_for_bounce();
         match audio_files::bounce_project_stems(
             &self.project,
             &self.audio_assets,
             &self.soundfonts,
             &self.device_latencies,
+            &self.scanned_plugins,
             &out_dir,
             self.sample_rate,
             2.0,
@@ -102,10 +104,13 @@ impl TaktApp {
 
     pub(crate) fn update_key_binding(&mut self, action: ShortcutAction, spec: String) {
         let conflict = self.keymap.find_conflict(action, &spec);
+        let reserved = keymap::reserved_typing_conflict(&spec);
         self.keymap.set_binding(action, spec.clone());
         let _ = keymap::save_keymap(&self.keymap);
         self.notice = if let Some(other) = conflict {
             format!("Bound '{}' to {} (conflicts with '{}')", action.label(), spec, other.label())
+        } else if let Some(what) = reserved {
+            format!("Bound '{}' to {} (shadows {what})", action.label(), spec)
         } else {
             format!("Bound '{}' to {}", action.label(), spec)
         };

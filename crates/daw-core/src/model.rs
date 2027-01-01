@@ -175,7 +175,8 @@ impl Project {
         g
     }
 
-    /// Validate structural invariants (rejects duplicate/out-of-range drum pad indexes, etc.).
+    /// Validate structural and numeric invariants (rejects NaN/INF, bad paths, negative lengths,
+    /// unsorted automation, duplicate IDs, and out-of-range drum pad indexes).
     pub fn validate(&self) -> Result<(), String> {
         if self.format_version > PROJECT_FORMAT_VERSION {
             return Err(format!(
@@ -186,11 +187,73 @@ impl Project {
         if self.time_sig.0 == 0 || self.time_sig.1 == 0 {
             return Err("Time signature numerator and denominator must be non-zero".into());
         }
+        if self.tempo_map.is_empty() {
+            return Err("Tempo map must contain at least one tempo event".into());
+        }
+        for ev in &self.tempo_map {
+            if !ev.bpm.is_finite() || ev.bpm <= 0.0 {
+                return Err(format!("Invalid tempo BPM {}", ev.bpm));
+            }
+        }
+        if !self.master.gain_db.is_finite()
+            || !self.master.pan.is_finite()
+            || !(-1.0..=1.0).contains(&self.master.pan)
+        {
+            return Err("Master gain/pan out of valid range".into());
+        }
+        for asset in &self.assets {
+            if let AssetLocation::Bundled { key } = &asset.location
+                && !is_safe_bundled_key(key)
+            {
+                return Err(format!("Unsafe bundled asset key rejected: '{key}'"));
+            }
+        }
         let mut seen_tracks = HashSet::new();
         let mut seen_devices = HashSet::new();
         for track in &self.tracks {
             if !seen_tracks.insert(track.id) {
                 return Err(format!("Duplicate track ID {}", track.id));
+            }
+            if !track.strip.gain_db.is_finite()
+                || !track.strip.pan.is_finite()
+                || !(-1.0..=1.0).contains(&track.strip.pan)
+            {
+                return Err(format!("Track '{}' has invalid gain/pan", track.name));
+            }
+            for c in &track.clips {
+                match c {
+                    Clip::Midi {
+                        name,
+                        length,
+                        fade_in_ticks,
+                        fade_out_ticks,
+                        ..
+                    } => {
+                        if length.0 < 0 || fade_in_ticks.0 < 0 || fade_out_ticks.0 < 0 {
+                            return Err(format!("MIDI clip '{name}' has negative length or fade"));
+                        }
+                    }
+                    Clip::Audio {
+                        name,
+                        fade_in_ticks,
+                        fade_out_ticks,
+                        ..
+                    } => {
+                        if fade_in_ticks.0 < 0 || fade_out_ticks.0 < 0 {
+                            return Err(format!("Audio clip '{name}' has negative fade"));
+                        }
+                    }
+                }
+            }
+            for lane in &track.automation {
+                for pt in &lane.points {
+                    if !pt.value.is_finite() {
+                        return Err(format!("Track '{}' has non-finite automation point", track.name));
+                    }
+                }
+                if lane.points.windows(2).any(|w| w[0].tick > w[1].tick) {
+                    return Err(format!("Track '{}' has unsorted automation lane", track.name));
+                }
             }
             if let Some(inst) = &track.instrument {
                 if !seen_devices.insert(inst.id) {
@@ -226,31 +289,35 @@ impl Project {
 
     /// Total project duration in ticks (at least 4 bars or end of latest clip / loop).
     pub fn end_tick(&self, tempo_map: &TempoMap, sample_rate: u32) -> Tick {
-        let mut max_tick = Tick::from_bars(4, self.time_sig.0);
+        let mut max_tick = Tick(crate::time::ticks_per_bar(self.time_sig) * 4);
         if self.loop_enabled && self.loop_end > max_tick {
             max_tick = self.loop_end;
         }
         for t in &self.tracks {
             for c in &t.clips {
                 let end = match c {
-                    Clip::Midi { start, length, .. } => *start + *length,
+                    Clip::Midi { start, length, .. } => *start + Tick(length.0.max(0)),
                     Clip::Audio {
                         start,
                         asset,
+                        source_offset,
                         source_length,
                         ..
                     } => {
                         let start_s = tempo_map.tick_to_samples(*start, sample_rate);
-                        let asset_sr = self
+                        let (asset_sr, max_frames) = self
                             .assets
                             .iter()
                             .find(|a| a.id == *asset)
                             .and_then(|a| match a.kind {
-                                AssetKind::Audio { sample_rate, .. } => Some(sample_rate),
+                                AssetKind::Audio { sample_rate, frames } => {
+                                    Some((sample_rate, frames.saturating_sub(*source_offset)))
+                                }
                                 _ => None,
                             })
-                            .unwrap_or(sample_rate);
-                        let dur_s = (*source_length as f64 * sample_rate as f64
+                            .unwrap_or((sample_rate, *source_length));
+                        let clamped_len = (*source_length).min(max_frames);
+                        let dur_s = (clamped_len as f64 * sample_rate as f64
                             / asset_sr.max(1) as f64)
                             .round() as u64;
                         tempo_map.samples_to_tick(start_s + dur_s, sample_rate)
@@ -903,8 +970,29 @@ impl Clip {
     }
 }
 
-/// Compute the tick where a looped clip stops repeating: the earliest start tick of
-/// any later clip on the same track, or `song_end` (whichever comes first).
+/// Reject absolute paths, drive prefixes, backslashes, NUL bytes, or `..` traversal
+/// components inside a bundled asset key (including after `kit:` prefix).
+pub fn is_safe_bundled_key(key: &str) -> bool {
+    use std::path::{Component, Path};
+    let rel = key.strip_prefix("kit:").unwrap_or(key);
+    if rel.is_empty() || rel.contains('\\') || rel.contains('\0') {
+        return false;
+    }
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return false;
+    }
+    p.components().all(|c| {
+        !matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+    })
+}
+
+/// Compute the tick where a looped clip stops repeating, handling overlapping, same-tick,
+/// and interior clips deterministically:
+/// - If another clip shares `clip_start` or starts earlier and overlaps `clip_start`, stop
+///   after one pass (`clip_end`) rather than looping over it across the whole song.
+/// - If another clip starts strictly inside `(clip_start, clip_end)`, stop at `other.start()`.
+/// - Otherwise stop at the earliest later clip start, or `song_end`.
 pub fn clip_loop_stop_tick(
     track: &Track,
     clip_id: ClipId,
@@ -918,11 +1006,29 @@ pub fn clip_loop_stop_tick(
         if other.id() == clip_id {
             continue;
         }
-        if other.start().0 > clip_start.0 && other.start() < stop {
-            stop = other.start();
+        let o_start = other.start();
+        if o_start == clip_start {
+            return clip_end;
+        }
+        if o_start < clip_start {
+            let o_end = match other {
+                Clip::Midi { start, length, .. } => Tick(start.0 + length.0.max(0)),
+                Clip::Audio { start, source_length, .. } => {
+                    // Without tempo map here, treat any non-empty earlier audio clip starting before
+                    // `clip_start` conservatively if its end wasn't strictly checked by callers.
+                    if *source_length > 0 { Tick(start.0.saturating_add(1)) } else { *start }
+                }
+            };
+            if o_end > clip_start && matches!(other, Clip::Midi { .. }) {
+                return clip_end;
+            }
+            continue;
+        }
+        if o_start > clip_start && o_start < stop {
+            stop = o_start;
         }
     }
-    stop.max(clip_end)
+    stop.max(clip_start)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -961,21 +1067,41 @@ pub struct AutomationLane {
 
 impl AutomationLane {
     /// Evaluate the automation curve at `tick`. Returns `None` if the lane has no points.
+    /// Zero-alloc and safe even if `points` happens to be unsorted.
     pub fn evaluate(&self, tick: Tick) -> Option<f32> {
         let pts = &self.points;
         if pts.is_empty() {
             return None;
         }
-        if tick <= pts[0].tick {
-            return Some(pts[0].value);
-        }
-        let last = pts.last().unwrap();
-        if tick >= last.tick {
-            return Some(last.value);
-        }
-        let idx = pts.partition_point(|p| p.tick <= tick);
-        let a = pts[idx - 1];
-        let b = pts[idx];
+        let sorted = pts.windows(2).all(|w| w[0].tick <= w[1].tick);
+        let (a, b) = if sorted {
+            if tick <= pts[0].tick {
+                return Some(pts[0].value);
+            }
+            let last = pts.last().unwrap();
+            if tick >= last.tick {
+                return Some(last.value);
+            }
+            let idx = pts.partition_point(|p| p.tick <= tick);
+            (pts[idx - 1], pts[idx])
+        } else {
+            let mut left: Option<AutomationPoint> = None;
+            let mut right: Option<AutomationPoint> = None;
+            for &p in pts {
+                if p.tick <= tick && left.is_none_or(|l| p.tick >= l.tick) {
+                    left = Some(p);
+                }
+                if p.tick >= tick && right.is_none_or(|r| p.tick < r.tick) {
+                    right = Some(p);
+                }
+            }
+            match (left, right) {
+                (Some(l), Some(r)) if l.tick != r.tick => (l, r),
+                (Some(l), _) => return Some(l.value),
+                (None, Some(r)) => return Some(r.value),
+                (None, None) => return None,
+            }
+        };
         let span = (b.tick.0 - a.tick.0).max(1) as f32;
         let t = ((tick.0 - a.tick.0) as f32 / span).clamp(0.0, 1.0);
         let shaped = match a.curve {
@@ -1069,5 +1195,124 @@ mod tests {
         let restored = Project::from_json(&json).unwrap();
         assert_eq!(restored.tracks.len(), 1);
         assert_eq!(restored.tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn end_tick_handles_non_quarter_time_sigs_and_clamps_audio() {
+        let mut p = Project::new_starter();
+        p.tracks.clear();
+        p.loop_enabled = false;
+        p.time_sig = (6, 8);
+        let tm = p.build_tempo_map();
+        assert_eq!(p.end_tick(&tm, 48_000).0, 11_520);
+        p.time_sig = (3, 2);
+        assert_eq!(p.end_tick(&tm, 48_000).0, 23_040);
+
+        p.time_sig = (4, 4);
+        let aid = AssetId(7);
+        p.assets.push(Asset {
+            id: aid,
+            location: AssetLocation::Project { path: "short.wav".into() },
+            kind: AssetKind::Audio { sample_rate: 48_000, frames: 48_000 },
+        });
+        p.tracks.push(Track {
+            id: TrackId(7),
+            name: "Audio".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: None,
+            clips: vec![Clip::Audio {
+                id: ClipId(7),
+                name: "Overlong".into(),
+                start: Tick::ZERO,
+                asset: aid,
+                source_offset: 24_000,
+                source_length: 480_000,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick::ZERO,
+                fade_in_curve: AutomationCurve::Linear,
+                fade_out_curve: AutomationCurve::Linear,
+                loop_enabled: false,
+            }],
+            automation: Vec::new(),
+            color_index: 0,
+            locked: false,
+        });
+        assert_eq!(p.end_tick(&tm, 48_000).0, 15_360);
+    }
+
+    #[test]
+    fn clip_loop_stop_tick_handles_same_tick_interior_and_earlier_overlap() {
+        let make = |id: u64, start: i64, len: i64, looped: bool| Clip::Midi {
+            id: ClipId(id),
+            name: format!("c{id}"),
+            start: Tick(start),
+            length: Tick(len),
+            content_offset_ticks: Tick::ZERO,
+            fade_in_ticks: Tick::ZERO,
+            fade_out_ticks: Tick::ZERO,
+            fade_in_curve: AutomationCurve::Linear,
+            fade_out_curve: AutomationCurve::Linear,
+            notes: Vec::new(),
+            pitch_bend: Vec::new(),
+            loop_enabled: looped,
+        };
+        let t_same = Track {
+            id: TrackId(1),
+            name: "T".into(),
+            strip: Default::default(),
+            solo: false,
+            instrument: None,
+            clips: vec![make(1, 0, 3840, true), make(2, 0, 7680, false)],
+            automation: Vec::new(),
+            color_index: 0,
+            locked: false,
+        };
+        assert_eq!(clip_loop_stop_tick(&t_same, ClipId(1), Tick(0), Tick(3840), Tick(30_720)), Tick(3840));
+        let t_int = Track { clips: vec![make(1, 0, 3840, true), make(2, 1920, 960, false)], ..t_same.clone() };
+        assert_eq!(clip_loop_stop_tick(&t_int, ClipId(1), Tick(0), Tick(3840), Tick(30_720)), Tick(1920));
+        let t_ear = Track { clips: vec![make(1, 0, 7680, false), make(2, 1920, 1920, true)], ..t_same };
+        assert_eq!(clip_loop_stop_tick(&t_ear, ClipId(2), Tick(1920), Tick(1920), Tick(30_720)), Tick(3840));
+    }
+
+    #[test]
+    fn validate_rejects_nan_negative_empty_tempo_unsorted_and_traversal() {
+        let mut p = Project::new_starter();
+        p.tracks[0].strip.gain_db = f32::NAN;
+        assert!(p.validate().is_err());
+
+        let mut p = Project::new_starter();
+        p.tracks[0].strip.pan = 2.0;
+        assert!(p.validate().is_err());
+
+        let mut p = Project::new_starter();
+        p.tempo_map.clear();
+        assert!(p.validate().is_err());
+
+        let mut p = Project::new_starter();
+        if let Clip::Midi { length, .. } = &mut p.tracks[0].clips[0] {
+            *length = Tick(-10);
+        }
+        assert!(p.validate().is_err());
+
+        let mut p = Project::new_starter();
+        p.assets.push(Asset {
+            id: AssetId(99),
+            location: AssetLocation::Bundled { key: "kit:../../../etc/hostname".into() },
+            kind: AssetKind::Audio { sample_rate: 48_000, frames: 10 },
+        });
+        assert!(p.validate().is_err());
+
+        let mut p = Project::new_starter();
+        let tid = p.tracks[0].id;
+        p.tracks[0].automation.push(AutomationLane {
+            target: ParamId::TrackGain(tid),
+            points: vec![
+                AutomationPoint { tick: Tick(3840), value: 0.0, curve: AutomationCurve::Linear },
+                AutomationPoint { tick: Tick(0), value: -12.0, curve: AutomationCurve::Linear },
+            ],
+        });
+        assert!(p.validate().is_err());
+        assert_eq!(p.tracks[0].automation[0].evaluate(Tick(1920)), Some(-6.0));
     }
 }
