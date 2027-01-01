@@ -262,9 +262,11 @@ pub fn import_mid_into_project(
                 fade_out_curve: AutomationCurve::Linear,
                 notes,
                 pitch_bend: Vec::new(),
+                loop_enabled: false,
             }],
             automation: Vec::new(),
             color_index,
+            locked: false,
         });
         tracks_added += 1;
     }

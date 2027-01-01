@@ -142,6 +142,7 @@ impl TaktApp {
                     fade_out_curve: AutomationCurve::Linear,
                     notes: Vec::new(),
                     pitch_bend: Vec::new(),
+                    loop_enabled: false,
                 });
             }
             self.selected_clip = Some(cid);
@@ -222,6 +223,10 @@ impl TaktApp {
                 }
                 TimelineMsg::DeleteClip(tid, cid) => {
                     self.clip_menu = None;
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to delete clips".into();
+                        return iced::Task::none();
+                    }
                     let before = self.project.clone();
                     let mut removed = false;
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
@@ -262,6 +267,7 @@ impl TaktApp {
                 TimelineMsg::SelectTrack(tid) => return self.update(Message::SelectTrack(tid)),
                 TimelineMsg::ToggleMute(tid) => return self.update(Message::ToggleMute(tid)),
                 TimelineMsg::ToggleSolo(tid) => return self.update(Message::ToggleSolo(tid)),
+                TimelineMsg::ToggleLock(tid) => return self.update(Message::ToggleTrackLock(tid)),
                 TimelineMsg::SelectClip(tid, cid) => {
                     self.selected_track = Some(tid);
                     self.selected_clip = Some(cid);
@@ -273,6 +279,9 @@ impl TaktApp {
                     self.invalidate_timeline();
                 }
                 TimelineMsg::DragClipTo { track, clip, start } => {
+                    if self.is_track_locked(track) {
+                        return iced::Task::none();
+                    }
                     self.undo.begin_group("Move Clip", &self.project);
                     if let Some(c) = self.find_clip_mut(track, clip) {
                         c.set_start(start);
@@ -280,6 +289,9 @@ impl TaktApp {
                     self.push_snapshot();
                 }
                 TimelineMsg::ResizeClipLeft { track, clip, target_tick } => {
+                    if self.is_track_locked(track) {
+                        return iced::Task::none();
+                    }
                     self.undo.begin_group("Trim Clip Left", &self.project);
                     let tm = self.tempo_map.clone();
                     let sr = self.sample_rate;
@@ -355,6 +367,9 @@ impl TaktApp {
                     self.invalidate_timeline();
                 }
                 TimelineMsg::ResizeClipRight { track, clip, target_tick } => {
+                    if self.is_track_locked(track) {
+                        return iced::Task::none();
+                    }
                     self.undo.begin_group("Trim Clip Right", &self.project);
                     let tm = self.tempo_map.clone();
                     let sr = self.sample_rate;
@@ -430,6 +445,9 @@ impl TaktApp {
                     self.invalidate_timeline();
                 }
                 TimelineMsg::SetClipFade { track, clip, fade_in, fade_out } => {
+                    if self.is_track_locked(track) {
+                        return iced::Task::none();
+                    }
                     self.undo.begin_group("Edit Clip Fade", &self.project);
                     let tm = self.tempo_map.clone();
                     let sr = self.sample_rate;
@@ -450,6 +468,10 @@ impl TaktApp {
                     self.undo.commit_group(&self.project);
                 }
                 TimelineMsg::CreateMidiClip { track, start } => {
+                    if self.is_track_locked(track) {
+                        self.notice = "Track is locked — unlock it to create clips".into();
+                        return iced::Task::none();
+                    }
                     let before = self.project.clone();
                     let cid = self.ids.clip();
                     let len = Tick::from_bars(1, self.project.time_sig.0);
@@ -466,6 +488,7 @@ impl TaktApp {
                             fade_out_curve: AutomationCurve::Linear,
                             notes: Vec::new(),
                             pitch_bend: Vec::new(),
+                            loop_enabled: false,
                         });
                     }
                     self.selected_track = Some(track);
@@ -501,6 +524,22 @@ impl TaktApp {
     }
 
     pub(crate) fn handle_piano_roll_msg(&mut self, pmsg: PianoRollMsg) -> iced::Task<Message> {
+        let locked_target = match &pmsg {
+            PianoRollMsg::AddNote { track, .. }
+            | PianoRollMsg::DeleteNote { track, .. }
+            | PianoRollMsg::ToggleMuteNote { track, .. }
+            | PianoRollMsg::MuteNotesSmart { track, .. }
+            | PianoRollMsg::MoveNote { track, .. }
+            | PianoRollMsg::MoveNotes { track, .. }
+            | PianoRollMsg::ResizeNote { track, .. }
+            | PianoRollMsg::SetVelocity { track, .. }
+            | PianoRollMsg::SetPitchBend { track, .. } => self.is_track_locked(*track),
+            _ => false,
+        };
+        if locked_target {
+            self.notice = "Track is locked — unlock it to edit notes".into();
+            return iced::Task::none();
+        }
         match pmsg {
                 PianoRollMsg::Seek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
                 PianoRollMsg::AddNote { track, clip, pitch, start, length } => {
@@ -732,11 +771,18 @@ impl TaktApp {
                         }
                     }
                     if self.kb.enabled && !repeat && modifiers.control() && !modifiers.alt() {
-                        if let iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyI) = physical_key
-                            && self.drawer_open
-                            && self.drawer_tab == DrawerTab::PianoRoll
-                        {
-                            return self.update(Message::ToggleIsolateNotes);
+                        if let iced::keyboard::key::Physical::Code(code) = physical_key {
+                            match code {
+                                iced::keyboard::key::Code::KeyI
+                                    if self.drawer_open && self.drawer_tab == DrawerTab::PianoRoll =>
+                                {
+                                    return self.update(Message::ToggleIsolateNotes);
+                                }
+                                iced::keyboard::key::Code::KeyL => {
+                                    return self.update(Message::ToggleSelectedClipLoop);
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     if self.kb.enabled && !repeat && !modifiers.control() && !modifiers.alt() {
@@ -814,7 +860,8 @@ impl TaktApp {
                                     })
                                 }).unwrap_or_else(|| format!("Pad {}", idx + 1));
                                 self.selected_drum_pad = idx;
-                                self.last_note_label = format!("{} {pad_name}", if bank_b { "B" } else { "A" });
+                                let raw_note = format!("{} {pad_name}", if bank_b { "B" } else { "A" });
+                                self.last_note_label = timeline::truncate_canvas_text(&raw_note, 82.0, 10.0);
                                 if let Some(tid) = self.selected_track
                                     && let Some(a) = &mut self.audio
                                 {

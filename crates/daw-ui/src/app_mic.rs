@@ -251,6 +251,7 @@ impl TaktApp {
                     clips: Vec::new(),
                     automation: Vec::new(),
                     color_index,
+                    locked: false,
                 });
                 self.selected_track = Some(tid);
                 self.mic_auto_created_track = Some(tid);
@@ -413,6 +414,7 @@ impl TaktApp {
                 fade_out_ticks: Tick::ZERO,
                 fade_in_curve: AutomationCurve::Linear,
                 fade_out_curve: AutomationCurve::Linear,
+                loop_enabled: false,
             });
         }
         self.selected_track = Some(tid);

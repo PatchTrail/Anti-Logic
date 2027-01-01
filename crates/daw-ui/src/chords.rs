@@ -161,9 +161,11 @@ pub fn insert_chord_progression(
                 fade_out_curve: AutomationCurve::Linear,
                 notes,
                 pitch_bend: Vec::new(),
+                loop_enabled: false,
             }],
             automation: Vec::new(),
             color_index: color_idx,
+            locked: false,
         }
     };
 

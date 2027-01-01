@@ -384,6 +384,10 @@ impl TaktApp {
     }
 
 
+    fn is_track_locked(&self, tid: TrackId) -> bool {
+        self.project.tracks.iter().any(|t| t.id == tid && t.locked)
+    }
+
     fn sync_drafts(&mut self) {
         self.tempo_map = self.project.build_tempo_map();
         self.bpm_draft = format!("{:.0}", self.tempo_map.initial_bpm());
@@ -524,6 +528,7 @@ impl TaktApp {
                                 fade_out_curve: AutomationCurve::Linear,
                                 notes: Vec::new(),
                                 pitch_bend: Vec::new(),
+                                loop_enabled: false,
                             });
                             self.selected_clip = Some(cid);
                         }
@@ -667,6 +672,10 @@ impl TaktApp {
                     .copied()
                     .unwrap_or(("1/16", 240));
                 if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to quantize".into();
+                        return iced::Task::none();
+                    }
                     let before = self.project.clone();
                     let loop_len = if self.project.loop_enabled
                         && self.project.loop_end.0 > self.project.loop_start.0
@@ -685,6 +694,10 @@ impl TaktApp {
             }
             Message::ClearActiveLoopClip => {
                 if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to clear clip".into();
+                        return iced::Task::none();
+                    }
                     let before = self.project.clone();
                     if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
                         notes.clear();
@@ -944,9 +957,11 @@ impl TaktApp {
                                     fade_out_ticks: Tick::ZERO,
                                     fade_in_curve: AutomationCurve::Linear,
                                     fade_out_curve: AutomationCurve::Linear,
+                                    loop_enabled: false,
                                 }],
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
+                                locked: false,
                             });
                             self.selected_track = Some(tid);
                             self.selected_clip = Some(cid);
@@ -1191,6 +1206,13 @@ impl TaktApp {
             Message::ToggleDrawer => {
                 if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) {
                     self.drawer_open = false;
+                    // Clamp scroll_y_px to the expanded timeline height so no empty tail lingers
+                    let body_h = (self.win_size.height - 96.0).max(240.0);
+                    let view_h = (body_h - timeline::RULER_HEIGHT - 36.0).max(1.0);
+                    let total_h = self.project.tracks.len() as f32 * timeline::TRACK_HEIGHT;
+                    let max_y = (total_h - view_h + 12.0).max(0.0);
+                    self.scroll_y_px = self.scroll_y_px.clamp(0.0, max_y);
+                    self.invalidate_timeline();
                 } else {
                     self.drawer_open = true;
                     return self.update(Message::RedockPanel(PanelId::Editor));
@@ -1315,6 +1337,10 @@ impl TaktApp {
                 if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
                     && !self.selected_notes.is_empty()
                 {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to edit notes".into();
+                        return iced::Task::none();
+                    }
                     let sel = self.selected_notes.clone();
                     let before = self.project.clone();
                     if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
@@ -1332,6 +1358,10 @@ impl TaktApp {
                 if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
                     && !self.selected_notes.is_empty()
                 {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to delete notes".into();
+                        return iced::Task::none();
+                    }
                     let sel = self.selected_notes.clone();
                     let count = sel.len();
                     let before = self.project.clone();
@@ -1364,8 +1394,38 @@ impl TaktApp {
                 self.auto_frame_piano_roll();
                 self.sync_drafts();
             }
+            Message::ToggleSelectedClipLoop => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    return self.update(Message::ToggleClipLoop(tid, cid));
+                }
+                self.notice = "Select a clip first (then press Ctrl+L to loop)".into();
+            }
+            Message::ToggleClipLoop(tid, cid) => {
+                self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to toggle clip loop".into();
+                    return iced::Task::none();
+                }
+                let before = self.project.clone();
+                let mut now_looped = false;
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    now_looped = !c.loop_enabled();
+                    c.set_loop_enabled(now_looped);
+                }
+                self.commit_edit(if now_looped { "Loop Clip" } else { "Unloop Clip" }, before);
+                self.invalidate_timeline();
+                self.notice = if now_looped {
+                    "Clip looping until next clip / song end (Ctrl+L to stop)".into()
+                } else {
+                    "Clip loop off".into()
+                };
+            }
             Message::ApplyClipFadeIn(tid, cid, fade_ticks) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to edit fades".into();
+                    return iced::Task::none();
+                }
                 let before = self.project.clone();
                 let tm = self.tempo_map.clone();
                 let sr = self.sample_rate;
@@ -1386,6 +1446,10 @@ impl TaktApp {
             }
             Message::ApplyClipFadeOut(tid, cid, fade_ticks) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to edit fades".into();
+                    return iced::Task::none();
+                }
                 let before = self.project.clone();
                 let tm = self.tempo_map.clone();
                 let sr = self.sample_rate;
@@ -1406,6 +1470,10 @@ impl TaktApp {
             }
             Message::SetClipFadeInCurve(tid, cid, curve) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to edit fades".into();
+                    return iced::Task::none();
+                }
                 let before = self.project.clone();
                 if let Some(c) = self.find_clip_mut(tid, cid) {
                     c.set_fade_in_curve(curve);
@@ -1416,6 +1484,10 @@ impl TaktApp {
             }
             Message::SetClipFadeOutCurve(tid, cid, curve) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to edit fades".into();
+                    return iced::Task::none();
+                }
                 let before = self.project.clone();
                 if let Some(c) = self.find_clip_mut(tid, cid) {
                     c.set_fade_out_curve(curve);
@@ -1426,6 +1498,10 @@ impl TaktApp {
             }
             Message::ClearClipFades(tid, cid) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to edit fades".into();
+                    return iced::Task::none();
+                }
                 let before = self.project.clone();
                 if let Some(c) = self.find_clip_mut(tid, cid) {
                     c.set_fades(Tick::ZERO, Tick::ZERO, Tick(1));
@@ -1555,6 +1631,10 @@ impl TaktApp {
             }
             Message::DuplicateClip(tid, cid) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to duplicate clips".into();
+                    return iced::Task::none();
+                }
                 let before = self.project.clone();
                 let mut new_cid = None;
                 let tm = self.tempo_map.clone();
@@ -1592,6 +1672,10 @@ impl TaktApp {
             }
             Message::SplitClipAtPlayhead(tid, cid) => {
                 self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to split clips".into();
+                    return iced::Task::none();
+                }
                 let ph = self.current_tick();
                 let tm = self.tempo_map.clone();
                 let before = self.project.clone();
@@ -1681,6 +1765,7 @@ impl TaktApp {
                     clips: vec![midi_clip],
                     automation: Vec::new(),
                     color_index: color_idx,
+                    locked: false,
                 });
                 self.selected_track = Some(new_tid);
                 self.selected_clip = Some(new_cid);

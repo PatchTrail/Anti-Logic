@@ -43,6 +43,7 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
                 fade_out_curve: *fade_out_curve,
                 notes: cloned_notes,
                 pitch_bend: pitch_bend.clone(),
+                loop_enabled: false,
             }
         }
         Clip::Audio {
@@ -67,6 +68,7 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             fade_out_ticks: *fade_out_ticks,
             fade_in_curve: *fade_in_curve,
             fade_out_curve: *fade_out_curve,
+            loop_enabled: false,
         },
     }
 }
@@ -146,6 +148,7 @@ pub(crate) fn split_clip_at_tick(
                 fade_out_curve: daw_core::AutomationCurve::Linear,
                 notes: left_notes,
                 pitch_bend: left_pb,
+                loop_enabled: false,
             };
             let right_len = end.0 - split_tick.0;
             let right = Clip::Midi {
@@ -160,6 +163,7 @@ pub(crate) fn split_clip_at_tick(
                 fade_out_curve: *fade_out_curve,
                 notes: right_notes,
                 pitch_bend: right_pb,
+                loop_enabled: false,
             };
             Some((left, right))
         }
@@ -196,6 +200,7 @@ pub(crate) fn split_clip_at_tick(
                 fade_out_ticks: Tick::ZERO,
                 fade_in_curve: *fade_in_curve,
                 fade_out_curve: daw_core::AutomationCurve::Linear,
+                loop_enabled: false,
             };
             let right = Clip::Audio {
                 id: ids.clip(),
@@ -208,6 +213,7 @@ pub(crate) fn split_clip_at_tick(
                 fade_out_ticks: Tick(fade_out_ticks.0.min(right_ticks)),
                 fade_in_curve: daw_core::AutomationCurve::Linear,
                 fade_out_curve: *fade_out_curve,
+                loop_enabled: false,
             };
             Some((left, right))
         }
@@ -308,6 +314,7 @@ pub(crate) fn extract_melody_to_midi(
         fade_out_curve: daw_core::AutomationCurve::Linear,
         notes,
         pitch_bend: Vec::new(),
+        loop_enabled: false,
     }
 }
 
@@ -341,6 +348,7 @@ mod tests {
                 muted: false,
             }],
             pitch_bend: Vec::new(),
+            loop_enabled: false,
         };
         let dup = duplicate_clip(&clip, &mut ids, Tick::ZERO);
         assert_eq!(dup.start(), Tick(3840));

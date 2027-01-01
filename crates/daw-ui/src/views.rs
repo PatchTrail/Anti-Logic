@@ -162,10 +162,13 @@ impl TaktApp {
                     text(&self.last_note_label)
                         .size(10)
                         .font(iced::Font::MONOSPACE)
+                        .wrapping(iced::widget::text::Wrapping::None)
                         .color(theme::LCD_TEAL),
                 ]
-                .width(Length::Fixed(68.0))
+                .width(Length::Fixed(88.0))
+                .height(Length::Fixed(28.0))
                 .spacing(2)
+                .clip(true)
                 .align_x(iced::Alignment::Center),
             ]
             .spacing(6)
@@ -361,7 +364,13 @@ impl TaktApp {
                             .menu_style(theme::menu_style)
                             .text_size(11)
                             .width(Length::Fill),
-                        text(format!("{} · {} clip(s)", inst_label, t.clips.len()))
+                        text(format!(
+                            "{} · {} clip(s){}{}",
+                            inst_label,
+                            t.clips.len(),
+                            if t.clips.iter().any(|c| c.loop_enabled()) { " · LOOP" } else { "" },
+                            if t.locked { " · LOCKED" } else { "" }
+                        ))
                             .size(9.5)
                             .color(theme::TEXT_MUTED),
                     ]
@@ -393,7 +402,20 @@ impl TaktApp {
                         .padding([4, 7])
                         .on_press(Message::ToggleMicArm),
                         space::horizontal(),
-                        icon_btn(IconKind::Trash, theme::TEXT_SECONDARY, Message::DeleteTrack(tid), theme::btn_neutral, [4, 7]),
+                        icon_btn(
+                            if t.locked { IconKind::Lock } else { IconKind::Unlock },
+                            if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::TEXT_SECONDARY },
+                            Message::ToggleTrackLock(tid),
+                            if t.locked { theme::btn_yellow } else { theme::btn_neutral },
+                            [4, 7],
+                        ),
+                        icon_btn(
+                            IconKind::Trash,
+                            if t.locked { theme::TEXT_MUTED } else { theme::TEXT_SECONDARY },
+                            Message::DeleteTrack(tid),
+                            theme::btn_neutral,
+                            [4, 7],
+                        ),
                     ]
                     .spacing(4)
                     .align_y(iced::Alignment::Center),
@@ -503,6 +525,7 @@ impl TaktApp {
             recording: self.recording,
             selected_track: self.selected_track,
             selected_clip: self.selected_clip,
+            modifiers: self.kb_modifiers,
             scroll_x_beats: self.scroll_x_beats,
             scroll_y_px: self.scroll_y_px,
             px_per_beat: self.px_per_beat,
@@ -1860,6 +1883,7 @@ impl TaktApp {
                 .find(|t| t.id == tid)
                 .and_then(|t| t.clips.iter().find(|c| c.id() == cid));
             let is_audio = clip_ref.is_some_and(|c| matches!(c, Clip::Audio { .. }));
+            let is_looped = clip_ref.is_some_and(|c| c.loop_enabled());
             let has_fades = clip_ref.is_some_and(|c| c.fade_in_ticks().0 > 0 || c.fade_out_ticks().0 > 0);
             let in_curve = clip_ref.map(|c| c.fade_in_curve()).unwrap_or(AutomationCurve::Linear);
             let out_curve = clip_ref.map(|c| c.fade_out_curve()).unwrap_or(AutomationCurve::Linear);
@@ -1908,6 +1932,13 @@ impl TaktApp {
                 );
             }
             mcol = mcol
+                .push(
+                    button(text(if is_looped { "Stop Looping (Ctrl+L)" } else { "Loop Clip (Ctrl+L)" }).size(11.0))
+                        .style(if is_looped { theme::btn_blue } else { theme::btn_control })
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::ToggleClipLoop(tid, cid)),
+                )
                 .push(
                     button(text("Duplicate").size(11.0))
                         .style(theme::btn_neutral)

@@ -23,6 +23,7 @@ pub enum TimelineMsg {
     SelectTrack(TrackId),
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
+    ToggleLock(TrackId),
     SelectClip(TrackId, ClipId),
     OpenClipMenu { track: TrackId, clip: ClipId, x: f32, y: f32 },
     DeleteClip(TrackId, ClipId),
@@ -402,6 +403,7 @@ pub struct TimelineCanvas<'a> {
     pub recording: bool,
     pub selected_track: Option<TrackId>,
     pub selected_clip: Option<ClipId>,
+    pub modifiers: iced::keyboard::Modifiers,
     pub scroll_x_beats: f32,
     pub scroll_y_px: f32,
     pub px_per_beat: f32,
@@ -488,6 +490,10 @@ fn mute_btn_rect(y: f32) -> Rectangle {
 
 fn solo_btn_rect(y: f32) -> Rectangle {
     Rectangle::new(Point::new(68.0, y + 43.0), Size::new(22.0, 18.0))
+}
+
+fn lock_btn_rect(y: f32) -> Rectangle {
+    Rectangle::new(Point::new(94.0, y + 43.0), Size::new(22.0, 18.0))
 }
 
 impl<'a> TimelineCanvas<'a> {
@@ -618,14 +624,14 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         let next = (self.scroll_x_beats + dx).max(0.0);
                         return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
                     }
+                    if self.modifiers.shift() && dy.abs() > 0.01 {
+                        let next = (self.scroll_x_beats + dy / 28.0).max(0.0);
+                        return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
+                    }
                     let max_y = self.max_scroll_y(bounds);
                     if max_y > 0.0 && dy.abs() > 0.01 {
                         let next_y = (self.scroll_y_px + dy).clamp(0.0, max_y);
                         return Some(Action::publish(TimelineMsg::ScrollY(next_y)).and_capture());
-                    }
-                    if dy.abs() > 0.01 {
-                        let next = (self.scroll_x_beats + dy / 28.0).max(0.0);
-                        return Some(Action::publish(TimelineMsg::ScrollX(next)).and_capture());
                     }
                 }
             }
@@ -690,24 +696,30 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         if solo_btn_rect(y).contains(pos) {
                             return Some(Action::publish(TimelineMsg::ToggleSolo(t.id)).and_capture());
                         }
+                        if lock_btn_rect(y).contains(pos) {
+                            return Some(Action::publish(TimelineMsg::ToggleLock(t.id)).and_capture());
+                        }
                         return Some(Action::publish(TimelineMsg::SelectTrack(t.id)).and_capture());
                     }
                 }
                 if let Some((tid, cid, start, zone)) = self.hit_clip_zone(pos) {
-                    state.clip_drag = match zone {
-                        ClipHitZone::LeftEdge => ClipDragMode::ResizeLeft { track: tid, clip: cid },
-                        ClipHitZone::RightEdge => ClipDragMode::ResizeRight { track: tid, clip: cid },
-                        ClipHitZone::FadeInHandle => ClipDragMode::FadeIn { track: tid, clip: cid },
-                        ClipHitZone::FadeOutHandle => ClipDragMode::FadeOut { track: tid, clip: cid },
-                        ClipHitZone::Body => {
-                            let cx = self.tick_to_x(start);
-                            ClipDragMode::Move {
-                                track: tid,
-                                clip: cid,
-                                grab_dx: pos.x - cx,
+                    let is_locked = self.project.tracks.iter().any(|t| t.id == tid && t.locked);
+                    if !is_locked {
+                        state.clip_drag = match zone {
+                            ClipHitZone::LeftEdge => ClipDragMode::ResizeLeft { track: tid, clip: cid },
+                            ClipHitZone::RightEdge => ClipDragMode::ResizeRight { track: tid, clip: cid },
+                            ClipHitZone::FadeInHandle => ClipDragMode::FadeIn { track: tid, clip: cid },
+                            ClipHitZone::FadeOutHandle => ClipDragMode::FadeOut { track: tid, clip: cid },
+                            ClipHitZone::Body => {
+                                let cx = self.tick_to_x(start);
+                                ClipDragMode::Move {
+                                    track: tid,
+                                    clip: cid,
+                                    grab_dx: pos.x - cx,
+                                }
                             }
-                        }
-                    };
+                        };
+                    }
                     return Some(Action::publish(TimelineMsg::SelectClip(tid, cid)).and_capture());
                 } else if pos.y >= RULER_HEIGHT && pos.x >= HEADER_WIDTH {
                     let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
@@ -966,8 +978,9 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 frame.stroke(&badge, Stroke::default().with_color(Color { a: 0.65, ..accent }).with_width(1.0));
                 draw_icon(frame, track_icon_kind(track), Point::new(16.0, y + 16.0), 16.0, accent);
 
-                // Track title & subtitle (truncated cleanly to stay inside HEADER_WIDTH)
-                let hdr_text_max = (HEADER_WIDTH - 52.0).max(20.0);
+                // Track title & subtitle (truncated cleanly; leave space for loop badge when active)
+                let has_looped_clip = track.clips.iter().any(|c| c.loop_enabled());
+                let hdr_text_max = (HEADER_WIDTH - if has_looped_clip { 68.0 } else { 52.0 }).max(20.0);
                 if y + 10.0 >= RULER_HEIGHT {
                     frame.fill_text(Text {
                         content: truncate_canvas_text(&track.name, hdr_text_max, 11.5),
@@ -976,6 +989,15 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         size: 11.5.into(),
                         ..Text::default()
                     });
+                    if has_looped_clip {
+                        draw_icon(
+                            frame,
+                            IconKind::Cycle,
+                            Point::new(HEADER_WIDTH - 22.0, y + 11.0),
+                            13.0,
+                            theme::LCD_TEAL,
+                        );
+                    }
                 }
                 if y + 26.0 >= RULER_HEIGHT {
                     let inst_lbl = track
@@ -1037,6 +1059,41 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     });
                 }
 
+                // Track Lock button (prevents accidental editing or deletion)
+                let lr = lock_btn_rect(y);
+                if lr.y >= RULER_HEIGHT {
+                    let lp = rounded_rect(lr.x, lr.y, lr.width, lr.height, 3.0);
+                    frame.fill(
+                        &lp,
+                        if track.locked {
+                            theme::ACCENT_AMBER
+                        } else {
+                            Color::from_rgb(0.135, 0.135, 0.148)
+                        },
+                    );
+                    frame.stroke(
+                        &lp,
+                        Stroke::default()
+                            .with_color(if track.locked {
+                                Color::from_rgb(1.0, 0.80, 0.45)
+                            } else {
+                                theme::BORDER_SUBTLE
+                            })
+                            .with_width(1.0),
+                    );
+                    draw_icon(
+                        frame,
+                        if track.locked { IconKind::Lock } else { IconKind::Unlock },
+                        Point::new(lr.x + 5.0, lr.y + 3.0),
+                        12.0,
+                        if track.locked {
+                            Color::from_rgb(0.10, 0.07, 0.02)
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    );
+                }
+
                 // Subtle gain badge on right side of track header
                 if y + 46.0 >= RULER_HEIGHT {
                     let gain_lbl = if track.strip.gain_db <= -59.0 {
@@ -1046,7 +1103,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     };
                     frame.fill_text(Text {
                         content: gain_lbl,
-                        position: Point::new(124.0, y + 46.0),
+                        position: Point::new(122.0, y + 46.0),
                         color: theme::TEXT_MUTED,
                         size: 9.5.into(),
                         ..Text::default()
@@ -1435,6 +1492,74 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             .with_color(if selected { Color::WHITE } else { Color { a: 0.75, ..base_color } })
                             .with_width(if selected { 1.8 } else { 1.0 }),
                     );
+
+                    // Logic/GarageBand-style ghost loop repeats forward to next clip or song end
+                    if clip.loop_enabled() && len_beats > 0.01 {
+                        let song_end = self.project.end_tick(self.tempo_map, self.sample_rate);
+                        let src_len_ticks = Tick((len_beats * TICKS_PER_QUARTER as f32).round().max(1.0) as i64);
+                        let stop_tick = daw_core::clip_loop_stop_tick(
+                            track,
+                            clip.id(),
+                            clip.start(),
+                            src_len_ticks,
+                            song_end,
+                        );
+                        let mut rep_tick = clip.start().0 + src_len_ticks.0;
+                        while rep_tick < stop_tick.0 {
+                            let rep_len_ticks = (stop_tick.0 - rep_tick).min(src_len_ticks.0);
+                            let rs = Tick(rep_tick).as_beats_f64() as f32;
+                            let rl = Tick(rep_len_ticks).as_beats_f64() as f32;
+                            if rs <= vis_end && rs + rl >= vis_start {
+                                let gx = HEADER_WIDTH + (rs - vis_start) * self.px_per_beat;
+                                let gw = (rl * self.px_per_beat).max(2.0);
+                                let cx_g = gx.max(HEADER_WIDTH);
+                                let cw_g = (gx + gw - cx_g).max(0.0);
+                                if cw_g > 0.5 {
+                                    let gbody = rounded_rect(cx_g, y, cw_g, h, 3.0);
+                                    frame.fill(
+                                        &gbody,
+                                        Color {
+                                            a: if track.strip.muted { 0.07 } else { 0.14 },
+                                            ..base_color
+                                        },
+                                    );
+                                    let gtop = rounded_top_rect(cx_g, y, cw_g, 14.0, 3.0);
+                                    frame.fill(
+                                        &gtop,
+                                        Color {
+                                            a: if track.strip.muted { 0.18 } else { 0.34 },
+                                            ..base_color
+                                        },
+                                    );
+                                    // Subtle vertical seam notch + loop glyph
+                                    if gx >= HEADER_WIDTH {
+                                        frame.stroke(
+                                            &Path::line(Point::new(gx, y), Point::new(gx, y + h)),
+                                            Stroke::default()
+                                                .with_color(Color { a: 0.48, ..base_color })
+                                                .with_width(1.0),
+                                        );
+                                    }
+                                    if cw_g >= 18.0 && y + 2.0 >= RULER_HEIGHT {
+                                        draw_icon(
+                                            frame,
+                                            IconKind::Cycle,
+                                            Point::new(cx_g + 4.0, y + 2.0),
+                                            10.0,
+                                            Color::from_rgba(0.92, 0.96, 0.98, 0.72),
+                                        );
+                                    }
+                                    frame.stroke(
+                                        &gbody,
+                                        Stroke::default()
+                                            .with_color(Color { a: 0.38, ..base_color })
+                                            .with_width(0.8),
+                                    );
+                                }
+                            }
+                            rep_tick += src_len_ticks.0;
+                        }
+                    }
                 }
 
                 // Mark audio clip overlaps in amber

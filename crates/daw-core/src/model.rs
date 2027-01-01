@@ -129,9 +129,11 @@ impl Project {
                     fade_out_curve: AutomationCurve::Linear,
                     notes: starter_notes,
                     pitch_bend: Vec::new(),
+                    loop_enabled: false,
                 }],
                 automation: Vec::new(),
                 color_index: 0,
+                locked: false,
             }],
             master: ChannelStrip::default(),
         }
@@ -322,6 +324,8 @@ pub struct Track {
     pub automation: Vec<AutomationLane>,
     #[serde(default)]
     pub color_index: u8,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -766,6 +770,9 @@ pub enum Clip {
         notes: Vec<MidiNote>,
         #[serde(default)]
         pitch_bend: Vec<(Tick, i16)>, // -8192..=8191, relative to untrimmed clip origin
+        /// Repeat this clip forward until the next clip on the same track or song end.
+        #[serde(default)]
+        loop_enabled: bool,
     },
     Audio {
         id: ClipId,
@@ -783,6 +790,9 @@ pub enum Clip {
         fade_in_curve: AutomationCurve,
         #[serde(default)]
         fade_out_curve: AutomationCurve,
+        /// Repeat this clip forward until the next clip on the same track or song end.
+        #[serde(default)]
+        loop_enabled: bool,
     },
 }
 
@@ -877,6 +887,42 @@ impl Clip {
             }
         }
     }
+
+    pub fn loop_enabled(&self) -> bool {
+        match self {
+            Self::Midi { loop_enabled, .. } | Self::Audio { loop_enabled, .. } => *loop_enabled,
+        }
+    }
+
+    pub fn set_loop_enabled(&mut self, enabled: bool) {
+        match self {
+            Self::Midi { loop_enabled, .. } | Self::Audio { loop_enabled, .. } => {
+                *loop_enabled = enabled;
+            }
+        }
+    }
+}
+
+/// Compute the tick where a looped clip stops repeating: the earliest start tick of
+/// any later clip on the same track, or `song_end` (whichever comes first).
+pub fn clip_loop_stop_tick(
+    track: &Track,
+    clip_id: ClipId,
+    clip_start: Tick,
+    clip_len: Tick,
+    song_end: Tick,
+) -> Tick {
+    let clip_end = Tick(clip_start.0 + clip_len.0.max(0));
+    let mut stop = song_end.max(clip_end);
+    for other in &track.clips {
+        if other.id() == clip_id {
+            continue;
+        }
+        if other.start().0 > clip_start.0 && other.start() < stop {
+            stop = other.start();
+        }
+    }
+    stop.max(clip_end)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

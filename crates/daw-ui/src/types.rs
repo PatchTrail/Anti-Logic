@@ -206,6 +206,9 @@ pub(crate) enum Message {
     TrackPanChanged(f32),
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
+    ToggleTrackLock(TrackId),
+    ToggleClipLoop(TrackId, daw_core::ClipId),
+    ToggleSelectedClipLoop,
     // Synth params
     SynthParamChanged(u32, f32),
     WaveformSelected(String),

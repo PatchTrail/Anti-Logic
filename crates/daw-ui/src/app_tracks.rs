@@ -50,6 +50,7 @@ impl TaktApp {
                         clips: Vec::new(),
                         automation: Vec::new(),
                         color_index: (idx % 8) as u8,
+                        locked: false,
                     });
                     self.selected_track = Some(tid);
                     self.selected_clip = None;
@@ -251,6 +252,7 @@ impl TaktApp {
                     clips: Vec::new(),
                     automation: Vec::new(),
                     color_index: (idx % 6) as u8,
+                    locked: false,
                 };
                 if let Some(a) = &mut self.audio {
                     a.install_processor(
@@ -330,6 +332,7 @@ impl TaktApp {
                     clips: Vec::new(),
                     automation: Vec::new(),
                     color_index: (idx % 6) as u8,
+                    locked: false,
                 });
                 self.selected_track = Some(tid);
                 self.selected_clip = None;
@@ -371,6 +374,7 @@ impl TaktApp {
                                 clips: Vec::new(),
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
+                                locked: false,
                             });
                             self.selected_track = Some(tid);
                             self.selected_clip = None;
@@ -432,6 +436,7 @@ impl TaktApp {
                                 clips: Vec::new(),
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
+                                locked: false,
                             });
                             self.selected_track = Some(tid);
                             self.selected_clip = None;
@@ -669,7 +674,26 @@ impl TaktApp {
                 self.grid_cache.clear();
                 self.clips_cache.clear();
             }
+            Message::ToggleTrackLock(tid) => {
+                let before = self.project.clone();
+                let mut now_locked = false;
+                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                    t.locked = !t.locked;
+                    now_locked = t.locked;
+                }
+                self.commit_edit(if now_locked { "Lock Track" } else { "Unlock Track" }, before);
+                self.invalidate_timeline();
+                self.notice = if now_locked {
+                    "Track locked (edits & delete blocked)".into()
+                } else {
+                    "Track unlocked".into()
+                };
+            }
             Message::DeleteTrack(tid) => {
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to delete".into();
+                    return Ok(iced::Task::none());
+                }
                 if self.project.tracks.len() > 1 {
                     let before = self.project.clone();
                     self.project.tracks.retain(|t| t.id != tid);
@@ -982,6 +1006,7 @@ impl TaktApp {
                             clips: Vec::new(),
                             automation: Vec::new(),
                             color_index: (idx % 6) as u8,
+                            locked: false,
                         });
                         self.selected_track = Some(tid);
                         self.selected_clip = None;

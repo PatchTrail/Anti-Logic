@@ -303,9 +303,11 @@ impl TaktApp {
                     fade_out_ticks: Tick::ZERO,
                     fade_in_curve: AutomationCurve::Linear,
                     fade_out_curve: AutomationCurve::Linear,
+                    loop_enabled: false,
                 }],
                 automation: Vec::new(),
                 color_index,
+                locked: false,
             });
             added += 1;
         }

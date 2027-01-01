@@ -610,6 +610,7 @@ mod tests {
                         fade_out_ticks: Tick(0),
                         fade_in_curve: daw_core::AutomationCurve::Linear,
                         fade_out_curve: daw_core::AutomationCurve::Linear,
+                        loop_enabled: false,
                     },
                     Clip::Audio {
                         id: ac_id,
@@ -622,10 +623,12 @@ mod tests {
                         fade_out_ticks: Tick(0),
                         fade_in_curve: daw_core::AutomationCurve::Linear,
                         fade_out_curve: daw_core::AutomationCurve::Linear,
+                        loop_enabled: false,
                     },
                 ],
                 automation: Vec::new(),
                 color_index: 0,
+                locked: false,
             });
 
             let mut assets = HashMap::new();

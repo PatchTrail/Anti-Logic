@@ -130,9 +130,21 @@ jobs:
             - **Windows Installer (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64-setup.exe` *(per-user Setup wizard, Start Menu/Desktop shortcuts, `.alo` file association, uninstaller)*
             - **Windows Portable (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64.zip` *(unzip anywhere and double-click `anti-logic.exe` — just like Blender)*
 
-            All release bundles include the built-in CC0 drum kits, **GeneralUser GS v2.0.3** SoundFont (with license), and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
+            All release bundles include all 6 built-in drum kits (2 bundled CC0 WAV kits + 4 procedural kits), **GeneralUser GS v2.0.3** SoundFont (with license), all built-in synths & FX, and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
 
             > **Windows Warning:** The Windows installer and portable ZIP are **EXPERIMENTAL / UNTESTED on native Windows hardware** — built automatically by GitHub Actions (static CRT, no extra runtime download required). Please report issues if you try them!
+
+            ## Screenshots
+            ![Timeline & Dual-Bank Drums](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/timeline-and-drums.png)
+            ![CLAP, VST3 & LV2 Plugin Browser](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/plugins-browser.png)
+            ![Audio, Paths & Neural Settings](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/settings-modal.png)
+
+            ## Recommended Free Plugins *(Optional — Not Bundled)*
+            Third-party plugins are separate software installed on your PC and scanned automatically via **`Plugins`**:
+            - **[Surge XT](https://surge-synthesizer.github.io/)** — hybrid synthesizer & FX (`CLAP` / `VST3` / `LV2`)
+            - **[Dexed](https://asb2m10.github.io/dexed/)** — classic DX7 FM synthesizer (`CLAP` / `VST3`)
+            - **[Dragonfly Reverb](https://michaelwillis.github.io/dragonfly-reverb/)** — hall, plate, room & early reflections reverbs (`CLAP` / `VST3` / `LV2`)
+            - **[LSP Plugins](https://lsp-plug.in/)** — EQs, compressors, limiters, delays & analyzers (`LV2` / `CLAP` / `VST3`, primarily Linux)
           files: |
             artifacts/linux-x86_64/*.tar.gz
             artifacts/windows-x86_64/*.zip

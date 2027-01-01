@@ -6,14 +6,31 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.1)
+## Highlights (v2.9.0-rc.2)
 
+- **Per-Clip Looping (Logic / GarageBand style)**: Toggle looping on any MIDI or audio clip with **`Ctrl+L`** or right-click → **`Loop Clip` / `Stop Looping`** (independent of the global yellow Cycle bar, so the playhead keeps advancing freely!). Looped clips render dimmed/notched ghost repeats forward to the next clip or song end and display a teal loop badge on the track header. *(Musical Typing `L` = `D+1` stays untouched; `R` stays Loop Rec / Overdub.)*
+- **Track Lock**: Click the padlock toggle on any track header or Channel Strip to block accidental edits/deletes (clips, notes, fades, loop toggle, track delete) while keeping playback, mute/solo, selection, and unlocking available.
+- **UI & Navigation Polish**: Fixed top-bar `NOTE` single-line clipping (`Wrapping::None`, `88px` slot, zero vertical layout shift on long drum pad names); plain wheel on the Timeline scrolls strictly vertically, **`Shift + Wheel`** (or trackpad horizontal scroll) scrolls horizontally, and hiding the bottom editor clamps vertical scroll cleanly.
 - **Windows Installer + Portable Bundle (Experimental / Untested on native Windows)**:
   - **`anti-logic-<tag>-windows-x86_64-setup.exe`** — per-user Inno Setup wizard (Start Menu/Desktop shortcuts, `.alo` file association, clean uninstaller, no Admin required unless chosen).
   - **`anti-logic-<tag>-windows-x86_64.zip`** — unzip anywhere and double-click `anti-logic.exe` (just like Blender), built with static CRT.
-  - All Linux & Windows release bundles include the CC0 drum kits, **GeneralUser GS v2.0.3** SoundFont (with license), and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
-- **Native Linux LV2 Hosting (`liblilv-0`)**: Full LV2 effect/instrument scanning, lock-free control ports, MIDI/transport atoms, `state:interface` non-port property save/restore, and dark wrapped `ui:X11UI` pop-outs, plus CLAP/VST3/LV2 Plugin Browser search & format filters.
-- **Persistent Session Recovery, Live Mic Monitoring & QA Polish**: Persistent session folders beside autosave (with 14-day safe pruning), live FX pass-through mic monitoring + latency offset slider, non-blocking background plugin scanning with scroll-to-top reset, preserved loop ranges on `R` (`ToggleLoopRecord`), and 2-decimal precision on small FX controls.
+  - All Linux & Windows release bundles include the CC0 drum kits (`acoustic` & `electronic`, plus 4 procedural kits built into the binary), **GeneralUser GS v2.0.3** SoundFont (with license), and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
+- **Native Linux LV2 Hosting (`liblilv-0`)**: Full LV2 effect/instrument scanning, lock-free control ports, MIDI/transport atoms, `state:interface` non-port property save/restore, and dark wrapped `ui:X11UI` pop-outs, plus non-blocking CLAP/VST3/LV2 Plugin Browser search, format filters, and scroll-to-top reset.
+
+## Screenshots
+
+![Timeline & Dual-Bank Drums](docs/images/timeline-and-drums.png)
+![CLAP, VST3 & LV2 Plugin Browser](docs/images/plugins-browser.png)
+![Audio, Paths & Neural Settings](docs/images/settings-modal.png)
+
+## Recommended Free Plugins *(Optional — Not Bundled)*
+
+Anti-Logic includes 6 drum kits, GeneralUser GS, and all built-in synths/FX out of the box. Third-party plugins are installed separately and discovered automatically via **`Plugins`**:
+
+- **[Surge XT](https://surge-synthesizer.github.io/)** — open-source hybrid synthesizer & FX (`CLAP` / `VST3` / `LV2`, Linux & Windows)
+- **[Dexed](https://asb2m10.github.io/dexed/)** — classic DX7 FM synthesizer (`CLAP` / `VST3`, Linux & Windows)
+- **[Dragonfly Reverb](https://michaelwillis.github.io/dragonfly-reverb/)** — concert hall, plate, room & early reflections reverbs (`CLAP` / `VST3` / `LV2`, Linux & Windows)
+- **[LSP Plugins](https://lsp-plug.in/)** — mastering EQs, compressors, limiters, delays & analyzers (`LV2` / `CLAP` / `VST3`, primarily Linux)
 
 ### Earlier Highlights (v1.9.1)
 

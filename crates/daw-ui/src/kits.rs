@@ -282,9 +282,11 @@ mod tests {
                     MidiNote { id: ids.note(), pitch: 38, start: Tick(960), length: Tick(240), velocity: 105, muted: false },
                 ],
                 pitch_bend: Vec::new(),
+                loop_enabled: false,
             }],
             automation: Vec::new(),
             color_index: 2,
+            locked: false,
         });
 
         // SoundFont track using GeneralUser GS if downloaded locally.
@@ -318,9 +320,11 @@ mod tests {
                         MidiNote { id: ids.note(), pitch: 67, start: Tick(0), length: Tick(1920), velocity: 92, muted: false },
                     ],
                     pitch_bend: Vec::new(),
+                    loop_enabled: false,
                 }],
                 automation: Vec::new(),
                 color_index: 3,
+                locked: false,
             });
         }
 

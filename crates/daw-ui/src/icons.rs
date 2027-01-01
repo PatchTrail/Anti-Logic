@@ -50,6 +50,8 @@ pub enum IconKind {
     Redock,
     Minimize,
     Mic,
+    Lock,
+    Unlock,
 }
 
 struct IconProgram {
@@ -467,6 +469,34 @@ pub fn draw_icon(frame: &mut Frame, kind: IconKind, origin: Point, s: f32, color
                 b.line_to(p(0.66, 0.84));
             });
             frame.stroke(&cradle, st(0.08));
+        }
+        IconKind::Lock => {
+            frame.stroke(
+                &Path::new(|b| {
+                    b.move_to(p(0.32, 0.46));
+                    b.line_to(p(0.32, 0.30));
+                    b.quadratic_curve_to(p(0.32, 0.14), p(0.50, 0.14));
+                    b.quadratic_curve_to(p(0.68, 0.14), p(0.68, 0.30));
+                    b.line_to(p(0.68, 0.46));
+                }),
+                st(0.095),
+            );
+            frame.fill(&Path::rectangle(p(0.20, 0.45), Size::new(0.60 * s, 0.42 * s)), color);
+        }
+        IconKind::Unlock => {
+            frame.stroke(
+                &Path::new(|b| {
+                    b.move_to(p(0.32, 0.46));
+                    b.line_to(p(0.32, 0.28));
+                    b.quadratic_curve_to(p(0.32, 0.12), p(0.50, 0.12));
+                    b.quadratic_curve_to(p(0.68, 0.12), p(0.68, 0.26));
+                }),
+                st(0.095),
+            );
+            frame.stroke(
+                &Path::rectangle(p(0.20, 0.45), Size::new(0.60 * s, 0.42 * s)),
+                st(0.09),
+            );
         }
     }
 }

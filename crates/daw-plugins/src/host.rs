@@ -913,6 +913,7 @@ mod tests {
             clips: Vec::new(),
             automation: Vec::new(),
             color_index: 1,
+            locked: false,
         });
 
         let snap = Arc::new(ArrangementSnapshot::compile(&proj, 48_000, &HashMap::new(), &latencies));

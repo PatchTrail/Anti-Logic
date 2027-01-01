@@ -642,6 +642,7 @@ mod tests {
                 fade_out_ticks: Tick::ZERO,
                 fade_in_curve: AutomationCurve::Linear,
                 fade_out_curve: AutomationCurve::Linear,
+                loop_enabled: false,
             }],
             automation: vec![AutomationLane {
                 target: ParamId::TrackGain(audio_tid),
@@ -651,6 +652,7 @@ mod tests {
                 ],
             }],
             color_index: 1,
+            locked: false,
         });
 
         let mut assets = HashMap::new();
