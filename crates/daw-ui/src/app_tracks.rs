@@ -30,7 +30,7 @@ impl TaktApp {
         })
     }
 
-    fn start_plugin_scan(&mut self) {
+    pub(crate) fn start_plugin_scan(&mut self) {
         if self.plugin_scan_rx.is_some() {
             self.notice = "Plugin scan already running...".into();
             return;

@@ -1544,7 +1544,10 @@ impl TaktApp {
                                     button(text("+Delay").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_delay())),
                                     button(text("+Reverb").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_reverb())),
                                     button(text("+Drive").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_drive())),
-                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_pitch_correct())),
+                                    widgets::with_tooltip(
+                                        button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_pitch_correct())),
+                                        "Add Auto-Tune / Pitch Correct (Key, Scale, Retune ms, Mix)",
+                                    ),
                                 ]
                                 .spacing(3),
                             );
@@ -1653,7 +1656,10 @@ impl TaktApp {
                                 button(text("+Delay").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_delay())),
                                 button(text("+Reverb").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
                                 button(text("+Drive").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
-                                button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_pitch_correct())),
+                                widgets::with_tooltip(
+                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_pitch_correct())),
+                                    "Add Auto-Tune / Pitch Correct (Key, Scale, Retune ms, Mix)",
+                                ),
                             ]
                             .spacing(3),
                         );

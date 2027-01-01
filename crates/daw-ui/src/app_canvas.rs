@@ -1064,13 +1064,17 @@ impl TaktApp {
                 if let Some(rx) = &self.plugin_scan_rx {
                     match rx.try_recv() {
                         Ok((plugins, fail_count)) => {
-                            self.notice = if fail_count == 0 {
-                                format!("Scanned {} plugin(s) (CLAP, VST3 & LV2)", plugins.len())
-                            } else {
-                                format!("Found {} plugin(s) ({} skipped)", plugins.len(), fail_count)
-                            };
+                            let _ = config::save_plugin_cache(&plugins);
+                            let total = plugins.len();
                             self.scanned_plugins = plugins;
                             self.plugin_scan_rx = None;
+                            let restored = self.rehydrate_missing_clap_devices();
+                            self.notice = match (fail_count == 0, restored > 0) {
+                                (true, false) => format!("Scanned {total} plugin(s) (CLAP, VST3 & LV2)"),
+                                (false, false) => format!("Found {total} plugin(s) ({fail_count} skipped)"),
+                                (true, true) => format!("Scanned {total} plugin(s) · restored {restored} active plugin(s)"),
+                                (false, true) => format!("Found {total} plugin(s) ({fail_count} skipped) · restored {restored} active plugin(s)"),
+                            };
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             self.plugin_scan_rx = None;

@@ -558,6 +558,77 @@ impl TaktApp {
         }
     }
 
+    /// Instantiate any active `DeviceKind::Clap` devices in the current project that are not
+    /// yet live in `self.clap_instances` (called after a background plugin scan finishes).
+    pub(crate) fn rehydrate_missing_clap_devices(&mut self) -> usize {
+        let Some(a) = &mut self.audio else {
+            return 0;
+        };
+        let mut restored = 0usize;
+        for t in &self.project.tracks {
+            if let Some(inst) = &t.instrument
+                && matches!(inst.kind, DeviceKind::Clap { .. })
+                && !self.clap_instances.contains_key(&inst.id)
+            {
+                hydrate_clap_device(
+                    inst,
+                    true,
+                    &self.scanned_plugins,
+                    self.sample_rate,
+                    &mut self.device_latencies,
+                    &mut self.clap_params,
+                    &mut self.clap_instances,
+                    a,
+                );
+                if self.clap_instances.contains_key(&inst.id) {
+                    restored += 1;
+                }
+            }
+            for fx in &t.strip.effects {
+                if matches!(fx.kind, DeviceKind::Clap { .. })
+                    && !self.clap_instances.contains_key(&fx.id)
+                {
+                    hydrate_clap_device(
+                        fx,
+                        false,
+                        &self.scanned_plugins,
+                        self.sample_rate,
+                        &mut self.device_latencies,
+                        &mut self.clap_params,
+                        &mut self.clap_instances,
+                        a,
+                    );
+                    if self.clap_instances.contains_key(&fx.id) {
+                        restored += 1;
+                    }
+                }
+            }
+        }
+        for fx in &self.project.master.effects {
+            if matches!(fx.kind, DeviceKind::Clap { .. })
+                && !self.clap_instances.contains_key(&fx.id)
+            {
+                hydrate_clap_device(
+                    fx,
+                    false,
+                    &self.scanned_plugins,
+                    self.sample_rate,
+                    &mut self.device_latencies,
+                    &mut self.clap_params,
+                    &mut self.clap_instances,
+                    a,
+                );
+                if self.clap_instances.contains_key(&fx.id) {
+                    restored += 1;
+                }
+            }
+        }
+        if restored > 0 {
+            self.push_snapshot();
+        }
+        restored
+    }
+
     pub(crate) fn ensure_plugins_for_bounce(&mut self) {
         if !self.scanned_plugins.is_empty() || !audio_files::has_active_external_plugins(&self.project) {
             return;
@@ -569,6 +640,7 @@ impl TaktApp {
                 &self.app_config.custom_vst3_paths,
                 &self.app_config.custom_lv2_paths,
             );
+            let _ = config::save_plugin_cache(&plugins);
             self.scanned_plugins = plugins;
         }
     }

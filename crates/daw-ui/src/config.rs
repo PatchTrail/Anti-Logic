@@ -188,6 +188,43 @@ pub fn save_config_to(cfg: &AppConfig, path: &Path) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("rename config failed: {e}"))
 }
 
+/// Path for the cached CLAP/VST3/LV2 plugin registry so startup can immediately hydrate
+/// external plugins inside opened `.alo` projects without waiting for a manual rescan.
+pub fn plugin_cache_path() -> Option<PathBuf> {
+    let cfg = config_path()?;
+    if cfg.file_name().and_then(|s| s.to_str()) == Some("anti-logic-portable.json") {
+        return Some(cfg.with_file_name("anti-logic-plugins.json"));
+    }
+    Some(cfg.with_file_name("plugins.json"))
+}
+
+pub fn load_plugin_cache() -> Vec<daw_plugins::ScannedPlugin> {
+    plugin_cache_path()
+        .and_then(|p| load_plugin_cache_from(&p).ok())
+        .unwrap_or_default()
+}
+
+pub fn load_plugin_cache_from(path: &Path) -> Result<Vec<daw_plugins::ScannedPlugin>, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("read plugin cache failed: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("parse plugin cache failed: {e}"))
+}
+
+pub fn save_plugin_cache(plugins: &[daw_plugins::ScannedPlugin]) -> Result<PathBuf, String> {
+    let path = plugin_cache_path().ok_or_else(|| "Could not determine plugin cache path".to_string())?;
+    save_plugin_cache_to(plugins, &path)?;
+    Ok(path)
+}
+
+pub fn save_plugin_cache_to(plugins: &[daw_plugins::ScannedPlugin], path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir plugin cache dir failed: {e}"))?;
+    }
+    let json = serde_json::to_string(plugins).map_err(|e| format!("serialize plugin cache failed: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("write plugin cache tmp failed: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename plugin cache failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +276,24 @@ mod tests {
         rec_cfg.push_recent(PathBuf::from("/songs/song_10.alo"));
         assert_eq!(rec_cfg.recent_projects[0], PathBuf::from("/songs/song_10.alo"));
         assert_eq!(rec_cfg.recent_projects.len(), MAX_RECENT_PROJECTS);
+    }
+
+    #[test]
+    fn plugin_cache_roundtrips_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugins.json");
+        let list = vec![daw_plugins::ScannedPlugin {
+            id: "org.test.synth".into(),
+            format: daw_core::PluginFormat::Clap,
+            name: "Test Synth".into(),
+            vendor: "Test".into(),
+            version: "1.0".into(),
+            path: PathBuf::from("/usr/lib/clap/test.clap"),
+            is_instrument: true,
+            features: vec!["instrument".into()],
+        }];
+        save_plugin_cache_to(&list, &path).unwrap();
+        let loaded = load_plugin_cache_from(&path).unwrap();
+        assert_eq!(loaded, list);
     }
 }

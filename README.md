@@ -6,7 +6,14 @@
 
 A native Linux digital audio workstation written in Rust, inspired by Logic Pro's dark charcoal studio workflow — **formerly Takt DAW**.
 
-## Highlights (v2.9.0-rc.6)
+## Highlights (v2.9.0-rc.7)
+
+- **Plugin Registry Cache & Auto Re-Hydration (`H12`)**:
+  - Persists scanned CLAP/VST3/LV2 plugin metadata (`plugins.json` / portable `anti-logic-plugins.json`) so opening plugin projects loads external synths & effects live immediately without needing a manual rescan.
+  - Auto-runs background scan on startup when a plugin project is opened with an empty cache, and automatically re-hydrates any missing `DeviceKind::Clap` devices as soon as a scan completes (updating PDC latencies cleanly).
+  - Clarified `+Tune` tooltip as **Auto-Tune / Pitch Correct** on track and Master FX bars.
+
+### Earlier Highlights (v2.9.0-rc.6)
 
 - **Tour & Project-Switch Crash Fix + Startup Project Option**:
   - Fixed a Rust panic (`clamp(10.0, 0.0)`) when starting the Guided Tour or loading a shorter song while playing/scrolled past its end (`minimap_viewport_rect` and `fade_handle_xs` safe clamping).

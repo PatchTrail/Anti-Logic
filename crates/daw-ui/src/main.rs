@@ -365,7 +365,7 @@ impl TaktApp {
             peaks: HashMap::new(),
             audio_assets: HashMap::new(),
             soundfonts: HashMap::new(),
-            scanned_plugins: Vec::new(),
+            scanned_plugins: config::load_plugin_cache(),
             plugin_scan_rx: None,
             clap_instances: HashMap::new(),
             clap_params: HashMap::new(),
@@ -396,6 +396,9 @@ impl TaktApp {
                 config::StartupProjectMode::Demo => app.load_bundled_demo(),
                 config::StartupProjectMode::Blank => app.force_new_project(),
             }
+        }
+        if app.scanned_plugins.is_empty() && audio_files::has_active_external_plugins(&app.project) {
+            app.start_plugin_scan();
         }
         app.auto_frame_piano_roll();
         app
