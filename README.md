@@ -6,7 +6,17 @@
 
 A free music-making app (DAW) for Linux, written in Rust — **formerly Takt DAW**. It gives you a dark, single-window studio inspired by Logic Pro. Open it and press **Space** to hear the demo song right away.
 
-## What's new (v3.0.0)
+## What's new (v3.0.1)
+
+- **ASIO® on Windows:** Choose your audio interface's own driver in **Prefs > Audio & Theme > Sound Output** for a shorter delay when you play live. If a driver does not start, Windows sound is used instead.
+- **Record arming:** The red dot on a track makes it record and play from your MIDI keyboard, even when another track is selected.
+- **Typing can be switched off:** With **Typing** off, the computer keyboard no longer plays or records notes.
+- **Windows plugins:** Fixes for VST3 plugins that did not load because of their path, for plugin windows, and for VST3 files that contain several plugins.
+- **Windows sound:** The sound thread now asks Windows for priority, which should reduce crackling.
+- **Windows download:** There is now only the installer, no portable ZIP.
+- **New license:** Anti-Logic is now under the GNU GPL, version 3 or later. Versions up to 3.0.0 stay available under MIT.
+
+### New in v3.0.0
 
 - **Safer audio export with progress and Cancel:** Exporting now shows a progress card with estimated time left and a **Cancel** button. If you cancel or something goes wrong, your earlier file is never damaged.
 - **More audio import formats:** You can now import **WAV**, **FLAC**, **MP3**, **M4A/AAC**, and **OGG** files.

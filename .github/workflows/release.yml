@@ -129,6 +129,17 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-rc') }}
           generate_release_notes: true
           body: |
+            ## What's new
+            - **ASIO® on Windows:** Choose your audio interface's own driver in **Prefs > Audio & Theme > Sound Output** for a shorter delay when you play live. If a driver does not start, Windows sound is used instead.
+            - **Record arming:** The red dot on a track makes it record and play from your MIDI keyboard, even when another track is selected.
+            - **Typing can be switched off:** With **Typing** off, the computer keyboard no longer plays or records notes.
+            - **Windows plugins:** Fixes for VST3 plugins that did not load because of their path, for plugin windows, and for VST3 files that contain several plugins.
+            - **Windows sound:** The sound thread now asks Windows for priority, which should reduce crackling.
+            - **Windows download:** There is now only the installer, no portable ZIP.
+            - **New license:** Anti-Logic is now under the GNU GPL, version 3 or later. Versions up to 3.0.0 stay available under MIT.
+
+            <sub>ASIO is a registered trademark of Steinberg Media Technologies GmbH.</sub>
+
             ## Downloads
             - **Linux (`x86_64`):** `anti-logic-${{ github.ref_name }}-linux-x86_64.tar.gz` *(primary, tested platform)*
             - **Windows Installer (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64-setup.exe` *(per-user Setup wizard, Start Menu/Desktop shortcuts, `.alo` file association, uninstaller)*
