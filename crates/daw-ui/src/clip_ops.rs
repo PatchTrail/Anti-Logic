@@ -63,6 +63,7 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             fade_out_curve,
             gain_db,
             automation,
+            reversed,
             ..
         } => {
             let new_cid = ids.clip();
@@ -80,6 +81,7 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
                 loop_enabled: false,
                 gain_db: *gain_db,
                 automation: daw_core::remap_clip_automation(automation, new_cid),
+                reversed: *reversed,
             }
         }
     }
@@ -200,6 +202,7 @@ pub(crate) fn split_clip_at_tick(
             fade_out_curve,
             gain_db,
             automation,
+            reversed,
             ..
         } => {
             let start_s = tempo_map.tick_to_samples(*start, sample_rate);
@@ -212,6 +215,11 @@ pub(crate) fn split_clip_at_tick(
             let left_ticks = (split_tick.0 - start.0).max(0);
             let end_tick = tempo_map.samples_to_tick(start_s + *source_length, sample_rate);
             let right_ticks = (end_tick.0 - split_tick.0).max(0);
+            let (left_off, right_off) = if *reversed {
+                (*source_offset + right_len, *source_offset)
+            } else {
+                (*source_offset, *source_offset + left_len)
+            };
             let left_id = ids.clip();
             let right_id = ids.clip();
             let (left_auto, right_auto) =
@@ -221,7 +229,7 @@ pub(crate) fn split_clip_at_tick(
                 name: name.clone(),
                 start: *start,
                 asset: *asset,
-                source_offset: *source_offset,
+                source_offset: left_off,
                 source_length: left_len,
                 fade_in_ticks: Tick(fade_in_ticks.0.min(left_ticks)),
                 fade_out_ticks: Tick::ZERO,
@@ -230,13 +238,14 @@ pub(crate) fn split_clip_at_tick(
                 loop_enabled: false,
                 gain_db: *gain_db,
                 automation: left_auto,
+                reversed: *reversed,
             };
             let right = Clip::Audio {
                 id: right_id,
                 name: name.clone(),
                 start: split_tick,
                 asset: *asset,
-                source_offset: *source_offset + left_len,
+                source_offset: right_off,
                 source_length: right_len,
                 fade_in_ticks: Tick::ZERO,
                 fade_out_ticks: Tick(fade_out_ticks.0.min(right_ticks)),
@@ -245,6 +254,7 @@ pub(crate) fn split_clip_at_tick(
                 loop_enabled: false,
                 gain_db: *gain_db,
                 automation: right_auto,
+                reversed: *reversed,
             };
             Some((left, right))
         }
@@ -349,6 +359,31 @@ pub(crate) fn extract_melody_to_midi(
         gain_db: 0.0,
         automation: Vec::new(),
     }
+}
+
+/// Compute the non-destructive `gain_db` needed to normalize `[source_offset, +source_length)` to `target_dbfs`.
+/// Returns `None` if the slice is effectively silent (`peak < 1e-6`).
+pub(crate) fn compute_normalize_gain_db(
+    buffer: &AudioBuffer,
+    source_offset: u64,
+    source_length: u64,
+    target_dbfs: f32,
+) -> Option<f32> {
+    let len = buffer.len();
+    let start = (source_offset as usize).min(len);
+    let end = start.saturating_add(source_length as usize).min(len);
+    if start >= end {
+        return None;
+    }
+    let mut peak = 0.0f32;
+    for i in start..end {
+        peak = peak.max(buffer.left[i].abs()).max(buffer.right[i].abs());
+    }
+    if peak < 1e-6 || !peak.is_finite() {
+        return None;
+    }
+    let peak_db = 20.0 * peak.log10();
+    Some((target_dbfs - peak_db).clamp(-48.0, 12.0))
 }
 
 fn split_clip_automation(
@@ -542,5 +577,40 @@ mod tests {
         let (ll, rr) = split_clip_at_tick(&late_pt, Tick(1920), &mut ids, &tm, 48_000).unwrap();
         assert_eq!(ll.automation()[0].evaluate(Tick(0)), Some(-9.0));
         assert_eq!(rr.automation()[0].evaluate(Tick(960)), Some(-9.0));
+    }
+
+    #[test]
+    fn normalize_and_reversed_audio_split_compute_exact_values() {
+        let buf = AudioBuffer::from_mono(vec![0.25f32; 48_000]);
+        let g = compute_normalize_gain_db(&buf, 0, 48_000, -1.0).unwrap();
+        // 0.25 peak = -12.04 dBFS -> normalizing to -1.0 dBFS requires +11.04 dB
+        assert!((g - 11.041).abs() < 0.05, "expected ~+11.04 dB, got {g}");
+        assert!(compute_normalize_gain_db(&AudioBuffer::from_mono(vec![0.0; 1024]), 0, 1024, -1.0).is_none());
+
+        let mut ids = IdGen::new(20);
+        let tm = TempoMap::from_events(&[TempoEvent::new(Tick::ZERO, 120.0)]);
+        // 1 second at 120 BPM = 2 beats = 1920 ticks; split in half at tick 960 (24,000 samples)
+        let clip = Clip::Audio {
+            id: ids.clip(),
+            name: "Rev".into(),
+            start: Tick::ZERO,
+            asset: daw_core::AssetId(1),
+            source_offset: 1000,
+            source_length: 48_000,
+            fade_in_ticks: Tick::ZERO,
+            fade_out_ticks: Tick::ZERO,
+            fade_in_curve: daw_core::AutomationCurve::Linear,
+            fade_out_curve: daw_core::AutomationCurve::Linear,
+            loop_enabled: false,
+            gain_db: 0.0,
+            automation: Vec::new(),
+            reversed: true,
+        };
+        let (l, r) = split_clip_at_tick(&clip, Tick(960), &mut ids, &tm, 48_000).unwrap();
+        let (Clip::Audio { source_offset: lo, source_length: ll, reversed: lr, .. },
+             Clip::Audio { source_offset: ro, source_length: rl, reversed: rr, .. }) = (l, r) else { panic!() };
+        assert!(lr && rr);
+        assert_eq!((lo, ll), (25_000, 24_000));
+        assert_eq!((ro, rl), (1_000, 24_000));
     }
 }

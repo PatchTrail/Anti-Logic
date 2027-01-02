@@ -417,6 +417,7 @@ impl TaktApp {
                 loop_enabled: false,
                 gain_db: 0.0,
                 automation: Vec::new(),
+                reversed: false,
             });
         }
         self.selected_track = Some(tid);

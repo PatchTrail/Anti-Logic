@@ -876,6 +876,7 @@ impl TaktApp {
                             loop_enabled,
                             gain_db,
                             automation,
+                            reversed,
                             ..
                         } => {
                             let new_cid = self.ids.clip();
@@ -893,6 +894,7 @@ impl TaktApp {
                                 loop_enabled: *loop_enabled,
                                 gain_db: *gain_db,
                                 automation: daw_core::remap_clip_automation(automation, new_cid),
+                                reversed: *reversed,
                             }
                         }
                     })

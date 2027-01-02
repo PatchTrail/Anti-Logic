@@ -198,7 +198,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
             ]),
             card("Automation & Clip Context Menu", vec![
                 tip("Automation Curves (Track & Clip)", "Switch between Track and Clip scope. Track lanes default to Abs (exact fader value, legacy-safe) or toggle 'Mode: +Fader' to add onto the track fader. Clip lanes move, duplicate, and split with the clip (audio pre-FX; MIDI velocity), show a faint 'Track' line behind them, and display live (seconds, dB) readouts."),
-                tip("Preview Clip (No Track Edit)", "In Clip automation scope, click 'Preview Clip' to hear only the selected clip with its own edits — track volume, pan, automation, and insert FX are bypassed non-destructively. Click 'Stop Preview' anytime to restore the full mix."),
+                tip("Preview Clip (No Track Edit)", "In Clip automation scope or Waveform Editor, click 'Preview Clip' to hear only the selected clip with its own edits — track volume, pan, automation, and insert FX are bypassed non-destructively. Click 'Stop Preview' anytime to restore the full mix."),
+                tip("Audio Waveform Editing", "Select any Audio clip to open the zoomed Waveform Editor: drag edges to trim, drag the interior (or Alt+Drag on the Timeline) to slip the audio window, drag the yellow horizontal line for Clip Gain, click Reverse (non-destructive), or Normalize to -1.0 dBFS."),
                 tip("Right-Click Any Clip", "Loop Clip (Ctrl+L), Edit in Piano Roll, Duplicate, Split at Playhead, Quantize, independent Fade In / Fade Out curves, Convert Melody to MIDI (CPU), optional Demucs Stems / Basic Pitch MIDI, or Delete Clip."),
             ]),
         ]

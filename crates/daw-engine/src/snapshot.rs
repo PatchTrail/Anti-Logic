@@ -124,6 +124,8 @@ pub struct ScheduledAudioClip {
     pub clip_gain_lane: Option<AutomationLane>,
     /// Optional clip-local `ClipPan` lane (ticks relative to clip start, additive pan pre-FX).
     pub clip_pan_lane: Option<AutomationLane>,
+    /// Non-destructively play samples backwards inside `[source_offset_frames, source_offset_frames + len)`.
+    pub reversed: bool,
     pub source_offset_frames: usize,
     pub buffer: AudioBuffer,
 }
@@ -404,6 +406,7 @@ impl ArrangementSnapshot {
                         loop_enabled,
                         gain_db,
                         automation,
+                        reversed,
                         ..
                     } => {
                         let Some(buf) = audio_assets.get(asset) else {
@@ -497,6 +500,7 @@ impl ArrangementSnapshot {
                                 gain_db: if gain_db.is_finite() { *gain_db } else { 0.0 },
                                 clip_gain_lane: clip_gain_lane.clone(),
                                 clip_pan_lane: clip_pan_lane.clone(),
+                                reversed: *reversed,
                                 source_offset_frames: offset,
                                 buffer: buf.clone(),
                             });
@@ -748,6 +752,7 @@ mod tests {
                     loop_enabled: true,
                     gain_db: 0.0,
                     automation: Vec::new(),
+                    reversed: false,
                 },
                 Clip::Audio {
                     id: ClipId(2),
@@ -763,6 +768,7 @@ mod tests {
                     loop_enabled: false,
                     gain_db: 0.0,
                     automation: Vec::new(),
+                    reversed: false,
                 },
             ],
             automation: Vec::new(),

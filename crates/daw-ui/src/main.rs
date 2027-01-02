@@ -36,6 +36,7 @@ mod timeline;
 mod tour;
 mod types;
 mod v2_actions;
+mod waveform_view;
 mod views;
 mod widgets;
 
@@ -1056,6 +1057,7 @@ impl TaktApp {
                                     loop_enabled: false,
                                     gain_db: 0.0,
                                     automation: Vec::new(),
+                                    reversed: false,
                                 }],
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
@@ -1190,6 +1192,80 @@ impl TaktApp {
                     self.notice = "Clip Gain reset to 0.0 dB".into();
                 }
             }
+            Message::ResetClipGainFor(tid, cid) => {
+                self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to edit clip gain".into();
+                    return iced::Task::none();
+                }
+                let before = self.project.clone();
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    c.set_gain_db(0.0);
+                }
+                self.commit_edit("Reset Clip Gain", before);
+                self.invalidate_timeline();
+                self.notice = "Clip Gain reset to 0.0 dB".into();
+            }
+            Message::ToggleClipReverse(tid, cid) => {
+                self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to reverse clips".into();
+                    return iced::Task::none();
+                }
+                let before = self.project.clone();
+                let mut now_rev = false;
+                if let Some(c) = self.find_clip_mut(tid, cid) {
+                    now_rev = !c.is_reversed();
+                    c.set_reversed(now_rev);
+                }
+                self.commit_edit(if now_rev { "Reverse Clip" } else { "Un-reverse Clip" }, before);
+                self.invalidate_timeline();
+                self.notice = if now_rev {
+                    "Clip reversed non-destructively (Undo to revert)".into()
+                } else {
+                    "Clip restored to forward playback".into()
+                };
+            }
+            Message::NormalizeClip(tid, cid) => {
+                self.clip_menu = None;
+                if self.is_track_locked(tid) {
+                    self.notice = "Track is locked — unlock it to normalize clips".into();
+                    return iced::Task::none();
+                }
+                let params = self
+                    .project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                    .and_then(|c| match c {
+                        Clip::Audio { asset, source_offset, source_length, .. } => {
+                            self.audio_assets
+                                .get(asset)
+                                .and_then(|buf| clip_ops::compute_normalize_gain_db(buf, *source_offset, *source_length, -1.0))
+                        }
+                        _ => None,
+                    });
+                if let Some(db) = params {
+                    let before = self.project.clone();
+                    if let Some(c) = self.find_clip_mut(tid, cid) {
+                        c.set_gain_db(db);
+                    }
+                    self.commit_edit("Normalize Clip (-1 dBFS)", before);
+                    self.invalidate_timeline();
+                    self.notice = format!("Normalized clip to -1.0 dBFS (gain {db:+.1} dB)");
+                } else {
+                    self.notice = "Clip is silent or audio buffer missing — nothing to normalize".into();
+                }
+            }
+            Message::OpenClipAutomation(tid, cid) => {
+                self.selected_track = Some(tid);
+                self.selected_clip = Some(cid);
+                self.auto_scope = AutomationScope::Clip;
+                self.drawer_open = true;
+                self.drawer_tab = DrawerTab::Automation;
+            }
+            Message::Waveform(wmsg) => return self.handle_waveform_msg(wmsg),
             Message::ToggleClipPreviewRaw => {
                 if self.clip_preview_raw {
                     self.clip_preview_raw = false;

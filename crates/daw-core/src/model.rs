@@ -893,6 +893,9 @@ pub enum Clip {
         /// Clip-local automation lanes (ticks relative to the clip's start).
         #[serde(default)]
         automation: Vec<AutomationLane>,
+        /// Non-destructively play this audio clip backwards.
+        #[serde(default)]
+        reversed: bool,
     },
 }
 
@@ -1024,6 +1027,19 @@ impl Clip {
     pub fn automation_mut(&mut self) -> &mut Vec<AutomationLane> {
         match self {
             Self::Midi { automation, .. } | Self::Audio { automation, .. } => automation,
+        }
+    }
+
+    pub fn is_reversed(&self) -> bool {
+        match self {
+            Self::Audio { reversed, .. } => *reversed,
+            Self::Midi { .. } => false,
+        }
+    }
+
+    pub fn set_reversed(&mut self, rev: bool) {
+        if let Self::Audio { reversed, .. } = self {
+            *reversed = rev;
         }
     }
 }
@@ -1354,6 +1370,7 @@ mod tests {
                 loop_enabled: false,
                 gain_db: 0.0,
                 automation: Vec::new(),
+                reversed: false,
             }],
             automation: Vec::new(),
             color_index: 0,

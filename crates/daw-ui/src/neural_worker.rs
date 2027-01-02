@@ -306,6 +306,7 @@ impl TaktApp {
                     loop_enabled: false,
                     gain_db: 0.0,
                     automation: Vec::new(),
+                    reversed: false,
                 }],
                 automation: Vec::new(),
                 color_index,

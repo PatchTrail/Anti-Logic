@@ -537,6 +537,51 @@ impl TaktApp {
                     self.push_snapshot();
                     self.invalidate_timeline();
                 }
+                TimelineMsg::SetClipGain { track, clip, gain_db } => {
+                    if self.is_track_locked(track) {
+                        return iced::Task::none();
+                    }
+                    self.undo.begin_group("Edit Clip Gain", &self.project);
+                    if let Some(c) = self.find_clip_mut(track, clip) {
+                        c.set_gain_db(gain_db);
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                    self.notice = format!("Clip Gain: {gain_db:+.1} dB (pre-FX)");
+                }
+                TimelineMsg::SlipAudioClip { track, clip, source_offset: new_off } => {
+                    if self.is_track_locked(track) {
+                        return iced::Task::none();
+                    }
+                    let asset_frames_opt = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track)
+                        .and_then(|t| t.clips.iter().find(|c| c.id() == clip))
+                        .and_then(|c| match c {
+                            Clip::Audio { asset, .. } => {
+                                self.audio_assets.get(asset).map(|b| b.len() as u64)
+                            }
+                            _ => None,
+                        });
+                    let sr = self.sample_rate.max(1) as f32;
+                    self.undo.begin_group("Slip Audio Clip", &self.project);
+                    if let Some(total) = asset_frames_opt
+                        && let Some(Clip::Audio { source_offset, source_length, .. }) =
+                            self.find_clip_mut(track, clip)
+                    {
+                        let max_off = total.saturating_sub(*source_length);
+                        *source_offset = new_off.min(max_off);
+                        self.notice = format!(
+                            "Slip offset: {:.2}s / {:.2}s",
+                            *source_offset as f32 / sr,
+                            total as f32 / sr
+                        );
+                    }
+                    self.push_snapshot();
+                    self.invalidate_timeline();
+                }
                 TimelineMsg::EndClipDrag => {
                     self.undo.commit_group(&self.project);
                 }
@@ -598,6 +643,98 @@ impl TaktApp {
                     self.invalidate_timeline();
                 }
                 TimelineMsg::OverviewSeek(tick) => return self.update(Message::Timeline(TimelineMsg::Seek(tick))),
+        }
+        iced::Task::none()
+    }
+
+    pub(crate) fn handle_waveform_msg(
+        &mut self,
+        wmsg: crate::waveform_view::WaveformMsg,
+    ) -> iced::Task<Message> {
+        use crate::waveform_view::WaveformMsg;
+        match wmsg {
+            WaveformMsg::TrimLeft {
+                track,
+                clip,
+                source_offset: new_off,
+                source_length: new_len,
+            } => {
+                if self.is_track_locked(track) {
+                    return iced::Task::none();
+                }
+                self.undo.begin_group("Trim Audio Clip", &self.project);
+                let tm = self.tempo_map.clone();
+                let sr = self.sample_rate;
+                if let Some(c) = self.find_clip_mut(track, clip)
+                    && let Clip::Audio {
+                        start,
+                        source_offset,
+                        source_length,
+                        ..
+                    } = c
+                {
+                    *source_offset = new_off;
+                    *source_length = new_len;
+                    let s0 = tm.tick_to_samples(*start, sr);
+                    let len_t = Tick((tm.samples_to_tick(s0 + new_len, sr).0 - start.0).max(240));
+                    let fi = c.fade_in_ticks();
+                    let fo = c.fade_out_ticks();
+                    c.set_fades(fi, fo, len_t);
+                }
+                self.push_snapshot();
+                self.invalidate_timeline();
+            }
+            WaveformMsg::TrimRight {
+                track,
+                clip,
+                source_length: new_len,
+            } => {
+                if self.is_track_locked(track) {
+                    return iced::Task::none();
+                }
+                self.undo.begin_group("Trim Audio Clip", &self.project);
+                let tm = self.tempo_map.clone();
+                let sr = self.sample_rate;
+                if let Some(c) = self.find_clip_mut(track, clip)
+                    && let Clip::Audio {
+                        start,
+                        source_length,
+                        ..
+                    } = c
+                {
+                    *source_length = new_len;
+                    let s0 = tm.tick_to_samples(*start, sr);
+                    let len_t = Tick((tm.samples_to_tick(s0 + new_len, sr).0 - start.0).max(240));
+                    let fi = c.fade_in_ticks();
+                    let fo = c.fade_out_ticks();
+                    c.set_fades(fi, fo, len_t);
+                }
+                self.push_snapshot();
+                self.invalidate_timeline();
+            }
+            WaveformMsg::Slip {
+                track,
+                clip,
+                source_offset: new_off,
+            } => {
+                return self.handle_timeline_msg(TimelineMsg::SlipAudioClip {
+                    track,
+                    clip,
+                    source_offset: new_off,
+                });
+            }
+            WaveformMsg::SetGainDb {
+                track,
+                clip,
+                gain_db,
+            } => {
+                return self.handle_timeline_msg(TimelineMsg::SetClipGain {
+                    track,
+                    clip,
+                    gain_db,
+                });
+            }
+            WaveformMsg::EndDrag => self.undo.commit_group(&self.project),
         }
         iced::Task::none()
     }

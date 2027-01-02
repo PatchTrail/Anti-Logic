@@ -5,7 +5,7 @@ use crate::keys_strip::KeysStripMsg;
 use crate::manual;
 use crate::piano_roll::PianoRollMsg;
 use crate::timeline::TimelineMsg;
-use daw_core::{DeviceId, EffectParams, ParamId, TrackId};
+use daw_core::{ClipId, DeviceId, EffectParams, ParamId, TrackId};
 use iced::event::Event;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,11 +367,16 @@ pub(crate) enum Message {
     ClipGainChanged(f32),
     ResetClipGain,
     ToggleClipPreviewRaw,
+    ToggleClipReverse(TrackId, ClipId),
+    NormalizeClip(TrackId, ClipId),
+    ResetClipGainFor(TrackId, ClipId),
+    OpenClipAutomation(TrackId, ClipId),
     ApplyAutoPreset(crate::automation_view::AutoPreset),
     // Canvas messages
     Timeline(TimelineMsg),
     PianoRoll(PianoRollMsg),
     Automation(AutomationMsg),
+    Waveform(crate::waveform_view::WaveformMsg),
     // Events & loop tick
     TextFocusResult(usize, bool),
     AppEvent(Event),

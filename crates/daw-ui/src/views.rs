@@ -1026,6 +1026,106 @@ impl TaktApp {
                             .height(Length::Fill),
                         )
                         .map(Message::PianoRoll)
+                    } else if let Some(tid) = self.selected_track
+                        && let Some(track) = self.project.tracks.iter().find(|t| t.id == tid)
+                        && let Some(cid) = self.selected_clip
+                        && let Some(clip) = track.clips.iter().find(|c| c.id() == cid)
+                        && let Clip::Audio {
+                            asset,
+                            source_offset,
+                            source_length,
+                            gain_db,
+                            reversed,
+                            start,
+                            ..
+                        } = clip
+                    {
+                        let total_frames = self
+                            .audio_assets
+                            .get(asset)
+                            .map(|b| b.len() as u64)
+                            .unwrap_or(source_offset.saturating_add(*source_length))
+                            .max(1);
+                        let clip_len_ticks = self.clip_duration_ticks(clip).0.max(1) as f32;
+                        let fi_frac = (clip.fade_in_ticks().0.max(0) as f32 / clip_len_ticks).clamp(0.0, 1.0);
+                        let fo_frac = (clip.fade_out_ticks().0.max(0) as f32 / clip_len_ticks).clamp(0.0, 1.0);
+                        let s0 = self.tempo_map.tick_to_samples(*start, self.sample_rate);
+                        let s1 = s0.saturating_add(*source_length);
+                        let ph_frac = (self.playhead_samples >= s0 && self.playhead_samples <= s1)
+                            .then(|| (self.playhead_samples - s0) as f32 / (*source_length).max(1) as f32);
+                        let cname = if clip.name().is_empty() {
+                            "Audio Clip".to_string()
+                        } else {
+                            clip.name().chars().take(28).collect()
+                        };
+                        let wave_bar = row![
+                            text("WAVEFORM").size(10.0).color(theme::LCD_TEAL),
+                            text(cname).size(11.0).color(theme::TEXT_PRIMARY),
+                            container(space::horizontal().width(1))
+                                .width(Length::Fixed(1.0))
+                                .height(Length::Fixed(16.0))
+                                .style(theme::divider_v_style),
+                            text("Gain").size(10.5).color(theme::TEXT_MUTED),
+                            with_tooltip(
+                                button(text(format!("{gain_db:+.1} dB")).size(10.0))
+                                    .style(theme::btn_neutral)
+                                    .padding([2, 7])
+                                    .on_press(Message::ResetClipGainFor(tid, cid)),
+                                "Click to reset clip gain to 0.0 dB (or drag yellow line directly)",
+                            ),
+                            with_tooltip(
+                                button(text(if *reversed { "Reversed" } else { "Reverse" }).size(10.5))
+                                    .style(if *reversed { theme::btn_blue } else { theme::btn_control })
+                                    .padding([3, 9])
+                                    .on_press(Message::ToggleClipReverse(tid, cid)),
+                                "Play this audio clip backwards non-destructively (original WAV unchanged)",
+                            ),
+                            with_tooltip(
+                                button(text("Normalize -1 dB").size(10.5))
+                                    .style(theme::btn_control)
+                                    .padding([3, 9])
+                                    .on_press(Message::NormalizeClip(tid, cid)),
+                                "Set clip gain so its loudest peak inside the trimmed window hits -1.0 dBFS",
+                            ),
+                            button(text("Clip Auto").size(10.5))
+                                .style(theme::btn_control)
+                                .padding([3, 9])
+                                .on_press(Message::OpenClipAutomation(tid, cid)),
+                            with_tooltip(
+                                button(
+                                    text(if self.clip_preview_raw { "Previewing Clip" } else { "Preview Clip" })
+                                        .size(10.5),
+                                )
+                                .style(if self.clip_preview_raw { theme::btn_yellow } else { theme::btn_control })
+                                .padding([3, 9])
+                                .on_press(Message::ToggleClipPreviewRaw),
+                                "Hear only this clip with its own edits — track volume, pan, automation & FX bypassed",
+                            ),
+                        ]
+                        .spacing(6)
+                        .align_y(iced::Alignment::Center);
+                        let wave_canvas = Element::from(
+                            Canvas::new(waveform_view::WaveformEditorCanvas {
+                                track_id: tid,
+                                clip_id: cid,
+                                peaks: self.peaks.get(asset),
+                                total_frames,
+                                source_offset: *source_offset,
+                                source_length: *source_length,
+                                gain_db: *gain_db,
+                                reversed: *reversed,
+                                fade_in_frac: fi_frac,
+                                fade_out_frac: fo_frac,
+                                playhead_frac: ph_frac,
+                                sample_rate: self.sample_rate,
+                                accent: theme::track_color(track.color_index),
+                                locked: track.locked,
+                            })
+                            .width(Length::Fill)
+                            .height(Length::Fill),
+                        )
+                        .map(Message::Waveform);
+                        column![wave_bar, wave_canvas].spacing(6).height(Length::Fill).into()
                     } else {
                         let can_make_clip = sel_track.is_some_and(|t| !t.locked && t.instrument.is_some());
                         let mut empty_col = column![
@@ -2434,7 +2534,29 @@ impl TaktApp {
             ]
             .spacing(3);
             if is_audio {
+                let is_rev = clip_ref.is_some_and(|c| c.is_reversed());
                 mcol = mcol
+                    .push(
+                        button(text(if is_rev { "Un-reverse Clip" } else { "Reverse Clip" }).size(11.0))
+                            .style(if is_rev { theme::btn_blue } else { theme::btn_control })
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::ToggleClipReverse(tid, cid)),
+                    )
+                    .push(
+                        button(text("Normalize (-1 dBFS)").size(11.0))
+                            .style(theme::btn_control)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::NormalizeClip(tid, cid)),
+                    )
+                    .push(
+                        button(text("Reset Gain (0.0 dB)").size(11.0))
+                            .style(theme::btn_neutral)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::ResetClipGainFor(tid, cid)),
+                    )
                     .push(
                         button(text("Convert Melody to MIDI").size(11.0))
                             .style(theme::btn_blue)

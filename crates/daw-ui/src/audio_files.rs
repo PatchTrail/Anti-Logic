@@ -772,6 +772,7 @@ mod tests {
                 loop_enabled: false,
                 gain_db: 0.0,
                 automation: Vec::new(),
+                reversed: false,
             }],
             automation: vec![AutomationLane {
                 target: ParamId::TrackGain(audio_tid),

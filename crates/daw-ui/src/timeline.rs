@@ -31,6 +31,8 @@ pub enum TimelineMsg {
     ResizeClipLeft { track: TrackId, clip: ClipId, target_tick: Tick },
     ResizeClipRight { track: TrackId, clip: ClipId, target_tick: Tick },
     SetClipFade { track: TrackId, clip: ClipId, fade_in: Tick, fade_out: Tick },
+    SetClipGain { track: TrackId, clip: ClipId, gain_db: f32 },
+    SlipAudioClip { track: TrackId, clip: ClipId, source_offset: u64 },
     EndClipDrag,
     CreateMidiClip { track: TrackId, start: Tick },
     ScrollX(f32),
@@ -276,6 +278,7 @@ enum ClipHitZone {
     RightEdge,
     FadeInHandle,
     FadeOutHandle,
+    GainLine,
 }
 
 #[derive(Default)]
@@ -287,6 +290,8 @@ enum ClipDragMode {
     ResizeRight { track: TrackId, clip: ClipId },
     FadeIn { track: TrackId, clip: ClipId },
     FadeOut { track: TrackId, clip: ClipId },
+    GainLine { track: TrackId, clip: ClipId },
+    Slip { track: TrackId, clip: ClipId, grab_x: f32, start_offset: u64, source_len: u64, clip_w: f32 },
 }
 
 #[derive(Default)]
@@ -612,6 +617,14 @@ impl<'a> TimelineCanvas<'a> {
                 if pos.x >= cx + cw - edge_tol {
                     return Some((track.id, clip.id(), clip.start(), ClipHitZone::RightEdge));
                 }
+                if matches!(clip, Clip::Audio { .. }) && cw >= 40.0 {
+                    let g_top = y_top + 20.0;
+                    let g_bot = y_top + (TRACK_HEIGHT - 8.0) - 4.0;
+                    let gy = crate::waveform_view::gain_db_to_y(clip.gain_db(), g_top, g_bot);
+                    if (pos.y - gy).abs() <= 5.0 {
+                        return Some((track.id, clip.id(), clip.start(), ClipHitZone::GainLine));
+                    }
+                }
                 if pos.x >= cx && pos.x <= cx + cw {
                     return Some((track.id, clip.id(), clip.start(), ClipHitZone::Body));
                 }
@@ -762,13 +775,42 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             ClipHitZone::RightEdge => ClipDragMode::ResizeRight { track: tid, clip: cid },
                             ClipHitZone::FadeInHandle => ClipDragMode::FadeIn { track: tid, clip: cid },
                             ClipHitZone::FadeOutHandle => ClipDragMode::FadeOut { track: tid, clip: cid },
+                            ClipHitZone::GainLine => ClipDragMode::GainLine { track: tid, clip: cid },
                             ClipHitZone::GhostRepeat => ClipDragMode::None,
                             ClipHitZone::Body => {
-                                let cx = self.tick_to_x(start);
-                                ClipDragMode::Move {
-                                    track: tid,
-                                    clip: cid,
-                                    grab_dx: pos.x - cx,
+                                if self.modifiers.alt()
+                                    && let Some(Clip::Audio { source_offset, source_length, .. }) = self
+                                        .project
+                                        .tracks
+                                        .iter()
+                                        .find(|t| t.id == tid)
+                                        .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                                {
+                                    let cw = (self
+                                        .project
+                                        .tracks
+                                        .iter()
+                                        .find(|t| t.id == tid)
+                                        .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                                        .map(|c| self.clip_len_beats(c))
+                                        .unwrap_or(1.0)
+                                        * self.px_per_beat)
+                                        .max(8.0);
+                                    ClipDragMode::Slip {
+                                        track: tid,
+                                        clip: cid,
+                                        grab_x: pos.x,
+                                        start_offset: *source_offset,
+                                        source_len: *source_length,
+                                        clip_w: cw,
+                                    }
+                                } else {
+                                    let cx = self.tick_to_x(start);
+                                    ClipDragMode::Move {
+                                        track: tid,
+                                        clip: cid,
+                                        grab_dx: pos.x - cx,
+                                    }
                                 }
                             }
                         };
@@ -903,6 +945,28 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             }));
                         }
                     }
+                    ClipDragMode::GainLine { track, clip } => {
+                        if let Some(ti) = self.project.tracks.iter().position(|t| t.id == track) {
+                            let y_top = RULER_HEIGHT + ti as f32 * TRACK_HEIGHT + 4.0 - self.scroll_y_px;
+                            let g_top = y_top + 20.0;
+                            let g_bot = y_top + (TRACK_HEIGHT - 8.0) - 4.0;
+                            let db = crate::waveform_view::y_to_gain_db(pos.y, g_top, g_bot);
+                            return Some(Action::publish(TimelineMsg::SetClipGain {
+                                track,
+                                clip,
+                                gain_db: db,
+                            }));
+                        }
+                    }
+                    ClipDragMode::Slip { track, clip, grab_x, start_offset, source_len, clip_w } => {
+                        let delta_frames = ((grab_x - pos.x) / clip_w.max(8.0) * source_len as f32).round() as i64;
+                        let new_off = (start_offset as i64 + delta_frames).max(0) as u64;
+                        return Some(Action::publish(TimelineMsg::SlipAudioClip {
+                            track,
+                            clip,
+                            source_offset: new_off,
+                        }));
+                    }
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -939,7 +1003,9 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             ClipDragMode::ResizeLeft { .. }
             | ClipDragMode::ResizeRight { .. }
             | ClipDragMode::FadeIn { .. }
-            | ClipDragMode::FadeOut { .. } => return mouse::Interaction::ResizingHorizontally,
+            | ClipDragMode::FadeOut { .. }
+            | ClipDragMode::Slip { .. } => return mouse::Interaction::ResizingHorizontally,
+            ClipDragMode::GainLine { .. } => return mouse::Interaction::ResizingVertically,
             ClipDragMode::Move { .. } => return mouse::Interaction::Grabbing,
             ClipDragMode::None => {}
         }
@@ -967,7 +1033,14 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     ClipHitZone::FadeInHandle | ClipHitZone::FadeOutHandle => {
                         mouse::Interaction::ResizingHorizontally
                     }
-                    ClipHitZone::Body => mouse::Interaction::Grab,
+                    ClipHitZone::GainLine => mouse::Interaction::ResizingVertically,
+                    ClipHitZone::Body => {
+                        if self.modifiers.alt() {
+                            mouse::Interaction::ResizingHorizontally
+                        } else {
+                            mouse::Interaction::Grab
+                        }
+                    }
                     ClipHitZone::GhostRepeat => mouse::Interaction::Pointer,
                 };
             }
@@ -1333,8 +1406,13 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         } else {
                             clip.name()
                         };
+                        let label_owned = if clip.is_reversed() {
+                            format!("[R] {raw_name}")
+                        } else {
+                            raw_name.to_string()
+                        };
                         frame.fill_text(Text {
-                            content: truncate_canvas_text(raw_name, clipped_w - 12.0, 10.0),
+                            content: truncate_canvas_text(&label_owned, clipped_w - 12.0, 10.0),
                             position: Point::new(clipped_x + 6.0, y + 2.0),
                             color: if track.strip.muted {
                                 theme::TEXT_MUTED
@@ -1395,6 +1473,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             asset,
                             source_offset,
                             source_length,
+                            gain_db,
+                            reversed,
                             ..
                         } => {
                             if let Some(pk) = self.peaks.get(asset)
@@ -1402,21 +1482,39 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             {
                                 let mid_y = y + 16.0 + (h - 16.0) * 0.5;
                                 let amp_h = (h - 20.0) * 0.46;
+                                let gain_lin = daw_core::db_to_linear(*gain_db).clamp(0.0, 2.5);
                                 let cols = clipped_w as usize;
                                 for c in (0..cols).step_by(2) {
                                     let px = clipped_x + c as f32;
                                     let frac = ((px - x) / w).clamp(0.0, 1.0);
-                                    let frame_idx = *source_offset as f32 + frac * (*source_length as f32);
-                                    let bi = (frame_idx as usize / pk.samples_per_bucket)
+                                    let eff_frac = if *reversed { 1.0 - frac } else { frac };
+                                    let frame_idx = *source_offset as f32 + eff_frac * (*source_length as f32);
+                                    let bi = (frame_idx as usize / pk.samples_per_bucket.max(1))
                                         .min(pk.buckets.len() - 1);
                                     let (mn, mx) = pk.buckets[bi];
-                                    let y1 = mid_y - mx * amp_h;
-                                    let y2 = mid_y - mn * amp_h;
+                                    let y1 = (mid_y - mx * gain_lin * amp_h).clamp(y + 16.0, y + h);
+                                    let y2 = (mid_y - mn * gain_lin * amp_h).clamp(y + 16.0, y + h);
                                     frame.stroke(
                                         &Path::line(Point::new(px, y1), Point::new(px, y2.max(y1 + 1.0))),
                                         Stroke::default()
                                             .with_color(Color::from_rgba(0.92, 0.94, 0.98, 0.78))
                                             .with_width(1.3),
+                                    );
+                                }
+                            }
+                            if w >= 40.0 {
+                                let g_top = y + 20.0;
+                                let g_bot = y + h - 4.0;
+                                let gy = crate::waveform_view::gain_db_to_y(*gain_db, g_top, g_bot);
+                                let lx0 = (x + 2.0).max(HEADER_WIDTH);
+                                let lx1 = (x + w - 2.0).max(lx0);
+                                if lx1 > lx0 {
+                                    let alpha = if selected || *gain_db != 0.0 { 0.85 } else { 0.35 };
+                                    frame.stroke(
+                                        &Path::line(Point::new(lx0, gy), Point::new(lx1, gy)),
+                                        Stroke::default()
+                                            .with_color(Color { a: alpha, ..theme::ACCENT_YELLOW })
+                                            .with_width(if selected { 1.6 } else { 1.1 }),
                                     );
                                 }
                             }

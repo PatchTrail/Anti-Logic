@@ -1340,13 +1340,23 @@ impl AudioEngine {
                                 } else {
                                     (1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0)
                                 };
+                            let clip_len_samples = clip.end_sample.saturating_sub(clip.start_sample) as usize;
                             for i in 0..frames {
                                 let abs_s = cur_pos + i as u64;
                                 if abs_s < clip.start_sample || abs_s >= clip.end_sample {
                                     continue;
                                 }
-                                let src_idx = clip.source_offset_frames + (abs_s - clip.start_sample) as usize;
+                                let local_s = (abs_s - clip.start_sample) as usize;
+                                let read_off = if clip.reversed {
+                                    clip_len_samples.saturating_sub(1 + local_s)
+                                } else {
+                                    local_s
+                                };
+                                let src_idx = clip.source_offset_frames + read_off;
                                 if src_idx >= buf_len {
+                                    if clip.reversed {
+                                        continue;
+                                    }
                                     break;
                                 }
                                 let mut env = if has_fade {
@@ -1952,6 +1962,7 @@ mod tests {
                     loop_enabled: false,
                     gain_db: clip_gain_db,
                     automation: clip_auto,
+                    reversed: false,
                 }],
                 automation: Vec::new(),
                 color_index: 0,
@@ -1997,6 +2008,24 @@ mod tests {
             (comb_r - expected_r).abs() < 0.01,
             "expected additive -18 dB hard-right {expected_r:.4}, got {comb_r:.4} (base {base_l:.4}/{base_r:.4})"
         );
+
+        // Reversed playback reads samples strictly from end to start.
+        let ramp: Vec<f32> = (0..1024).map(|i| i as f32 / 1024.0).collect();
+        let mut r_assets = HashMap::new();
+        r_assets.insert(aid, AudioBuffer::from_mono(ramp));
+        let mut rev_proj = make_proj(0.0, Vec::new(), 0.0);
+        if let Clip::Audio { source_length, reversed, .. } = &mut rev_proj.tracks[0].clips[0] {
+            *source_length = 1024;
+            *reversed = true;
+        }
+        let mut eng = AudioEngine::new(sr, Arc::new(AtomicBool::new(false)), None, None, None);
+        let rsnap = Arc::new(ArrangementSnapshot::compile(&rev_proj, sr, &r_assets, &HashMap::new()));
+        eng.set_snapshot_direct(rsnap);
+        eng.set_playing(true);
+        let mut rl = vec![0.0f32; 1024];
+        let mut rr = vec![0.0f32; 1024];
+        eng.process_planar(&mut rl, &mut rr);
+        assert!(rl[16] > rl[900], "reversed clip must read high ramp end before start (got {} vs {})", rl[16], rl[900]);
     }
 
     #[test]
