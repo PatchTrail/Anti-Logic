@@ -21,7 +21,8 @@ repository = "https://github.com/PatchTrail/Anti-Logic"
 iced = { version = "0.14.0", features = ["wgpu", "canvas", "crisp", "image"] }
 cpal = "0.18.2"
 rtrb = "0.3.6"
-symphonia = { version = "0.6.1", features = ["wav", "flac", "pcm"] }
+flacenc = { version = "0.5.1", default-features = false, features = ["par"] }
+symphonia = { version = "0.6.1", features = ["wav", "flac", "pcm", "mp3", "aac", "isomp4", "ogg", "vorbis"] }
 hound = "3.5.1"
 rubato = "5.2.0"
 rustysynth = { git = "https://github.com/rrgmc/rustysynth", rev = "234bd0e63ee6243009e5f25810057f23823cb22c" }
@@ -63,6 +64,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Its self-check rejects the noise removal model over a duplicate name; speed matters in tests too.
+[profile.dev.package.tract-core]
+debug-assertions = false
+opt-level = 3
 
 [profile.release]
 opt-level = 3

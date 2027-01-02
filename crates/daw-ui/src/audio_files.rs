@@ -66,13 +66,13 @@ impl ExportProgress {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn start_file(&self, idx: usize, count: usize) {
+    pub(crate) fn start_file(&self, idx: usize, count: usize) {
         self.permille.store(0, Ordering::Relaxed);
         self.file_count.store(count as u32, Ordering::Relaxed);
         self.file_idx.store(idx as u32, Ordering::Relaxed);
     }
 
-    fn set_within(&self, done: f64) {
+    pub(crate) fn set_within(&self, done: f64) {
         self.permille.store((done.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
     }
 }
@@ -371,6 +371,10 @@ pub fn bounce_project_to_wav(
     progress: &ExportProgress,
 ) -> Result<BounceReport, String> {
     let mut bounce_proj = project.clone();
+    // Tracks whose plugins are not on this computer play their recording, if the project has one.
+    crate::freeze::use_recordings_where_needed(&mut bounce_proj, audio_assets, |plugin_id, _| {
+        !scanned_plugins.iter().any(|p| p.id == plugin_id)
+    });
     // Disable looping during offline bounce so the render runs start -> end cleanly.
     bounce_proj.loop_enabled = false;
 
@@ -418,6 +422,9 @@ pub fn bounce_project_to_wav(
 
     for track in &bounce_proj.tracks {
         if track.strip.muted || (any_solo && !track.solo) {
+            continue;
+        }
+        if bounce_proj.frozen_tracks.iter().any(|f| f.active && f.track == track.id) {
             continue;
         }
         if let Some(inst) = &track.instrument {

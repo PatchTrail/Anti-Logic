@@ -343,6 +343,35 @@ pub(crate) fn render_settings<'a>(
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Not set (optional — no weights bundled in repo)".into());
+    let separation_ready = crate::neural_worker::separation_available(cfg);
+    let separation_card = container(
+        column![
+            row![
+                text("VOCAL & INSTRUMENT SEPARATION").size(10).color(theme::LCD_TEAL),
+                space::horizontal(),
+                button(text(if separation_ready { "Reinstall" } else { "Install" }).size(10.0))
+                    .style(if separation_ready { theme::btn_neutral } else { theme::btn_blue })
+                    .padding([4, 12])
+                    .on_press(Message::InstallSeparation),
+            ]
+            .align_y(Alignment::Center),
+            text(if separation_ready {
+                "Ready. Right-click an audio clip and choose a Split option."
+            } else {
+                "Splits a song into voice and music, or voice, drums, bass and other. One-time download of about 3 GB (6 GB on disk). Uses your graphics card if it can, otherwise the processor."
+            })
+            .size(10.0)
+            .color(if separation_ready { theme::ACCENT_GREEN } else { theme::TEXT_SECONDARY }),
+            text("The separated audio is saved inside your project, so anyone can play it without installing this.")
+                .size(9.5)
+                .color(theme::TEXT_MUTED),
+        ]
+        .spacing(5),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::card_style);
+
     let mut models_col = column![
         row![
             text("NEURAL MODELS FOLDER (OPTIONAL — NO WEIGHTS IN GIT)").size(10).color(theme::LCD_TEAL),
@@ -481,7 +510,7 @@ pub(crate) fn render_settings<'a>(
         crate::types::SettingsTab::Paths => paths_card.into(),
         crate::types::SettingsTab::Shortcuts => keymap_card.into(),
         crate::types::SettingsTab::Layouts => layout_card.into(),
-        crate::types::SettingsTab::Neural => column![agent_card, models_card].spacing(8).into(),
+        crate::types::SettingsTab::Neural => column![separation_card, agent_card, models_card].spacing(8).into(),
     };
     let target_h = match active_tab {
         crate::types::SettingsTab::Audio => 360.0,

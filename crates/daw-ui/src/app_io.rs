@@ -34,6 +34,93 @@ impl TaktApp {
     }
 
     /// Open a project. Returns `false` (leaving the current project untouched) when it cannot be read.
+    /// Add an audio file as a new track at the playhead.
+    pub(crate) fn import_audio_path(&mut self, src: &std::path::Path) -> Result<(), String> {
+        let decoded = audio_files::decode_audio_file(src, self.sample_rate)
+            .map_err(|e| format!("Import failed: {e}"))?;
+        let before = self.project.clone();
+        let aid = self.ids.asset();
+        if self.project_folder.is_none() {
+            self.project_folder = project_io::create_session_dir("unsaved").ok();
+        }
+        let dir = self.project_folder.clone().ok_or("Could not create the project's working folder")?;
+        let keeps_format = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["wav", "flac"].contains(&e.to_ascii_lowercase().as_str()));
+        // MP3 and the like are stored decoded, so that every version of Anti-Logic can open the project.
+        let rel = if keeps_format {
+            project_io::copy_asset_into_project(&dir, src)?
+        } else {
+            let tmp = dir.join("import.tmp");
+            let stem = src.file_stem().unwrap_or_default().to_string_lossy();
+            let wav = tmp.join(format!("{stem}.wav"));
+            audio_files::write_stereo_wav_f32(&wav, &decoded.buffer.left, &decoded.buffer.right, self.sample_rate)?;
+            let rel = project_io::copy_asset_into_project(&dir, &wav);
+            let _ = std::fs::remove_dir_all(&tmp);
+            rel?
+        };
+        let loc = AssetLocation::Project { path: rel };
+        let frame_len = decoded.buffer.len() as u64;
+        self.project.assets.push(Asset {
+            id: aid,
+            location: loc,
+            kind: AssetKind::Audio {
+                sample_rate: self.sample_rate,
+                frames: frame_len,
+            },
+        });
+        self.peaks.insert(aid, decoded.peaks);
+        self.audio_assets.insert(aid, decoded.buffer);
+
+        let tid = self.ids.track();
+        let cid = self.ids.clip();
+        let name = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Audio")
+            .to_string();
+        let idx = self.project.tracks.len();
+        self.project.tracks.push(Track {
+            id: tid,
+            name: name.clone(),
+            strip: Default::default(),
+            solo: false,
+            instrument: None,
+            clips: vec![Clip::Audio {
+                id: cid,
+                name,
+                start: self.current_tick(),
+                asset: aid,
+                source_offset: 0,
+                source_length: frame_len,
+                fade_in_ticks: Tick::ZERO,
+                fade_out_ticks: Tick::ZERO,
+                fade_in_curve: AutomationCurve::Linear,
+                fade_out_curve: AutomationCurve::Linear,
+                loop_enabled: false,
+                gain_db: 0.0,
+                automation: Vec::new(),
+                reversed: false,
+            }],
+            automation: Vec::new(),
+            color_index: (idx % 6) as u8,
+            locked: false,
+        });
+        self.selected_track = Some(tid);
+        self.selected_clip = Some(cid);
+        self.sync_drafts();
+        self.commit_edit("Import Audio", before);
+        self.invalidate_timeline();
+        self.notice = format!(
+            "Imported {} ({} Hz -> {} Hz)",
+            src.display(),
+            decoded.source_sample_rate,
+            self.sample_rate
+        );
+        Ok(())
+    }
+
     pub(crate) fn load_folder(&mut self, dir: &std::path::Path) -> bool {
         match project_io::load_project_any(dir) {
             Ok(loaded) => {
@@ -70,7 +157,10 @@ impl TaktApp {
                 self.invalidate_timeline();
                 self.dirty = false;
                 self.missing_assets = load_warnings.clone();
-                self.notice = if load_warnings.is_empty() {
+                let recorded = self.recordings_in_use_for_missing_plugins();
+                self.notice = if load_warnings.is_empty() && recorded > 0 {
+                    "Opened. Some of its plugins are not on this computer, so you hear the author's recording of them.".into()
+                } else if load_warnings.is_empty() {
                     format!("Opened {}", dir.display())
                 } else {
                     format!("Missing assets: {}", load_warnings.join(", "))

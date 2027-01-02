@@ -150,6 +150,100 @@ impl TaktApp {
                 (200, json!({ "ok": true, "project": self.project.name }))
             }
             ("GET", "/v1/export") => (200, self.agent_export_status()),
+            ("GET", "/v1/task") => (200, self.ai_task_json()),
+            ("POST", "/v1/task/cancel") => {
+                self.cancel_ai_task();
+                (200, self.ai_task_json())
+            }
+            ("POST", "/v1/import_audio") => match req.body.get("path").and_then(Value::as_str) {
+                Some(path) => match self.import_audio_path(std::path::Path::new(path)) {
+                    Ok(()) => (200, json!({
+                        "ok": true,
+                        "track_id": self.selected_track.map(|t| t.0),
+                        "clip_id": self.selected_clip.map(|c| c.0),
+                    })),
+                    Err(e) => (400, json!({ "error": e })),
+                },
+                None => (400, json!({ "error": "Missing 'path'" })),
+            },
+            ("POST", "/v1/clip/clean" | "/v1/clip/clean/toggle") => {
+                let id = |key: &str| req.body.get(key).and_then(Value::as_u64);
+                let (Some(tid), Some(cid)) = (id("track_id"), id("clip_id")) else {
+                    return (400, json!({ "error": "Missing numeric 'track_id' and 'clip_id'" }));
+                };
+                let name = req.body.get("strength").and_then(Value::as_str).unwrap_or("normal");
+                let res = if req.path.ends_with("/toggle") {
+                    self.toggle_clean_version(TrackId(tid), ClipId(cid))
+                } else if let Some(s) = clean_vocal::CleanStrength::from_name(name) {
+                    self.clean_clip(TrackId(tid), ClipId(cid), s)
+                } else {
+                    return (400, json!({ "error": "'strength' must be light, normal or strong" }));
+                };
+                match res {
+                    Ok(()) => (200, self.ai_task_json()),
+                    Err(e) => (409, json!({ "error": e })),
+                }
+            }
+            ("POST", "/v1/track/vocal_polish") => {
+                let tid = req.body.get("track_id").and_then(Value::as_u64).unwrap_or(0);
+                match self.add_vocal_polish(TrackId(tid)) {
+                    Ok(()) => (200, json!({ "ok": true })),
+                    Err(e) => (409, json!({ "error": e })),
+                }
+            }
+            ("POST", "/v1/view") => {
+                let tab = match req.body.get("tab").and_then(Value::as_str) {
+                    Some("piano_roll") => DrawerTab::PianoRoll,
+                    Some("automation") => DrawerTab::Automation,
+                    Some("instrument") => DrawerTab::Instrument,
+                    Some("mixer") => DrawerTab::Mixer,
+                    _ => return (400, json!({ "error": "'tab' must be piano_roll, automation, instrument or mixer" })),
+                };
+                self.drawer_open = true;
+                let _ = self.update(Message::SelectDrawerTab(tab));
+                (200, json!({ "ok": true }))
+            }
+            ("POST", "/v1/group/mix") => {
+                let name = req.body.get("group").and_then(Value::as_str).unwrap_or_default();
+                let before = self.project.clone();
+                let Some(g) = self.project.groups.iter_mut().find(|g| g.name == name) else {
+                    return (404, json!({ "error": "Group not found. Create one by setting 'group' in /v1/track/mix" }));
+                };
+                if let Some(v) = req.body.get("gain_db").and_then(Value::as_f64) {
+                    g.gain_db = (v as f32).clamp(-48.0, 6.0);
+                }
+                if let Some(m) = req.body.get("muted").and_then(Value::as_bool) {
+                    g.muted = m;
+                }
+                let reply = json!({ "ok": true, "group": g.name, "gain_db": g.gain_db, "muted": g.muted });
+                self.commit_edit("Agent Group Mix", before);
+                (200, reply)
+            }
+            ("POST", "/v1/track/freeze") => {
+                let tid = req.body.get("track_id").and_then(Value::as_u64).unwrap_or(0);
+                match self.toggle_freeze(TrackId(tid)) {
+                    Ok(()) => (200, self.ai_task_json()),
+                    Err(e) => (409, json!({ "error": e })),
+                }
+            }
+            ("POST", "/v1/project/share_copy") => match req.body.get("path").and_then(Value::as_str) {
+                Some(path) => match self.save_sharing_copy(PathBuf::from(path)) {
+                    Ok(()) => (200, self.ai_task_json()),
+                    Err(e) => (409, json!({ "error": e })),
+                },
+                None => (400, json!({ "error": "Missing 'path'" })),
+            },
+            ("POST", "/v1/clip/separate") => {
+                let id = |key: &str| req.body.get(key).and_then(Value::as_u64);
+                let (Some(tid), Some(cid)) = (id("track_id"), id("clip_id")) else {
+                    return (400, json!({ "error": "Missing numeric 'track_id' and 'clip_id'" }));
+                };
+                let two = req.body.get("parts").and_then(Value::as_u64).unwrap_or(2) != 4;
+                match self.separate_clip_stems(TrackId(tid), ClipId(cid), two) {
+                    Ok(()) => (200, self.ai_task_json()),
+                    Err(e) => (409, json!({ "error": e })),
+                }
+            }
             ("POST", "/v1/export/cancel") => {
                 self.cancel_export();
                 (200, json!({ "ok": true, "was_running": self.export_job.is_some() }))
@@ -220,6 +314,9 @@ impl TaktApp {
                     "pan": t.strip.pan,
                     "muted": t.strip.muted,
                     "solo": t.solo,
+                    "reverb_send": t.strip.sends[0],
+                    "delay_send": t.strip.sends[1],
+                    "group": t.strip.group.and_then(|id| self.project.groups.iter().find(|g| g.id == id)).map(|g| &g.name),
                     "locked": t.locked,
                     "instrument": inst,
                     "effects": effects,
@@ -399,7 +496,7 @@ impl TaktApp {
         let unlocking = body.get("locked").and_then(Value::as_bool) == Some(false);
         if self.project.tracks[idx].locked && !unlocking {
             // Allow mute/solo toggle even when locked? Respect strict lock semantics for edits.
-            if body.get("gain_db").is_some() || body.get("pan").is_some() || body.get("name").is_some() {
+            if ["gain_db", "pan", "reverb_send", "delay_send", "group"].iter().any(|k| body.get(k).is_some()) || body.get("name").is_some() {
                 return (423, json!({ "error": "Track is locked — pass locked:false to unlock first" }));
             }
         }
@@ -422,6 +519,20 @@ impl TaktApp {
         }
         if let Some(nm) = body.get("name").and_then(Value::as_str) {
             t.name = nm.to_string();
+        }
+        for (i, key) in ["reverb_send", "delay_send"].into_iter().enumerate() {
+            if let Some(v) = body.get(key).and_then(Value::as_f64) {
+                self.project.tracks[idx].strip.sends[i] = (v as f32).clamp(0.0, 1.0);
+                self.ensure_shared_fx();
+            }
+        }
+        match body.get("group") {
+            Some(Value::Null) => self.project.tracks[idx].strip.group = None,
+            Some(Value::String(name)) => {
+                let id = self.group_named(name);
+                self.project.tracks[idx].strip.group = Some(id);
+            }
+            _ => {}
         }
         self.sync_drafts();
         self.commit_edit("Agent Mix", before);
@@ -565,7 +676,7 @@ impl TaktApp {
         let Some(val) = body.get("value").and_then(Value::as_f64) else {
             return (400, json!({ "error": "Missing numeric 'value'" }));
         };
-        let on_master = self.project.master.effects.iter().any(|d| d.id == did);
+        let on_master = self.project.master.effects.iter().chain(&self.project.shared_fx).any(|d| d.id == did);
         if !on_master && self.track_of_device(did).is_none() {
             return (404, json!({ "error": "Device not found" }));
         }

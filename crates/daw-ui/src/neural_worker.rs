@@ -12,6 +12,7 @@ use std::process::Command;
 
 const STEM_ORDER: &[(&str, &str)] = &[
     ("vocals", "Vocals"),
+    ("instrumental", "Instrumental"),
     ("drums", "Drums"),
     ("bass", "Bass"),
     ("other", "Other"),
@@ -56,10 +57,87 @@ pub(crate) fn resolve_worker(cfg: &config::AppConfig) -> Option<PathBuf> {
             }
         }
     }
-    None
+    let own = own_env_dir();
+    own_python(&own).is_file().then(|| own.join(OWN_WORKER))
+}
+
+const OWN_WORKER: &str = "anti-logic-worker.py";
+/// The worker ships inside the program, so the two always match.
+const WORKER_SOURCE: &str = include_str!("../../../scripts/anti-logic-worker.py");
+
+/// Where the in-app installer puts the separation engine: one folder, easy to remove.
+pub(crate) fn own_env_dir() -> PathBuf {
+    project_io::default_autosave_dir().with_file_name("neural")
+}
+
+fn own_python(env: &Path) -> PathBuf {
+    if cfg!(windows) { env.join("venv/Scripts/python.exe") } else { env.join("venv/bin/python") }
+}
+
+pub(crate) fn separation_available(cfg: &config::AppConfig) -> bool {
+    let own = own_env_dir();
+    match resolve_worker(cfg) {
+        Some(w) if w.starts_with(&own) => own.join("ready").is_file(),
+        found => found.is_some(),
+    }
+}
+
+/// Create the Python environment, download the packages and the model.
+fn install_separation(state: &ai_task::TaskState) -> Result<(), String> {
+    let env = own_env_dir();
+    std::fs::create_dir_all(&env).map_err(|e| format!("Could not create {}: {e}", env.display()))?;
+    let _ = std::fs::remove_file(env.join("ready"));
+    let has = |prog: &str| Command::new(prog).arg("--version").output().is_ok_and(|o| o.status.success());
+    let uv = has("uv");
+    let python = own_python(&env);
+
+    state.set(0.02, "Preparing");
+    if !python.is_file() {
+        let mut cmd = if uv {
+            let mut c = Command::new("uv");
+            c.args(["venv", "--python", "3.12"]);
+            c
+        } else {
+            let sys = if cfg!(windows) { "python" } else { "python3" };
+            if !has(sys) {
+                return Err("Python is needed once for this. Install Python 3.12 (or 'uv') and try again".into());
+            }
+            let mut c = Command::new(sys);
+            c.args(["-m", "venv"]);
+            c
+        };
+        ai_task::run_command(cmd.arg(env.join("venv")), state, 0.02, 0.05)?;
+    }
+
+    state.set(0.05, "Downloading about 3 GB");
+    let mut cmd = if uv {
+        let mut c = Command::new("uv");
+        c.args(["pip", "install", "--python"]).arg(&python);
+        if cfg!(windows) {
+            c.arg("--torch-backend=auto"); // the default Windows build cannot use the GPU
+        }
+        c
+    } else {
+        let mut c = Command::new(&python);
+        c.args(["-m", "pip", "install", "--disable-pip-version-check"]);
+        c
+    };
+    ai_task::run_command(cmd.args(["torch", "torchaudio", "demucs", "soundfile"]), state, 0.05, 0.85)?;
+
+    state.set(0.85, "Downloading the separation model");
+    let mut cmd = build_worker_command(&env.join(OWN_WORKER));
+    ai_task::run_command(cmd.arg("setup"), state, 0.85, 1.0)?;
+    std::fs::write(env.join("ready"), b"1").map_err(|e| e.to_string())
 }
 
 fn build_worker_command(worker: &Path) -> Command {
+    let own = own_env_dir();
+    if worker.starts_with(&own) {
+        let _ = std::fs::write(worker, WORKER_SOURCE);
+        let mut cmd = Command::new(own_python(&own));
+        cmd.arg(worker).env("TORCH_HOME", own.join("models")).env("HF_HOME", own.join("models")).env("PYTHONNOUSERSITE", "1");
+        return cmd;
+    }
     if worker
         .extension()
         .and_then(|e| e.to_str())
@@ -85,6 +163,8 @@ pub(crate) fn run_stem_split_into_cache(
     session_dir: &Path,
     job_id: &str,
     model_hint: Option<&Path>,
+    two_stems: bool,
+    state: &ai_task::TaskState,
 ) -> Result<Vec<StemOutput>, String> {
     let rel_dir = format!("{}/{}", project_io::NEURAL_CACHE_DIR, job_id);
     let out_dir = session_dir.join(&rel_dir);
@@ -100,17 +180,10 @@ pub(crate) fn run_stem_split_into_cache(
     if let Some(m) = model_hint {
         cmd.arg("--model").arg(m);
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to launch neural worker {}: {e}", worker.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "Neural worker stem-split failed ({}): {}",
-            output.status,
-            stderr.trim()
-        ));
+    if two_stems {
+        cmd.arg("--two-stems");
     }
+    ai_task::run_command(&mut cmd, state, 0.0, 0.97)?;
 
     let mut stems = Vec::new();
     for &(stem_key, stem_label) in STEM_ORDER {
@@ -230,100 +303,76 @@ impl TaktApp {
             .map(|m| m.file_path.clone())
     }
 
-    pub(crate) fn separate_clip_stems(&mut self, tid: TrackId, cid: ClipId) {
-        self.clip_menu = None;
-        let Some(worker) = resolve_worker(&self.app_config) else {
-            self.notice = "No neural worker configured — set one in Prefs -> Neural Models (see docs/neural-worker.md)".into();
-            return;
-        };
-        let (clip_name, start_tick, src_path) = match self.resolve_audio_clip_source(tid, cid) {
-            Ok(v) => v,
-            Err(e) => {
-                self.notice = format!("Stem split unavailable: {e}");
-                return;
-            }
-        };
-        if self.project_folder.is_none() {
-            match project_io::create_session_dir(&self.project.name) {
-                Ok(dir) => self.project_folder = Some(dir),
-                Err(e) => {
-                    self.notice = format!("Stem split unavailable: {e}");
-                    return;
-                }
-            }
+    pub(crate) fn install_separation_engine(&mut self) {
+        let res = self.start_ai_task("Setting up separation".into(), ai_task::TaskTarget::Install, |state| {
+            install_separation(state).map(|()| ai_task::TaskDone::Installed)
+        });
+        if let Err(e) = res {
+            self.notice = e;
         }
-        let Some(session_dir) = self.project_folder.clone() else {
-            return;
-        };
-        let job_id = format!("stems_c{}_{}", cid.0, start_tick.0);
-        let hint = self.find_installed_model_hint("demucs");
-        let stems = match run_stem_split_into_cache(&worker, &src_path, &session_dir, &job_id, hint.as_deref()) {
-            Ok(s) => s,
-            Err(e) => {
-                self.notice = e;
-                return;
-            }
-        };
+    }
 
-        let before = self.project.clone();
-        let mut added = 0usize;
-        for stem in stems {
-            let Ok(dec) = audio_files::decode_audio_file(&stem.full_path, self.sample_rate) else {
-                continue;
-            };
-            let frames = dec.buffer.len() as u64;
-            let aid = self.ids.asset();
-            let new_tid = self.ids.track();
-            let new_cid = self.ids.clip();
-            let color_index = (self.project.tracks.len() % 8) as u8;
-            self.project.assets.push(Asset {
-                id: aid,
-                location: AssetLocation::Project { path: stem.rel_path },
-                kind: AssetKind::Audio {
-                    sample_rate: self.sample_rate,
-                    frames,
-                },
-            });
-            self.audio_assets.insert(aid, dec.buffer);
-            self.peaks.insert(aid, dec.peaks);
-            self.project.tracks.push(Track {
-                id: new_tid,
-                name: format!("{} · {}", clip_name, stem.label),
-                strip: daw_core::ChannelStrip::default(),
-                solo: false,
-                instrument: None,
-                clips: vec![Clip::Audio {
-                    id: new_cid,
-                    name: stem.label,
-                    start: start_tick,
-                    asset: aid,
-                    source_offset: 0,
-                    source_length: frames,
-                    fade_in_ticks: Tick::ZERO,
-                    fade_out_ticks: Tick::ZERO,
-                    fade_in_curve: AutomationCurve::Linear,
-                    fade_out_curve: AutomationCurve::Linear,
-                    loop_enabled: false,
-                    gain_db: 0.0,
-                    automation: Vec::new(),
-                    reversed: false,
-                }],
-                automation: Vec::new(),
-                color_index,
-                locked: false,
-            });
-            added += 1;
+    /// Split an audio clip into voice + music, or into voice, drums, bass and the rest.
+    pub(crate) fn separate_clip_stems(&mut self, tid: TrackId, cid: ClipId, two_stems: bool) -> Result<(), String> {
+        self.clip_menu = None;
+        if !separation_available(&self.app_config) {
+            self.settings_tab = SettingsTab::Neural;
+            self.settings_open = true;
+            self.kb.enabled = false;
+            return Err("Separation needs a one-time setup. Press Install below.".into());
         }
-        if added == 0 {
-            self.notice = "Stem split produced no decodable WAV stems".into();
-            return;
+        let worker = resolve_worker(&self.app_config).ok_or("Separation is not set up")?;
+        let clip = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.id == tid)
+            .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+            .cloned()
+            .ok_or("Clip not found")?;
+        let Clip::Audio { name, asset, .. } = &clip else {
+            return Err("Select an audio clip first".into());
+        };
+        let audio = self.audio_assets.get(asset).cloned().ok_or("The clip's audio file is missing")?;
+        if self.project_folder.is_none() {
+            self.project_folder = Some(project_io::create_session_dir(&self.project.name)?);
         }
-        self.sync_drafts();
-        self.commit_edit("Separate Stems (neural_cache)", before);
-        self.invalidate_timeline();
-        self.notice = format!(
-            "Added {added} cached stem track(s) in neural_cache/ (packed inside .alo v2)"
-        );
+        let session_dir = self.project_folder.clone().ok_or("Project has no working folder")?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let job_id = format!("stems_c{}_{stamp}", cid.0);
+        let job_dir = session_dir.join(project_io::NEURAL_CACHE_DIR).join(&job_id);
+        let hint = self.find_installed_model_hint("demucs");
+        let sr = self.sample_rate;
+        let title = format!("Separating {name}");
+        let target = ai_task::TaskTarget::Stems {
+            track: tid,
+            clip: Box::new(clip.clone()),
+            session_dir: session_dir.clone(),
+            job_dir: job_dir.clone(),
+        };
+        self.start_ai_task(title, target, move |state| {
+            // Hand over what is heard (any file type, project sample rate): the parts then line up.
+            let input = job_dir.join("input.tmp");
+            audio_files::write_stereo_wav_f32(&input, &audio.left, &audio.right, sr)?;
+            let res = run_stem_split_into_cache(
+                &worker, &input, &session_dir, &job_id, hint.as_deref(), two_stems, state,
+            );
+            let _ = std::fs::remove_file(&input);
+            state.set(0.98, "Loading the parts");
+            let stems = res?
+                .into_iter()
+                .map(|out| {
+                    let audio = audio_files::decode_audio_file(&out.full_path, sr)?;
+                    Ok(ai_task::DecodedStem { out, audio })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if state.is_cancelled() {
+                return Err(ai_task::CANCELLED.into());
+            }
+            Ok(ai_task::TaskDone::Stems(stems))
+        })
     }
 
     pub(crate) fn extract_poly_midi(&mut self, tid: TrackId, cid: ClipId) {
@@ -429,7 +478,7 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let stems = run_stem_split_into_cache(&worker, &input_wav, &src_dir, "stems_test", None).unwrap();
+            let stems = run_stem_split_into_cache(&worker, &input_wav, &src_dir, "stems_test", None, false, &Default::default()).unwrap();
             assert_eq!(stems.len(), 4);
 
             let mut proj = Project::new_starter();

@@ -3,6 +3,7 @@
 //! automation curves, instrument & FX smart controls, CLAP & VST3 hosting, atomic project I/O).
 
 mod agent_api;
+mod ai_task;
 mod agent_bridge;
 mod app_canvas;
 mod app_devices;
@@ -11,6 +12,7 @@ mod app_mic;
 mod app_tracks;
 mod audio_files;
 use app_devices::load_external_plugin;
+mod clean_vocal;
 mod clip_ops;
 mod export_job;
 mod headless;
@@ -18,6 +20,8 @@ mod automation_view;
 mod chords;
 mod clap_browser;
 mod config;
+mod freeze;
+mod mixer;
 mod icons;
 mod keyboard;
 mod keymap;
@@ -187,7 +191,11 @@ struct TaktApp {
     plugin_scan_rx: Option<std::sync::mpsc::Receiver<(Vec<ScannedPlugin>, usize)>>,
     save_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     bounce_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    share_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     export_job: Option<export_job::ExportJob>,
+    track_peaks: HashMap<TrackId, f32>,
+    ai_task: Option<ai_task::AiTask>,
+    last_task_notice: String,
     /// Result of the last export, for the AI Bridge.
     last_export: Option<serde_json::Value>,
     /// Plugin settings as they were when its window opened; formats that do not announce changes.
@@ -389,7 +397,11 @@ impl TaktApp {
             plugin_scan_rx: None,
             save_dialog_rx: None,
             bounce_dialog_rx: None,
+            share_dialog_rx: None,
             export_job: None,
+            track_peaks: HashMap::new(),
+            ai_task: None,
+            last_task_notice: String::new(),
             last_export: None,
             editor_baselines: HashMap::new(),
             agent_bridge: None,
@@ -1009,89 +1021,12 @@ impl TaktApp {
             }
             Message::ImportAudio => {
                 if let Some(src) = rfd::FileDialog::new()
-                    .set_title("Import WAV or FLAC Audio")
-                    .add_filter("Audio", &["wav", "flac", "WAV", "FLAC"])
+                    .set_title("Import Audio")
+                    .add_filter("Audio", &["wav", "flac", "mp3", "m4a", "aac", "ogg", "WAV", "FLAC", "MP3", "M4A"])
                     .pick_file()
                 {
-                    match audio_files::decode_audio_file(&src, self.sample_rate) {
-                        Ok(decoded) => {
-                            let before = self.project.clone();
-                            let aid = self.ids.asset();
-                            if self.project_folder.is_none() {
-                                self.project_folder = project_io::create_session_dir("unsaved").ok();
-                            }
-                            let loc = if let Some(dir) = &self.project_folder {
-                                match project_io::copy_asset_into_project(dir, &src) {
-                                    Ok(rel) => AssetLocation::Project { path: rel },
-                                    Err(e) => {
-                                        self.notice = e;
-                                        return iced::Task::none();
-                                    }
-                                }
-                            } else {
-                                AssetLocation::Project {
-                                    path: format!("assets/{}", src.file_name().unwrap_or_default().to_string_lossy()),
-                                }
-                            };
-                            let frame_len = decoded.buffer.len() as u64;
-                            self.project.assets.push(Asset {
-                                id: aid,
-                                location: loc,
-                                kind: AssetKind::Audio {
-                                    sample_rate: self.sample_rate,
-                                    frames: frame_len,
-                                },
-                            });
-                            self.peaks.insert(aid, decoded.peaks);
-                            self.audio_assets.insert(aid, decoded.buffer);
-
-                            let tid = self.ids.track();
-                            let cid = self.ids.clip();
-                            let name = src
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Audio")
-                                .to_string();
-                            let idx = self.project.tracks.len();
-                            self.project.tracks.push(Track {
-                                id: tid,
-                                name: name.clone(),
-                                strip: Default::default(),
-                                solo: false,
-                                instrument: None,
-                                clips: vec![Clip::Audio {
-                                    id: cid,
-                                    name,
-                                    start: self.current_tick(),
-                                    asset: aid,
-                                    source_offset: 0,
-                                    source_length: frame_len,
-                                    fade_in_ticks: Tick::ZERO,
-                                    fade_out_ticks: Tick::ZERO,
-                                    fade_in_curve: AutomationCurve::Linear,
-                                    fade_out_curve: AutomationCurve::Linear,
-                                    loop_enabled: false,
-                                    gain_db: 0.0,
-                                    automation: Vec::new(),
-                                    reversed: false,
-                                }],
-                                automation: Vec::new(),
-                                color_index: (idx % 6) as u8,
-                                locked: false,
-                            });
-                            self.selected_track = Some(tid);
-                            self.selected_clip = Some(cid);
-                            self.sync_drafts();
-                            self.commit_edit("Import Audio", before);
-                            self.invalidate_timeline();
-                            self.notice = format!(
-                                "Imported {} ({} Hz -> {} Hz)",
-                                src.display(),
-                                decoded.source_sample_rate,
-                                self.sample_rate
-                            );
-                        }
-                        Err(e) => self.notice = format!("Import failed: {e}"),
+                    if let Err(e) = self.import_audio_path(&src) {
+                        self.notice = e;
                     }
                 }
             }
@@ -2218,7 +2153,46 @@ impl TaktApp {
             }
             Message::PickWorkerPath => self.pick_neural_worker(),
             Message::ClearWorkerPath => self.clear_neural_worker(),
-            Message::SeparateClipStems(tid, cid) => self.separate_clip_stems(tid, cid),
+            Message::SeparateClipStems(tid, cid, two_stems) => {
+                if let Err(e) = self.separate_clip_stems(tid, cid, two_stems) {
+                    self.notice = e;
+                }
+            }
+            Message::CleanClip(tid, cid, strength) => {
+                if let Err(e) = self.clean_clip(tid, cid, strength) {
+                    self.notice = e;
+                }
+            }
+            Message::ToggleCleanVersion(tid, cid) => {
+                if let Err(e) = self.toggle_clean_version(tid, cid) {
+                    self.notice = e;
+                }
+            }
+            Message::AddVocalPolish(tid) => {
+                if let Err(e) = self.add_vocal_polish(tid) {
+                    self.notice = e;
+                }
+            }
+            Message::Mixer(msg) => self.update_mixer(msg),
+            Message::ToggleFreeze(tid) => {
+                if let Err(e) = self.toggle_freeze(tid) {
+                    self.notice = e;
+                }
+            }
+            Message::SaveSharingCopy => {
+                let stem = project_file_stem(&self.project.name);
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.share_dialog_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let dlg = rfd::FileDialog::new()
+                        .set_title("Save a Copy for Sharing")
+                        .add_filter("Anti-Logic Project (.alo)", &["alo"])
+                        .set_file_name(format!("{stem}-shared.alo"));
+                    let _ = tx.send(dlg.save_file());
+                });
+            }
+            Message::InstallSeparation => self.install_separation_engine(),
+            Message::CancelAiTask => self.cancel_ai_task(),
             Message::ExtractPolyMidi(tid, cid) => self.extract_poly_midi(tid, cid),
             Message::ConvertClipToMidi(tid, cid) => {
                 self.clip_menu = None;

@@ -13,6 +13,7 @@ pub(crate) enum DrawerTab {
     PianoRoll,
     Automation,
     Instrument,
+    Mixer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,7 +317,16 @@ pub(crate) enum Message {
     DuplicateClip(TrackId, daw_core::ClipId),
     SplitClipAtPlayhead(TrackId, daw_core::ClipId),
     ConvertClipToMidi(TrackId, daw_core::ClipId),
-    SeparateClipStems(TrackId, daw_core::ClipId),
+    /// `true`: voice and instrumental; `false`: voice, drums, bass and other.
+    SeparateClipStems(TrackId, daw_core::ClipId, bool),
+    InstallSeparation,
+    ToggleFreeze(TrackId),
+    Mixer(crate::mixer::MixerMsg),
+    SaveSharingCopy,
+    CleanClip(TrackId, daw_core::ClipId, crate::clean_vocal::CleanStrength),
+    ToggleCleanVersion(TrackId, daw_core::ClipId),
+    AddVocalPolish(TrackId),
+    CancelAiTask,
     ExtractPolyMidi(TrackId, daw_core::ClipId),
     PickWorkerPath,
     ClearWorkerPath,

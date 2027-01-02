@@ -48,6 +48,7 @@ impl TaktApp {
 
     pub(crate) fn compile_and_send_snapshot(&mut self) {
         self.tempo_map = self.project.build_tempo_map();
+        self.unfreeze_edited_tracks();
         let preview_proj;
         let need_iso = self.piano_isolate_notes
             && !self.selected_notes.is_empty()
@@ -99,6 +100,17 @@ impl TaktApp {
             &preview_proj
         } else {
             &self.project
+        };
+        let mut with_recordings;
+        let proj_ref = if proj_ref.frozen_tracks.is_empty() && proj_ref.mix_recording.is_none() {
+            proj_ref
+        } else {
+            with_recordings = proj_ref.clone();
+            let loaded = &self.clap_instances;
+            freeze::use_recordings_where_needed(&mut with_recordings, &self.audio_assets, |_, dev| {
+                !loaded.contains_key(&dev)
+            });
+            &with_recordings
         };
         let snap = Arc::new(ArrangementSnapshot::compile(
             proj_ref,
@@ -1256,6 +1268,12 @@ impl TaktApp {
                         self.peak_l *= 0.85;
                         self.peak_r *= 0.85;
                     }
+                    if self.drawer_open && self.drawer_tab == DrawerTab::Mixer {
+                        for t in &self.project.tracks {
+                            let p = self.track_peaks.entry(t.id).or_default();
+                            *p = a.take_track_peak(t.id).max(*p * 0.85);
+                        }
+                    }
                     let info = a.info();
                     self.status_line = format!(
                         "{} {}kHz/{}f · {} p{}",
@@ -1415,6 +1433,19 @@ impl TaktApp {
                     }
                 }
                 self.poll_export();
+                self.poll_ai_task();
+                if let Some(rx) = &self.share_dialog_rx {
+                    match rx.try_recv() {
+                        Ok(Some(path)) => {
+                            self.share_dialog_rx = None;
+                            if let Err(e) = self.save_sharing_copy(path) {
+                                self.notice = e;
+                            }
+                        }
+                        Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.share_dialog_rx = None,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
                 // Always autosave into internal app data dir (with folder/file context) so startup
                 // always detects unsaved work — including legacy folder projects — with zero stray files.
                 if !self.editor_baselines.is_empty() && self.last_autosave.elapsed() >= Duration::from_secs(20) {

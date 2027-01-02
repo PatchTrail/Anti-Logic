@@ -2,7 +2,6 @@
 
 use crate::audio_files::{BounceReport, EXPORT_CANCELLED, ExportProgress};
 use crate::*;
-use iced::widget::column;
 use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
@@ -173,7 +172,8 @@ impl TaktApp {
         }
     }
 
-    pub(crate) fn export_progress_card(&self) -> Option<Element<'_, Message>> {
+    /// Title, fraction and status line of the running export.
+    pub(crate) fn export_card_data(&self) -> Option<(String, f32, String)> {
         let job = self.export_job.as_ref()?;
         let frac = job.progress.fraction();
         let status = if job.progress.is_cancelled() {
@@ -189,34 +189,6 @@ impl TaktApp {
                 None => format!("{:.0}%", frac * 100.0),
             }
         };
-        let title = crate::timeline::truncate_canvas_text(&format!("Exporting {}", job.file_label()), 230.0, 11.0);
-        let card = container(
-            column![
-                row![
-                    text(title).size(11.0).color(theme::TEXT_PRIMARY).width(Length::Fill),
-                    button(text("Cancel").size(10.5))
-                        .style(theme::btn_control)
-                        .padding([3, 9])
-                        .on_press(Message::CancelExport),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center),
-                iced::widget::progress_bar(0.0..=1.0, frac).girth(Length::Fixed(7.0)),
-                text(status).size(10.5).color(theme::TEXT_SECONDARY),
-            ]
-            .spacing(7),
-        )
-        .padding([10, 12])
-        .width(Length::Fixed(330.0))
-        .style(theme::panel_style);
-        Some(
-            container(card)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Right)
-                .align_y(iced::alignment::Vertical::Bottom)
-                .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 86.0, left: 0.0 })
-                .into(),
-        )
+        Some((format!("Exporting {}", job.file_label()), frac, status))
     }
 }

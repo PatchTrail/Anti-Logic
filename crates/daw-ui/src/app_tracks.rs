@@ -943,6 +943,8 @@ impl TaktApp {
                         pan: orig.strip.pan,
                         muted: orig.strip.muted,
                         effects: new_fx,
+                        sends: orig.strip.sends,
+                        group: orig.strip.group,
                     },
                     solo: false,
                     instrument: new_inst,
@@ -1046,35 +1048,12 @@ impl TaktApp {
             }
             Message::TrackGainChanged(v) => {
                 if let Some(tid) = self.selected_track {
-                    if self.is_track_locked(tid) {
-                        self.notice = "Track is locked — unlock it to adjust volume".into();
-                        return Ok(iced::Task::none());
-                    }
-                    self.undo.begin_group("Track Volume", &self.project);
-                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
-                        t.strip.gain_db = v;
-                    }
-                    if let Some(a) = &mut self.audio {
-                        a.send_param(ParamId::TrackGain(tid), v);
-                    }
-                    self.push_snapshot();
-                    self.grid_cache.clear();
+                    self.set_track_gain(tid, v);
                 }
             }
             Message::TrackPanChanged(v) => {
                 if let Some(tid) = self.selected_track {
-                    if self.is_track_locked(tid) {
-                        self.notice = "Track is locked — unlock it to adjust pan".into();
-                        return Ok(iced::Task::none());
-                    }
-                    self.undo.begin_group("Track Pan", &self.project);
-                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
-                        t.strip.pan = v;
-                    }
-                    if let Some(a) = &mut self.audio {
-                        a.send_param(ParamId::TrackPan(tid), v);
-                    }
-                    self.push_snapshot();
+                    self.set_track_pan(tid, v);
                 }
             }
             Message::ToggleMute(tid) => {
@@ -1236,7 +1215,8 @@ impl TaktApp {
             }
             Message::MasterEffectParamChanged(fx_id, param_id, val) => {
                 self.undo.begin_group("Adjust Master Effect", &self.project);
-                if let Some(fx) = self.project.master.effects.iter_mut().find(|d| d.id == fx_id)
+                let p = &mut self.project;
+                if let Some(fx) = p.master.effects.iter_mut().chain(&mut p.shared_fx).find(|d| d.id == fx_id)
                     && let DeviceKind::BuiltinEffect(ref mut p) = fx.kind
                 {
                     p.set(param_id, val);
@@ -1410,6 +1390,9 @@ impl TaktApp {
                         meta = (t.name.clone(), rgb);
                         break;
                     }
+                }
+                if let Some(tid) = self.track_of_device(dev_id) {
+                    self.unfreeze_track(tid); // changes made in the window should be heard
                 }
                 if let Some(inst) = self.clap_instances.get_mut(&dev_id) {
                     if inst.is_editor_open() {

@@ -96,3 +96,30 @@ pub struct TelemetryMsg {
     pub cpu_load: f32, // 0.0..=1.0+
     pub xruns: u64,
 }
+
+/// Loudest sample per track since the UI last asked. Written by the audio thread without locks.
+pub struct TrackMeters(Vec<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU32)>);
+
+impl TrackMeters {
+    pub(crate) fn new(slots: usize) -> Self {
+        Self((0..slots).map(|_| Default::default()).collect())
+    }
+
+    pub(crate) fn note(&self, slot: usize, track: daw_core::TrackId, peak: f32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some((id, level)) = self.0.get(slot) {
+            id.store(track.0, Relaxed);
+            if peak > f32::from_bits(level.load(Relaxed)) {
+                level.store(peak.to_bits(), Relaxed);
+            }
+        }
+    }
+
+    pub fn take(&self, track: daw_core::TrackId) -> f32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0
+            .iter()
+            .find(|(id, _)| id.load(Relaxed) == track.0)
+            .map_or(0.0, |(_, level)| f32::from_bits(level.swap(0, Relaxed)))
+    }
+}

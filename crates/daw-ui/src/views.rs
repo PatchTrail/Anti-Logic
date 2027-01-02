@@ -4,7 +4,7 @@
 use super::*;
 use iced::widget::column;
 
-fn format_fx_param(val: f32, d: &daw_core::ParamDescriptor) -> String {
+pub(crate) fn format_fx_param(val: f32, d: &daw_core::ParamDescriptor) -> String {
     if !d.enum_labels.is_empty() {
         let idx = (val.round() as usize).min(d.enum_labels.len() - 1);
         d.enum_labels[idx].to_string()
@@ -435,6 +435,7 @@ impl TaktApp {
                             .menu_style(theme::menu_style)
                             .text_size(11)
                             .width(Length::Fill),
+                        row![
                         text(format!(
                             "{} · {} clip(s){}{}",
                             inst_label,
@@ -444,6 +445,16 @@ impl TaktApp {
                         ))
                             .size(9.5)
                             .color(theme::TEXT_MUTED),
+                            space::horizontal(),
+                        with_tooltip(
+                            button(text("Freeze").size(9.5))
+                                .style(theme::btn_tab(self.is_track_frozen(tid)))
+                                .padding([2, 6])
+                                .on_press(Message::ToggleFreeze(tid)),
+                            "Play this track from a recording to save processing power",
+                        ),
+                        ]
+                        .align_y(iced::Alignment::Center),
                     ]
                     .spacing(3),
                 )
@@ -814,6 +825,13 @@ impl TaktApp {
                     Message::SelectDrawerTab(DrawerTab::Instrument),
                     theme::btn_tab(self.drawer_tab == DrawerTab::Instrument),
                 ),
+                icon_label_btn(
+                    IconKind::Mixer,
+                    "Mixer",
+                    if self.drawer_tab == DrawerTab::Mixer { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    Message::SelectDrawerTab(DrawerTab::Mixer),
+                    theme::btn_tab(self.drawer_tab == DrawerTab::Mixer),
+                ),
                 space::horizontal(),
             ]
             .spacing(5)
@@ -975,6 +993,7 @@ impl TaktApp {
                 row![
                     text(match self.drawer_tab {
                         DrawerTab::Automation => "Click = add node · Drag = reshape curve · Right-click = delete node",
+                        DrawerTab::Mixer => "Balance all tracks in one place. Reverb and Delay are shared, so the song sounds like one room",
                         _ => "Edit instrument params, SoundFont presets, or insert/toggle FX",
                     })
                     .size(9.5)
@@ -1479,6 +1498,7 @@ impl TaktApp {
                         }
                     }
                 }
+                DrawerTab::Mixer => self.mixer_view(),
                 DrawerTab::Instrument => {
                     let mut left_col = column![].spacing(6).width(Length::FillPortion(3));
                     if let Some(t) = sel_track
@@ -1872,10 +1892,10 @@ impl TaktApp {
                                         .style(theme::btn_blue)
                                         .padding([5, 10])
                                         .on_press(Message::ConvertClipToMidi(tid, cid)),
-                                    button(text("Separate Stems (Demucs)").size(10.5))
+                                    button(text("Split Vocals / Music").size(10.5))
                                         .style(theme::btn_control)
                                         .padding([5, 10])
-                                        .on_press(Message::SeparateClipStems(tid, cid)),
+                                        .on_press(Message::SeparateClipStems(tid, cid, true)),
                                     button(text("Poly MIDI (Basic Pitch)").size(10.5))
                                         .style(theme::btn_control)
                                         .padding([5, 10])
@@ -1883,6 +1903,37 @@ impl TaktApp {
                                 ]
                                 .spacing(6),
                             );
+                            let version = self.clip_clean_version(tid, cid);
+                            let mut clean_row = row![
+                                text("Clean Vocal").size(11.5).color(theme::TEXT_PRIMARY),
+                            ]
+                            .spacing(6)
+                            .align_y(iced::Alignment::Center);
+                            for s in clean_vocal::CleanStrength::ALL {
+                                let active = version.is_some_and(|(v, on)| on && v.strength_db == s.db());
+                                clean_row = clean_row.push(
+                                    button(text(s.label()).size(10.5))
+                                        .style(theme::btn_tab(active))
+                                        .padding([5, 10])
+                                        .on_press(Message::CleanClip(tid, cid, s)),
+                                );
+                            }
+                            if let Some((_, on)) = version {
+                                clean_row = clean_row.push(
+                                    button(text(if on { "Hear Before" } else { "Hear After" }).size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([5, 10])
+                                        .on_press(Message::ToggleCleanVersion(tid, cid)),
+                                );
+                            }
+                            acard = acard.push(clean_row);
+                            acard = acard.push(with_tooltip(
+                                button(text("Add Vocal Polish").size(10.5))
+                                    .style(theme::btn_control)
+                                    .padding([5, 10])
+                                    .on_press(Message::AddVocalPolish(tid)),
+                                "Adds a low-cut filter, EQ and compressor for a clear, even voice",
+                            ));
                         }
                         left_col = left_col.push(
                             container(acard)
@@ -2568,11 +2619,25 @@ impl TaktApp {
                             .on_press(Message::ConvertClipToMidi(tid, cid)),
                     )
                     .push(
-                        button(text("Separate Stems (Demucs)").size(11.0))
+                        button(text("Clean Vocal (remove noise)").size(11.0))
                             .style(theme::btn_control)
                             .padding([5, 10])
                             .width(Length::Fill)
-                            .on_press(Message::SeparateClipStems(tid, cid)),
+                            .on_press(Message::CleanClip(tid, cid, clean_vocal::CleanStrength::Normal)),
+                    )
+                    .push(
+                        button(text("Split Vocals / Music").size(11.0))
+                            .style(theme::btn_control)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::SeparateClipStems(tid, cid, true)),
+                    )
+                    .push(
+                        button(text("Split Vocals / Drums / Bass / Other").size(11.0))
+                            .style(theme::btn_control)
+                            .padding([5, 10])
+                            .width(Length::Fill)
+                            .on_press(Message::SeparateClipStems(tid, cid, false)),
                     )
                     .push(
                         button(text("Audio → MIDI (Basic Pitch)").size(11.0))
@@ -2733,8 +2798,9 @@ impl TaktApp {
                     container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),
                     item(Some(IconKind::Save), "Save  (Ctrl+S)", Message::SaveProject),
                     item(Some(IconKind::Save), "Save As (.alo)…  (Ctrl+Shift+S)", Message::SaveProjectAs),
+                    item(None, "Save Copy for Sharing…", Message::SaveSharingCopy),
                     container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),
-                    item(Some(IconKind::ImportAudio), "Import Audio (WAV / FLAC)…", Message::ImportAudio),
+                    item(Some(IconKind::ImportAudio), "Import Audio (WAV / MP3 / FLAC)…", Message::ImportAudio),
                     item(None, "Import MIDI (.mid)…", Message::ImportMidiFile),
                     container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),
                     item(Some(IconKind::Bounce), "Export Audio (WAV/MP3/FLAC)…", Message::BounceWav),
@@ -3056,7 +3122,7 @@ impl TaktApp {
             );
         }
 
-        if let Some(card) = self.export_progress_card() {
+        if let Some(card) = self.background_cards() {
             layers = layers.push(card);
         }
 

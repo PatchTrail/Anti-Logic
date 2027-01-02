@@ -1,8 +1,7 @@
 //! Immutable arrangement snapshot compiled on the main/worker thread from `daw_core::Project`.
 //! Swapping a snapshot on the audio thread never resets live DSP state.
 
-use daw_core::{
-    AssetId, AutomationCurve, AutomationLane, ChannelStrip, Clip, ClipId, DeviceId, DeviceKind,
+use daw_core::{Device, AssetId, AutomationCurve, AutomationLane, ChannelStrip, Clip, ClipId, DeviceId, DeviceKind,
     DrumPad, NoteId, ParamId, Project, SynthParams, TempoMap, Tick, TrackId, db_to_linear,
 };
 use std::collections::HashMap;
@@ -160,6 +159,9 @@ pub struct TrackSnapshot {
     pub audible: bool, // false when muted or silenced by another track's solo
     pub gain_db: f32,
     pub pan: f32,
+    /// Volume of the track's group, on top of fader and automation.
+    pub group_gain: f32,
+    pub sends: [f32; 2],
     pub instrument: Option<(DeviceId, bool, InstrumentConfig)>, // (id, bypassed, cfg)
     pub effects: Vec<DeviceConfig>,
     pub events: Vec<ScheduledEvent>,
@@ -180,6 +182,7 @@ pub struct ArrangementSnapshot {
     pub loop_end_sample: u64,
     pub tracks: Vec<TrackSnapshot>,
     pub master: ChannelStrip,
+    pub shared_fx: Vec<Device>,
     pub max_latency_samples: usize,
 }
 
@@ -207,7 +210,27 @@ impl ArrangementSnapshot {
         let mut tracks = Vec::with_capacity(project.tracks.len());
 
         for track in &project.tracks {
-            let audible = !track.strip.muted && (!any_solo || track.solo);
+            // A frozen track plays its recording: its devices rest and only fader and pan stay live.
+            let frozen = project
+                .frozen_tracks
+                .iter()
+                .find(|f| f.active && f.track == track.id)
+                .and_then(|f| audio_assets.get(&f.asset));
+            let resting;
+            let track = if frozen.is_some() {
+                let mut t = track.clone();
+                t.clips.clear();
+                t.automation.retain(|l| matches!(l.target, ParamId::TrackGain(_) | ParamId::TrackPan(_)));
+                for dev in t.instrument.iter_mut().chain(&mut t.strip.effects) {
+                    dev.bypassed = true;
+                }
+                resting = t;
+                &resting
+            } else {
+                track
+            };
+            let group = track.strip.group.and_then(|id| project.groups.iter().find(|g| g.id == id));
+            let audible = !track.strip.muted && (!any_solo || track.solo) && !group.is_some_and(|g| g.muted);
             let mut latency: usize = 0;
 
             let instrument = track.instrument.as_ref().map(|dev| {
@@ -521,6 +544,27 @@ impl ArrangementSnapshot {
                 }
             }
 
+            if let Some(buf) = frozen {
+                audio_clips.push(ScheduledAudioClip {
+                    clip_id: ClipId(0),
+                    start_sample: 0,
+                    end_sample: buf.len() as u64,
+                    orig_start_sample: 0,
+                    orig_start_tick: Tick::ZERO,
+                    overlap_fade_start: None,
+                    fade_in_samples: 0.0,
+                    fade_out_samples: 0.0,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    gain_db: daw_core::FROZEN_HEADROOM_DB,
+                    clip_gain_lane: None,
+                    clip_pan_lane: None,
+                    reversed: false,
+                    source_offset_frames: 0,
+                    buffer: buf.clone(),
+                });
+            }
+
             // Sort NoteOff before NoteOn at identical sample offsets so re-triggers don't eat NoteOn.
             events.sort_by_key(|e| {
                 let order = match e.kind {
@@ -545,6 +589,8 @@ impl ArrangementSnapshot {
                 audible,
                 gain_db: track.strip.gain_db,
                 pan: track.strip.pan,
+                group_gain: group.map_or(1.0, |g| 10.0_f32.powf(g.gain_db.clamp(-96.0, 12.0) / 20.0)),
+                sends: track.strip.sends.map(|s| if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 }),
                 instrument,
                 effects,
                 events,
@@ -569,6 +615,7 @@ impl ArrangementSnapshot {
             loop_end_sample,
             tracks,
             master: project.master.clone(),
+            shared_fx: project.shared_fx.clone(),
             max_latency_samples: max_latency,
         }
     }

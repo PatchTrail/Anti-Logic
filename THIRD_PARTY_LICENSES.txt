@@ -31,7 +31,7 @@ https://creativecommons.org/publicdomain/zero/1.0/
 | `iced` (0.14.0) | MIT | GUI framework (`wgpu`, `canvas`) |
 | `cpal` (0.18.2) | Apache-2.0 | Cross-platform audio I/O (`pipewire`, `realtime-dbus`) |
 | `rtrb` | MIT / Apache-2.0 | Lock-free single-producer single-consumer queues |
-| `symphonia` (0.6.1) | MPL-2.0 | Audio decoding (WAV, FLAC) |
+| `symphonia` (0.6.1) | MPL-2.0 | Audio decoding (WAV, FLAC, MP3, AAC, Ogg Vorbis) |
 | `hound` (3.5.1) | Apache-2.0 | WAV encoding (bounce) |
 | `rubato` (5.2.0) | MIT | Sample-rate conversion (off-thread) |
 | `rustysynth` (fork `rrgmc/rustysynth` @ `234bd0e63ee6243009e5f25810057f23823cb22c`) | MIT | Pure-Rust SoundFont (`.sf2`) synthesizer with SF2 modulator support |
@@ -45,6 +45,9 @@ https://creativecommons.org/publicdomain/zero/1.0/
 | `raw-window-handle` (0.6.2) | MIT / Apache-2.0 / Zlib | Window handle interop for CLAP GUI extension |
 | `midly` (0.5.3) | Unlicense | MIDI file parsing (Phase 0 comparison & MIDI utilities) |
 | `libc` | MIT / Apache-2.0 | POSIX / Linux syscalls (event loop, RT priority check, fds) |
+| `deep_filter` (DeepFilterNet @ `7b14b895`, model included in the program) | MIT / Apache-2.0, (c) 2021 Hendrik Schröter | Clean Vocal noise removal |
+| `tract` (0.21.4) | MIT / Apache-2.0 | Runs the noise removal model on the processor |
+| `ndarray` | MIT / Apache-2.0 | Audio frames for the noise removal model |
 | `tempfile` | MIT / Apache-2.0 | Safe atomic writes and test fixtures |
 
 ## 4. Companion CLAP & VST3 Plugins (Not Bundled)
@@ -53,3 +56,31 @@ Users may install third-party CLAP or VST3 plugins separately (for example from 
 `clap-plugins` group: `surge-xt-clap`, `odin2-synthesizer-clap`, `ob-xf-clap`, `dexed-clap`,
 `dragonfly-reverb-clap`). Plugins retain their own licenses and any authorization checks they
 implement; Anti-Logic adds no DRM or allowlist.
+
+## 5. Vocal & Instrument Separation (Optional, Not Bundled)
+
+When the user presses Install in Prefs, Anti-Logic downloads these from their official sources:
+PyTorch (BSD-3-Clause), Demucs by Meta Platforms (MIT) with its pretrained model, `julius` (MIT),
+`soundfile` (BSD-3-Clause) and their dependencies. They retain their own licenses.
+
+## 6. DeepFilterNet License (MIT)
+
+The MIT License (MIT)
+Copyright (c) 2021 Hendrik Schröter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

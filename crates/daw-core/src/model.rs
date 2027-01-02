@@ -26,6 +26,76 @@ pub struct Project {
     pub assets: Vec<Asset>,
     pub tracks: Vec<Track>,
     pub master: ChannelStrip,
+    /// Recordings that exist both as recorded and with the noise removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clean_versions: Vec<CleanVersion>,
+    /// Tracks recorded to audio, to save processing or for people without the plugins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen_tracks: Vec<FrozenTrack>,
+    /// The finished song, for people without the plugins on the master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_recording: Option<MixRecording>,
+    /// Track groups with a common volume and mute.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<TrackGroup>,
+    /// Effects every track can send to, in the order of `ChannelStrip::sends`: reverb, delay.
+    /// Empty until a track uses one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_fx: Vec<Device>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackGroup {
+    pub id: u32,
+    pub name: String,
+    pub gain_db: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixRecording {
+    /// Recorded `FROZEN_HEADROOM_DB` quieter than the song, from its start.
+    pub asset: AssetId,
+    /// `Project::song_fingerprint` at the time of recording.
+    pub fingerprint: u64,
+}
+
+fn fingerprint(value: &impl Serialize) -> u64 {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+fn forget_plugin_settings<'a>(devices: impl Iterator<Item = &'a mut Device>) {
+    for dev in devices {
+        if let DeviceKind::Clap { state, param_values, .. } = &mut dev.kind {
+            state.clear();
+            param_values.clear();
+        }
+    }
+}
+
+/// Recordings are made this much quieter than the track, so that loud tracks are not clipped.
+pub const FROZEN_HEADROOM_DB: f32 = 24.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrozenTrack {
+    pub track: TrackId,
+    /// Instrument, clips and insert effects as audio from the song's start, before fader and pan.
+    pub asset: AssetId,
+    /// `Project::track_fingerprint` at the time of recording.
+    pub fingerprint: u64,
+    /// Play the recording although the plugins are there.
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanVersion {
+    pub original: AssetId,
+    pub cleaned: AssetId,
+    /// Most noise reduction allowed, in dB.
+    pub strength_db: u8,
 }
 
 fn default_project_name() -> String {
@@ -138,6 +208,11 @@ impl Project {
                 locked: false,
             }],
             master: ChannelStrip::default(),
+            clean_versions: Vec::new(),
+            frozen_tracks: Vec::new(),
+            mix_recording: None,
+            groups: Vec::new(),
+            shared_fx: Vec::new(),
         }
     }
 
@@ -171,7 +246,7 @@ impl Project {
                 }
             }
         }
-        for fx in &self.master.effects {
+        for fx in self.master.effects.iter().chain(&self.shared_fx) {
             g.ensure_above(fx.id.0);
         }
         g
@@ -273,7 +348,7 @@ impl Project {
                 validate_device(fx)?;
             }
         }
-        for fx in &self.master.effects {
+        for fx in self.master.effects.iter().chain(&self.shared_fx) {
             if !seen_devices.insert(fx.id) {
                 return Err(format!("Duplicate device ID {}", fx.id));
             }
@@ -299,6 +374,7 @@ impl Project {
             .iter()
             .flat_map(|t| t.instrument.iter().chain(t.strip.effects.iter()))
             .chain(self.master.effects.iter())
+            .chain(self.shared_fx.iter())
     }
 
     /// Every device in the project: instruments, track inserts and master inserts.
@@ -307,6 +383,7 @@ impl Project {
             .iter_mut()
             .flat_map(|t| t.instrument.iter_mut().chain(t.strip.effects.iter_mut()))
             .chain(self.master.effects.iter_mut())
+            .chain(self.shared_fx.iter_mut())
     }
 
     /// Convert an audio asset and every clip using it to `new_sr` frames, after its samples were
@@ -332,6 +409,39 @@ impl Project {
                 *source_length = ((*source_length as f64 * ratio).round() as u64).max(1);
             }
         }
+    }
+
+    /// Changes whenever the sound of a track before its fader may have changed. Settings made in a
+    /// plugin's own window are not part of it: plugins may store the same settings differently each time.
+    pub fn track_fingerprint(&self, track: TrackId, end: Tick) -> u64 {
+        let Some(mut t) = self.tracks.iter().find(|t| t.id == track).cloned() else {
+            return 0;
+        };
+        t.name.clear();
+        t.solo = false;
+        t.locked = false;
+        t.color_index = 0;
+        t.strip.gain_db = 0.0;
+        t.strip.pan = 0.0;
+        t.strip.muted = false;
+        t.strip.sends = [0.0; 2];
+        t.strip.group = None;
+        t.automation.retain(|l| !matches!(l.target, ParamId::TrackGain(_) | ParamId::TrackPan(_)));
+        forget_plugin_settings(t.instrument.iter_mut().chain(&mut t.strip.effects));
+        fingerprint(&(&t, &self.tempo_map, self.time_sig, end))
+    }
+
+    /// Like `track_fingerprint`, for the finished song including the mixer.
+    pub fn song_fingerprint(&self) -> u64 {
+        let mut p = self.clone();
+        forget_plugin_settings(p.master.effects.iter_mut());
+        for t in &mut p.tracks {
+            t.name.clear();
+            t.locked = false;
+            t.color_index = 0;
+            forget_plugin_settings(t.instrument.iter_mut().chain(&mut t.strip.effects));
+        }
+        fingerprint(&(&p.tracks, &p.master, &p.groups, &p.shared_fx, &p.tempo_map, p.time_sig))
     }
 
     pub fn end_tick(&self, tempo_map: &TempoMap, sample_rate: u32) -> Tick {
@@ -461,6 +571,16 @@ pub struct ChannelStrip {
     pub pan: f32, // -1.0..=1.0
     pub muted: bool,
     pub effects: Vec<Device>,
+    /// How much of the track, 0..=1, goes to the shared reverb and delay (after the fader).
+    #[serde(default, skip_serializing_if = "no_sends")]
+    pub sends: [f32; 2],
+    /// `TrackGroup::id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+}
+
+fn no_sends(sends: &[f32; 2]) -> bool {
+    *sends == [0.0; 2]
 }
 
 impl Default for ChannelStrip {
@@ -470,6 +590,8 @@ impl Default for ChannelStrip {
             pan: 0.0,
             muted: false,
             effects: Vec::new(),
+            sends: [0.0; 2],
+            group: None,
         }
     }
 }

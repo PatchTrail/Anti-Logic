@@ -145,7 +145,7 @@ impl TaktApp {
                 map.insert(fx.id, Self::device_fingerprint(&fx.kind));
             }
         }
-        for fx in &project.master.effects {
+        for fx in project.master.effects.iter().chain(&project.shared_fx) {
             map.insert(fx.id, Self::device_fingerprint(&fx.kind));
         }
         map
@@ -255,7 +255,7 @@ impl TaktApp {
                 }
             }
         }
-        for fx in &self.project.master.effects {
+        for fx in self.project.master.effects.iter().chain(&self.project.shared_fx) {
             if !needs_rebuild(fx) {
                 continue;
             }
@@ -594,7 +594,7 @@ impl TaktApp {
                 }
             }
         }
-        for fx in &self.project.master.effects {
+        for fx in self.project.master.effects.iter().chain(&self.project.shared_fx) {
             match &fx.kind {
                 DeviceKind::BuiltinEffect(p) => {
                     a.install_processor(
@@ -734,7 +734,7 @@ impl TaktApp {
                 }
             }
         }
-        for fx in &self.project.master.effects {
+        for fx in self.project.master.effects.iter().chain(&self.project.shared_fx) {
             if matches!(fx.kind, DeviceKind::Clap { .. })
                 && !self.clap_instances.contains_key(&fx.id)
             {

@@ -10,7 +10,7 @@ use crate::dsp_fx::BuiltinEffectDsp;
 use crate::dsp_synth::SubtractiveSynth;
 use crate::messages::{
     EngineCommand, ExternalAudioProcessor, LiveMidiMsg, LiveProcessorPayload, RetiredItem,
-    TelemetryMsg, TransportCmd,
+    TelemetryMsg, TrackMeters, TransportCmd,
 };
 use crate::smoothing::SmoothedParam;
 use crate::snapshot::{ArrangementSnapshot, InstrumentConfig, ScheduledEventKind};
@@ -234,11 +234,10 @@ struct TrackRuntime {
     pan_smooth: SmoothedParam,
     live_gain_override: Option<f32>,
     live_pan_override: Option<f32>,
+    send_smooth: [SmoothedParam; 2],
     pdc_l: Vec<f32>,
     pdc_r: Vec<f32>,
     pdc_write: usize,
-    peak_l: f32,
-    peak_r: f32,
 }
 
 impl TrackRuntime {
@@ -249,11 +248,10 @@ impl TrackRuntime {
             pan_smooth: SmoothedParam::new(0.0, 12.0, sample_rate),
             live_gain_override: None,
             live_pan_override: None,
+            send_smooth: [0.0; 2].map(|v| SmoothedParam::new(v, 12.0, sample_rate)),
             pdc_l: vec![0.0; MAX_PDC_FRAMES],
             pdc_r: vec![0.0; MAX_PDC_FRAMES],
             pdc_write: 0,
-            peak_l: 0.0,
-            peak_r: 0.0,
         }
     }
 
@@ -294,6 +292,9 @@ pub struct AudioEngine {
     track_buf_l: [f32; MAX_CHUNK_FRAMES],
     track_buf_r: [f32; MAX_CHUNK_FRAMES],
     mix_buf_l: [f32; MAX_CHUNK_FRAMES],
+    /// What the tracks send to each shared effect.
+    send_bufs: [[[f32; MAX_CHUNK_FRAMES]; 2]; 2],
+    track_meters: Arc<TrackMeters>,
     mix_buf_r: [f32; MAX_CHUNK_FRAMES],
     sf_tmp_l: [f32; MAX_CHUNK_FRAMES],
     sf_tmp_r: [f32; MAX_CHUNK_FRAMES],
@@ -358,6 +359,8 @@ impl AudioEngine {
             track_buf_l: [0.0; MAX_CHUNK_FRAMES],
             track_buf_r: [0.0; MAX_CHUNK_FRAMES],
             mix_buf_l: [0.0; MAX_CHUNK_FRAMES],
+            send_bufs: [[[0.0; MAX_CHUNK_FRAMES]; 2]; 2],
+            track_meters: Arc::new(TrackMeters::new(MAX_TRACK_SLOTS)),
             mix_buf_r: [0.0; MAX_CHUNK_FRAMES],
             sf_tmp_l: [0.0; MAX_CHUNK_FRAMES],
             sf_tmp_r: [0.0; MAX_CHUNK_FRAMES],
@@ -373,6 +376,10 @@ impl AudioEngine {
         }
     }
 
+    pub fn track_meters(&self) -> Arc<TrackMeters> {
+        self.track_meters.clone()
+    }
+
     /// Attach a lock-free reusable monitor ring before moving the engine onto the audio thread.
     pub fn set_monitor_ring(&mut self, ring: Arc<MonitorRing>) {
         self.monitor_ring = Some(ring);
@@ -382,7 +389,7 @@ impl AudioEngine {
     /// Call before sending a snapshot in offline/test mode, or call `prepare_for_snapshot_off_rt`.
     pub fn prepare_devices_for_snapshot(&mut self, snap: &ArrangementSnapshot) {
         for t in &snap.tracks {
-            self.ensure_track_rt(t.id, t.gain_db, t.pan);
+            self.ensure_track_rt(t.id, t.gain_db, t.pan, t.group_gain);
             if let Some((dev_id, _, cfg)) = &t.instrument {
                 self.ensure_instrument_slot(*dev_id, cfg);
             }
@@ -392,7 +399,7 @@ impl AudioEngine {
                 }
             }
         }
-        for fx in &snap.master.effects {
+        for fx in snap.master.effects.iter().chain(&snap.shared_fx) {
             if let DeviceKind::BuiltinEffect(params) = fx.kind {
                 self.ensure_effect_slot(fx.id, params);
             }
@@ -420,7 +427,14 @@ impl AudioEngine {
 
     pub fn set_snapshot_direct(&mut self, snap: Arc<ArrangementSnapshot>) {
         self.prepare_devices_for_snapshot(&snap);
+        let (gain, pan) = (if snap.master.muted { 0.0 } else { db_to_linear(snap.master.gain_db) }, snap.master.pan);
+        let first = self.snapshot.is_none();
         self.install_snapshot_rt(snap);
+        if first {
+            // Start at the song's own level instead of gliding there from full volume.
+            self.master_gain.snap(gain);
+            self.master_pan.snap(pan);
+        }
     }
 
     pub fn install_processor_direct(&mut self, device_id: DeviceId, payload: LiveProcessorPayload) {
@@ -581,7 +595,7 @@ impl AudioEngine {
                 rt.live_gain_override = None;
                 rt.live_pan_override = None;
             }
-            self.update_track_rt_targets(t.id, t.gain_db, t.pan);
+            self.update_track_rt_targets(t.id, t.gain_db, t.pan, t.group_gain);
             if let Some((dev_id, _, cfg)) = &t.instrument
                 && let Some(slot) = self.find_device_slot_mut(*dev_id)
                 && let Some(dsp) = &mut slot.dsp
@@ -645,7 +659,7 @@ impl AudioEngine {
                 }
             }
         }
-        for fx in &new_snap.master.effects {
+        for fx in new_snap.master.effects.iter().chain(&new_snap.shared_fx) {
             if let DeviceKind::BuiltinEffect(params) = fx.kind
                 && let Some(slot) = self.find_device_slot_mut(fx.id)
                 && let Some(DeviceDsp::Effect(e)) = &mut slot.dsp
@@ -677,8 +691,6 @@ impl AudioEngine {
             {
                 rt.track_id = None;
                 rt.reset_pdc();
-                rt.peak_l = 0.0;
-                rt.peak_r = 0.0;
             }
         }
         for i in 0..self.device_slots.len() {
@@ -689,7 +701,7 @@ impl AudioEngine {
                 s.tracks.iter().any(|t| {
                     t.instrument.as_ref().is_some_and(|(id, _, _)| *id == did)
                         || t.effects.iter().any(|fx| fx.id == did)
-                }) || s.master.effects.iter().any(|fx| fx.id == did)
+                }) || s.master.effects.iter().chain(&s.shared_fx).any(|fx| fx.id == did)
             });
             if !still_used {
                 self.device_slots[i].device_id = None;
@@ -775,27 +787,27 @@ impl AudioEngine {
         None
     }
 
-    fn ensure_track_rt(&mut self, track_id: TrackId, gain_db: f32, pan: f32) {
+    fn ensure_track_rt(&mut self, track_id: TrackId, gain_db: f32, pan: f32, group_gain: f32) {
         if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track_id)) {
-            rt.gain_smooth.set_target(db_to_linear(gain_db));
+            rt.gain_smooth.set_target(db_to_linear(gain_db) * group_gain);
             rt.pan_smooth.set_target(pan);
             return;
         }
         if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id.is_none()) {
             rt.track_id = Some(track_id);
-            rt.gain_smooth.snap(db_to_linear(gain_db));
+            rt.gain_smooth.snap(db_to_linear(gain_db) * group_gain);
             rt.pan_smooth.snap(pan);
             rt.reset_pdc();
         }
     }
 
-    fn update_track_rt_targets(&mut self, track_id: TrackId, gain_db: f32, pan: f32) {
+    fn update_track_rt_targets(&mut self, track_id: TrackId, gain_db: f32, pan: f32, group_gain: f32) {
         if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track_id)) {
-            rt.gain_smooth.set_target(db_to_linear(gain_db));
+            rt.gain_smooth.set_target(db_to_linear(gain_db) * group_gain);
             rt.pan_smooth.set_target(pan);
         } else if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id.is_none()) {
             rt.track_id = Some(track_id);
-            rt.gain_smooth.snap(db_to_linear(gain_db));
+            rt.gain_smooth.snap(db_to_linear(gain_db) * group_gain);
             rt.pan_smooth.snap(pan);
             rt.reset_pdc();
         }
@@ -1153,6 +1165,9 @@ impl AudioEngine {
             let cur_pos = self.playhead;
             self.mix_buf_l[..frames].fill(0.0);
             self.mix_buf_r[..frames].fill(0.0);
+            for ch in self.send_bufs.iter_mut().flatten() {
+                ch[..frames].fill(0.0);
+            }
 
             // Clone Arc cheaply? Avoid atomic refcount bounce only minimally — Arc::clone is wait-free!
             // Even better: borrow via temporary Option::take to eliminate even Arc refcount ops!
@@ -1477,7 +1492,9 @@ impl AudioEngine {
                         0.0
                     };
                     let target_pan = auto_pan.unwrap_or(track.pan);
-                    if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(track.id)) {
+                    if let Some((slot, rt)) =
+                        self.track_rt.iter_mut().enumerate().find(|(_, r)| r.track_id == Some(track.id))
+                    {
                         let g_tgt = if !audible {
                             0.0
                         } else if let Some(ag) = auto_gain_db {
@@ -1490,8 +1507,11 @@ impl AudioEngine {
                         } else {
                             rt.live_pan_override.unwrap_or(target_pan)
                         };
-                        rt.gain_smooth.set_target(g_tgt);
+                        rt.gain_smooth.set_target(g_tgt * track.group_gain);
                         rt.pan_smooth.set_target(p_tgt);
+                        for (s, amount) in rt.send_smooth.iter_mut().zip(track.sends) {
+                            s.set_target(amount);
+                        }
                         let mut tp_l = 0.0f32;
                         let mut tp_r = 0.0f32;
                         for i in 0..frames {
@@ -1514,9 +1534,29 @@ impl AudioEngine {
                             tp_r = tp_r.max(sr.abs());
                             self.mix_buf_l[i] += sl;
                             self.mix_buf_r[i] += sr;
+                            for (buf, s) in self.send_bufs.iter_mut().zip(&mut rt.send_smooth) {
+                                let amount = s.next();
+                                buf[0][i] += sl * amount;
+                                buf[1][i] += sr * amount;
+                            }
                         }
-                        rt.peak_l = tp_l;
-                        rt.peak_r = tp_r;
+                        self.track_meters.note(slot, track.id, tp_l.max(tp_r));
+                    }
+                }
+
+                // 6b. Shared effects add their wet sound to the mix.
+                for (fx, [bl, br]) in snap.shared_fx.iter().zip(&mut self.send_bufs) {
+                    if fx.bypassed {
+                        continue;
+                    }
+                    if let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id))
+                        && let Some(DeviceDsp::Effect(e)) = &mut slot.dsp
+                    {
+                        e.process(&mut bl[..frames], &mut br[..frames], self.sample_rate_f);
+                        for i in 0..frames {
+                            self.mix_buf_l[i] += bl[i];
+                            self.mix_buf_r[i] += br[i];
+                        }
                     }
                 }
 
@@ -1669,6 +1709,61 @@ mod tests {
     use super::*;
     use daw_core::{Clip, MidiNote, Project, TempoEvent, Tick};
     use std::collections::HashMap;
+
+    #[test]
+    fn groups_scale_and_mute_and_sends_reach_the_shared_effect() {
+        let mut p = Project::new_starter();
+        p.tracks.truncate(1);
+        if let Clip::Midi { notes, .. } = &mut p.tracks[0].clips[0] {
+            notes.clear();
+            notes.push(MidiNote { id: daw_core::NoteId(900), pitch: 60, start: Tick(0), length: Tick(480), velocity: 100, muted: false });
+        }
+        let render = |p: &Project| {
+            let snap = Arc::new(ArrangementSnapshot::compile(p, 48_000, &HashMap::new(), &HashMap::new()));
+            let mut e = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+            e.set_snapshot_direct(snap);
+            e.set_playing(true);
+            let mut out = vec![0.0; 96_000];
+            for block in out.chunks_mut(512) {
+                e.process_interleaved(block, 2);
+            }
+            let meter = e.track_meters().take(p.tracks[0].id);
+            (out, meter)
+        };
+        let peak = |v: &[f32]| v.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        let (plain, meter) = render(&p);
+        assert!((meter - peak(&plain)).abs() < 0.02, "meter {meter} vs {}", peak(&plain));
+
+        p.master.gain_db = -20.0;
+        let (quiet, _) = render(&p);
+        assert!(plain.iter().zip(&quiet).all(|(a, b)| (a * 0.1 - b).abs() < 1e-5), "master starts too loud");
+        p.master.gain_db = 0.0;
+
+        p.groups.push(daw_core::TrackGroup { id: 1, name: "Band".into(), gain_db: -20.0, muted: false });
+        p.tracks[0].strip.group = Some(1);
+        let (grouped, _) = render(&p);
+        assert!(plain.iter().zip(&grouped).all(|(a, b)| (a * 0.1 - b).abs() < 1e-5));
+        p.groups[0].muted = true;
+        assert_eq!(peak(&render(&p).0), 0.0);
+        p.groups.clear(); // a deleted group changes nothing
+
+        p.shared_fx = [
+            daw_core::EffectParams::Reverb { room_size: 0.8, damping: 0.3, mix: 1.0 },
+            daw_core::EffectParams::Delay { time_ms: 200.0, feedback: 0.3, mix: 1.0 },
+        ]
+        .into_iter()
+        .zip([910, 911])
+        .map(|(fx, id)| daw_core::Device { id: DeviceId(id), bypassed: false, kind: DeviceKind::BuiltinEffect(fx) })
+        .collect();
+        assert_eq!(render(&p).0, plain, "nothing is sent yet");
+        for i in 0..2 {
+            p.tracks[0].strip.sends = [0.0; 2];
+            p.tracks[0].strip.sends[i] = 0.5;
+            let (wet, _) = render(&p);
+            let diff: Vec<f32> = wet.iter().zip(&plain).map(|(a, b)| a - b).collect();
+            assert!(peak(&diff) > 1e-3, "send {i} is silent");
+        }
+    }
 
     #[test]
     fn multi_block_size_renders_match_exactly() {

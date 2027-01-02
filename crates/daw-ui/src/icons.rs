@@ -29,6 +29,7 @@ pub enum IconKind {
     PianoRoll,
     Automation,
     SmartControls,
+    Mixer,
     ZoomIn,
     ZoomOut,
     Drawer,
@@ -291,6 +292,12 @@ pub fn draw_icon(frame: &mut Frame, kind: IconKind, origin: Point, s: f32, color
             ] {
                 frame.stroke(&Path::circle(p(cx, cy), 0.19 * s), st(0.085));
                 frame.stroke(&Path::line(p(cx, cy), p(hx, hy)), st(0.085));
+            }
+        }
+        IconKind::Mixer => {
+            for (x, knob) in [(0.24, 0.62), (0.50, 0.34), (0.76, 0.52)] {
+                frame.stroke(&Path::line(p(x, 0.16), p(x, 0.84)), st(0.07));
+                frame.stroke(&Path::line(p(x - 0.10, knob), p(x + 0.10, knob)), st(0.14));
             }
         }
         IconKind::ZoomIn => {
