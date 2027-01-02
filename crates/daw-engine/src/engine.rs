@@ -347,6 +347,8 @@ struct ChunkRenderer<'a> {
     pos: u64,
     is_playing: bool,
     tempo_bpm: f64,
+    /// Song position in quarter notes.
+    beat: f64,
     time_sig: (u16, u16),
     sample_rate: f32,
     overlap_fade: f32,
@@ -382,6 +384,7 @@ impl ChunkRenderer<'_> {
                 }
                 DeviceDsp::External(ext) => {
                     ext.set_time_signature(self.time_sig.0, self.time_sig.1);
+                    ext.set_beat(self.beat);
                     ext.process(
                         &mut buf.l[..self.frames],
                         &mut buf.r[..self.frames],
@@ -568,6 +571,7 @@ impl ChunkRenderer<'_> {
                     ),
                     DeviceDsp::External(ext) => {
                         ext.set_time_signature(self.time_sig.0, self.time_sig.1);
+                        ext.set_beat(self.beat);
                         ext.process(
                             &mut buf.l[..self.frames],
                             &mut buf.r[..self.frames],
@@ -1545,6 +1549,8 @@ impl AudioEngine {
             if let Some(ref snap) = snap_opt {
                 let tick_now = snap.tempo_map.samples_to_tick(cur_pos, snap.sample_rate);
                 let tempo_bpm = snap.tempo_map.bpm_at_tick(tick_now);
+                let beat = snap.tempo_map.samples_to_tick_f64(cur_pos as f64, self.sample_rate)
+                    / daw_core::TICKS_PER_QUARTER as f64;
                 let sig_num = snap.time_sig_num.max(1) as u16;
                 let sig_den = snap.time_sig_den.max(1) as u16;
                 let mon_target_tid = self
@@ -1640,6 +1646,7 @@ impl AudioEngine {
                         pos: cur_pos,
                         is_playing: self.is_playing,
                         tempo_bpm,
+                        beat,
                         time_sig: (sig_num, sig_den),
                         sample_rate: self.sample_rate_f,
                         overlap_fade: self.overlap_fade_samples,
@@ -1752,6 +1759,7 @@ impl AudioEngine {
                             ),
                             DeviceDsp::External(ext) => {
                                 ext.set_time_signature(sig_num, sig_den);
+                                ext.set_beat(beat);
                                 ext.process(
                                     &mut self.mix_buf_l[..frames],
                                     &mut self.mix_buf_r[..frames],

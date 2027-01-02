@@ -7352,23 +7352,20 @@ impl ControlShared {
         parse_controller_parameter(&controller, id, text)
     }
 
+    pub(crate) fn latency_samples(&self) -> Option<u32> {
+        self.ensure_control_thread("ControlLink::latency_samples").ok()?;
+        let _call_guard = self.enter_com_call()?;
+        let component = self.component.lock().unwrap_or_else(|poison| poison.into_inner()).clone()?;
+        let processor = component.cast::<IAudioProcessor>()?;
+        Some(unsafe { processor.getLatencySamples() })
+    }
+
     /// Capture explicit component and controller state streams without locking `Plugin`.
     ///
-    /// For combined single-component plugins (`single_component == true`), refuses to enter
-    /// `IComponent::getState` while audio processing is active so audio processing cannot be
-    /// entered unsafely.
+    /// Allowed while audio processing is active: VST3 plugins must expect `getState` on the UI
+    /// thread at any time, also when component and controller are one object.
     pub(crate) fn capture_state(&self) -> Result<PluginStateSnapshot> {
         self.ensure_control_thread("ControlLink::capture_state")?;
-        if self.single_component
-            && (self.is_processing.load(Ordering::Acquire)
-                || self.in_process_call.load(Ordering::Acquire))
-        {
-            return Err(Error::Other(
-                "cannot capture state via ControlLink on a combined single-component plugin \
-                 while processing; stop processing first or use Plugin::save_state"
-                    .to_string(),
-            ));
-        }
         self.service();
         let Some(_call_guard) = self.enter_com_call() else {
             return Err(Error::Other("the plugin is gone".to_string()));
@@ -11989,18 +11986,10 @@ mod transport_midi_fixture_tests {
         assert_eq!(stopped_snap.controller, None);
         assert_eq!(stopped_snap.component, vec![50, 1, 2, 3]);
 
-        // While processing: combined component refuses IComponent::getState via ControlLink,
-        // while controller-only state safely returns Ok(None) and text conversion stays usable.
+        // While processing the state can still be captured, and the text conversion stays usable.
         combined.start_processing().expect("start combined");
         assert!(combined_link.is_processing());
-        let calls_before = combined_state.lock().unwrap().component_get_state_calls;
-        assert!(combined_link.capture_state().is_err());
-        assert!(combined_link.save_state().is_err());
-        assert_eq!(
-            combined_state.lock().unwrap().component_get_state_calls,
-            calls_before,
-            "combined-component safety guard must refuse before entering IComponent::getState"
-        );
+        assert_eq!(combined_link.capture_state().unwrap(), stopped_snap);
         assert_eq!(combined_link.capture_controller_state().unwrap(), None);
         assert_eq!(combined_link.format_parameter(3, 1.0).unwrap(), "Square");
         assert!((combined_link.parse_parameter(3, "Square").unwrap() - 1.0).abs() < 1e-9);

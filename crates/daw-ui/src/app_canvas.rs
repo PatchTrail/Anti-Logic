@@ -1372,7 +1372,11 @@ impl TaktApp {
                 let mut show_controls = false;
                 let mut plugin_edited = false;
                 let mut window_closed = false;
-                for host in self.clap_instances.values_mut() {
+                let mut latency_changed = false;
+                for (id, host) in &mut self.clap_instances {
+                    if let Some(frames) = host.latency_change() {
+                        latency_changed |= self.device_latencies.insert(*id, frames) != Some(frames);
+                    }
                     for act in host.poll_editor() {
                         match act {
                             EditorAction::SaveState => need_save = true,
@@ -1381,6 +1385,9 @@ impl TaktApp {
                             EditorAction::Closed => window_closed = true,
                         }
                     }
+                }
+                if latency_changed {
+                    self.compile_and_send_snapshot(); // keeps the tracks in time with each other
                 }
                 self.dirty |= plugin_edited;
                 if window_closed {

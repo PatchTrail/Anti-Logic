@@ -49,6 +49,7 @@ pub(crate) fn load_external_plugin(
             for &(pid, val) in param_values {
                 proc.set_param(pid, val);
             }
+            proc.learn_latency();
             Ok((HostedPlugin::Lv2(inst), params, Box::new(proc)))
         }
     }

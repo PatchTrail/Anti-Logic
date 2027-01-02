@@ -776,9 +776,7 @@ impl ControlLink {
 
     /// Whether the plugin's `IComponent` and `IEditController` are the same combined COM object.
     ///
-    /// Combined single-component plugins do not have a separate controller state stream, and
-    /// [`Self::capture_state`] / [`Self::save_state`] / [`Self::save_vstpreset`] refuse to call
-    /// `IComponent::getState` concurrently while audio processing is active.
+    /// Combined single-component plugins do not have a separate controller state stream.
     pub fn is_single_component(&self) -> bool {
         self.shared.is_single_component()
     }
@@ -786,6 +784,11 @@ impl ControlLink {
     /// Whether the plugin is currently in the processing state.
     pub fn is_processing(&self) -> bool {
         self.shared.is_processing()
+    }
+
+    /// Ask the plugin for its latency now, without locking the `Plugin`. Control thread only.
+    pub fn latency_samples(&self) -> Option<u32> {
+        self.shared.latency_samples()
     }
 
     /// Read a parameter's current normalized value (`0.0..=1.0`) directly from `IEditController`
@@ -818,9 +821,7 @@ impl ControlLink {
     ///
     /// Control thread only. For split-component plugins (`!is_single_component()`), both
     /// `IComponent::getState` and `IEditController::getState` are captured safely alongside
-    /// processing. For combined single-component plugins (`is_single_component()`), this refuses
-    /// to call `IComponent::getState` while processing is active so audio processing is never
-    /// entered unsafely; stop processing first or save through [`Plugin::save_state`].
+    /// processing.
     pub fn capture_state(&self) -> Result<PluginStateSnapshot> {
         self.shared.capture_state()
     }

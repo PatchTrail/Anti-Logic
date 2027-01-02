@@ -1068,6 +1068,7 @@ mod linux {
         sample_rate: f64,
         ts_num: u16,
         ts_den: u16,
+        beat: Option<f64>,
         midi_q: [([u8; 3], u8); MIDI_QUEUE_CAP],
         midi_len: usize,
         _activated: bool,
@@ -1078,6 +1079,15 @@ mod linux {
     unsafe impl Send for Lv2AudioProc {}
 
     impl Lv2AudioProc {
+        /// LV2 plugins only tell their latency while running: play one silent block to learn it.
+        pub fn learn_latency(&mut self) {
+            if self.latency_port.is_some() {
+                let (mut l, mut r) = ([0.0; MAX_CHUNK_FRAMES], [0.0; MAX_CHUNK_FRAMES]);
+                self.process(&mut l, &mut r, false, 0, 120.0);
+                self.reset();
+            }
+        }
+
         fn enqueue_midi(&mut self, msg: [u8; 3], len: u8) {
             if self.midi_len < MIDI_QUEUE_CAP {
                 self.midi_q[self.midi_len] = (msg, len);
@@ -1156,6 +1166,10 @@ mod linux {
             }
         }
 
+        fn set_beat(&mut self, quarter_notes: f64) {
+            self.beat = Some(quarter_notes);
+        }
+
         fn set_time_signature(&mut self, num: u16, den: u16) {
             self.ts_num = num.max(1);
             self.ts_den = den.max(1);
@@ -1212,6 +1226,7 @@ mod linux {
                 }
             }
 
+            let beat = self.beat.take();
             // Populate atom input sequences (time:Position + queued MIDI events).
             for a_in in &mut self.atom_in {
                 let accepts_time = a_in.accepts_time;
@@ -1226,6 +1241,7 @@ mod linux {
                             sample_pos,
                             self.sample_rate,
                             tempo_bpm,
+                            beat,
                             self.ts_num,
                             self.ts_den,
                         );
@@ -1311,6 +1327,7 @@ mod linux {
             sample_pos: u64,
             sample_rate: f64,
             tempo_bpm: f64,
+            beat: Option<f64>,
             ts_num: u16,
             ts_den: u16,
         ) {
@@ -1336,7 +1353,7 @@ mod linux {
             let beats_per_bar = ts_num.max(1) as f32;
             let beat_unit = ts_den.max(1) as i32;
             let sec = sample_pos as f64 / sample_rate.max(1.0);
-            let total_beats = sec * tempo_bpm.max(20.0) / 60.0;
+            let total_beats = beat.unwrap_or(sec * tempo_bpm.max(20.0) / 60.0);
             // `total_beats` counts quarter notes; bars and `barBeat` count the signature's own beats.
             let sig_beats = total_beats * beat_unit as f64 / 4.0;
             let bar = (sig_beats / beats_per_bar as f64).floor() as i64;
@@ -1806,6 +1823,7 @@ mod linux {
                 sample_rate: sample_rate as f64,
                 ts_num: 4,
                 ts_den: 4,
+                beat: None,
                 midi_q: [([0u8; 3], 0); MIDI_QUEUE_CAP],
                 midi_len: 0,
                 _activated: true,
@@ -1825,6 +1843,12 @@ mod linux {
                 editor: None,
             };
             Ok((inst, proc))
+        }
+
+        /// The latency, when it differs from the last time this was asked.
+        pub fn latency_change(&mut self) -> Option<u32> {
+            let now = self.controls.latency_frames.load(Ordering::Relaxed);
+            (std::mem::replace(&mut self.latency, now) != now).then_some(now)
         }
 
         pub fn params(&mut self, max_count: usize) -> Vec<ClapParamInfo> {
@@ -2241,6 +2265,9 @@ impl Lv2HostedInstance {
     ) -> Result<(Self, Lv2AudioProc), String> {
         Err("LV2 hosting via lilv is currently Linux-only.".into())
     }
+    pub fn latency_change(&mut self) -> Option<u32> {
+        None
+    }
     pub fn params(&mut self, _max_count: usize) -> Vec<ClapParamInfo> {
         Vec::new()
     }
@@ -2268,6 +2295,23 @@ pub fn scan_lv2_bundle_in_process(_bundle_path: &Path) -> Result<Vec<ScannedPlug
 mod tests {
     use super::*;
     use daw_engine::MAX_CHUNK_FRAMES;
+
+    #[test]
+    fn latency_is_known_before_the_first_note() {
+        let bundle = Path::new("/usr/lib/lv2/lsp-plugins.lv2/");
+        if !bundle.exists() {
+            return;
+        }
+        let uri = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
+        let (mut inst, mut proc) =
+            Lv2HostedInstance::load_split(bundle, uri, "Limiter", false, 48_000, &[]).expect("load limiter");
+        assert_eq!(proc.latency_samples(), 0);
+        proc.learn_latency();
+        let latency = proc.latency_samples();
+        assert!(latency > 0);
+        assert_eq!(inst.latency_change(), Some(latency));
+        assert_eq!(inst.latency_change(), None);
+    }
 
     #[test]
     fn lv2_scan_process_state_and_tempo_roundtrip_if_lsp_installed() {

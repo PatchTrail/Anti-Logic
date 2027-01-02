@@ -36,12 +36,22 @@ pub struct Vst3AudioProc {
     last_tempo: f64,
     last_ts_num: i32,
     last_ts_den: i32,
+    beat: Option<f64>,
+    /// The plugin's main input and output have only one channel.
+    mono_in: bool,
+    mono_out: bool,
 }
 
 impl Vst3AudioProc {
     fn new(plugin: Plugin, sample_rate: u32, is_instrument: bool) -> Self {
         let latency = plugin.latency_samples();
         let in_ch = if is_instrument { 0 } else { 2 };
+        let layout = plugin.audio_bus_layout().ok();
+        let mono = |buses: Option<&Vec<vst3_host::AudioBusConfig>>| {
+            buses.is_some_and(|b| b.iter().find(|b| b.active).is_some_and(|b| b.channel_count == 1))
+        };
+        let mono_in = mono(layout.as_ref().map(|l| &l.inputs));
+        let mono_out = mono(layout.as_ref().map(|l| &l.outputs));
         let bufs = AudioBuffers::new(in_ch, 2, MAX_CHUNK_FRAMES, sample_rate as f64);
         Self {
             plugin,
@@ -53,6 +63,9 @@ impl Vst3AudioProc {
             last_tempo: 0.0,
             last_ts_num: 4,
             last_ts_den: 4,
+            beat: None,
+            mono_in,
+            mono_out,
         }
     }
 }
@@ -108,6 +121,10 @@ impl ExternalAudioProcessor for Vst3AudioProc {
         let _ = self.plugin.reset_processing();
     }
 
+    fn set_beat(&mut self, quarter_notes: f64) {
+        self.beat = Some(quarter_notes);
+    }
+
     fn set_time_signature(&mut self, num: u16, den: u16) {
         let n = num.max(1) as i32;
         let d = match den {
@@ -142,7 +159,7 @@ impl ExternalAudioProcessor for Vst3AudioProc {
             self.last_tempo = bpm;
             let _ = self.plugin.set_tempo(bpm);
         }
-        let quarter_notes = (sample_pos as f64 / self.sample_rate) * bpm / 60.0;
+        let quarter_notes = self.beat.take().unwrap_or((sample_pos as f64 / self.sample_rate) * bpm / 60.0);
         if quarter_notes.is_finite() {
             let _ = self.plugin.set_transport_position(vst3_host::TransportPosition {
                 samples: sample_pos as i64,
@@ -151,19 +168,12 @@ impl ExternalAudioProcessor for Vst3AudioProc {
         }
         silent_frames(&mut self.bufs, n);
         if !self.is_instrument && self.bufs.inputs.len() >= 2 {
-            self.bufs.inputs[0].copy_from_slice(&left[..n]);
-            self.bufs.inputs[1].copy_from_slice(&right[..n]);
+            let [l, r, ..] = &mut self.bufs.inputs[..] else { return };
+            crate::to_plugin(&left[..n], &right[..n], l, (!self.mono_in).then_some(r));
         }
         if self.plugin.process_audio(&mut self.bufs).is_ok() && self.bufs.outputs.len() >= 2 {
-            if self.is_instrument {
-                for i in 0..n {
-                    left[i] += self.bufs.outputs[0][i];
-                    right[i] += self.bufs.outputs[1][i];
-                }
-            } else {
-                left[..n].copy_from_slice(&self.bufs.outputs[0][..n]);
-                right[..n].copy_from_slice(&self.bufs.outputs[1][..n]);
-            }
+            let out_r = &self.bufs.outputs[usize::from(!self.mono_out)];
+            crate::from_plugin(&self.bufs.outputs[0], out_r, &mut left[..n], &mut right[..n], self.is_instrument);
         }
     }
 
@@ -252,6 +262,15 @@ impl Vst3HostedInstance {
                 current: p.value,
             })
             .collect()
+    }
+
+    /// The new latency, when the plugin said that it changed.
+    pub fn latency_change(&mut self) -> Option<u32> {
+        if !self.link.take_restart_flags().latency_changed() {
+            return None;
+        }
+        self.latency = self.link.latency_samples()?;
+        Some(self.latency)
     }
 
     pub fn save_state(&mut self) -> Result<Vec<u8>, String> {

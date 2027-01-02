@@ -29,7 +29,7 @@ hound = "3.5.1"
 rubato = "5.2.0"
 rustysynth = { git = "https://github.com/rrgmc/rustysynth", rev = "234bd0e63ee6243009e5f25810057f23823cb22c" }
 clack-host = "=0.2.0"
-# A copy of 0.13.1 with one fix for Windows: see vendor/vst3-host/ANTI-LOGIC.md
+# A copy of 0.13.1 with a few fixes: see vendor/vst3-host/ANTI-LOGIC.md
 vst3-host = { path = "vendor/vst3-host", default-features = false, features = ["native-embed"] }
 clack-extensions = { version = "=0.2.0", features = [
     "clack-host",

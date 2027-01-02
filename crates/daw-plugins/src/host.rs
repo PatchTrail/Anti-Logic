@@ -8,6 +8,7 @@
 
 #[cfg(any(unix, windows))]
 use clack_extensions::gui::{GuiApiType, GuiConfiguration, Window};
+use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::gui::{GuiSize, HostGui, HostGuiImpl, PluginGui};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
@@ -66,6 +67,7 @@ pub struct TaktShared {
     gui_closed: AtomicBool,
     /// Window size the plugin asked for, packed; 0 when it did not. Only used on Windows.
     gui_resize: AtomicU64,
+    ports_ext: OnceLock<Option<PluginAudioPorts>>,
     gui_ext: OnceLock<Option<PluginGui>>,
     timer_ext: OnceLock<Option<PluginTimer>>,
     #[cfg(unix)]
@@ -82,6 +84,7 @@ impl TaktShared {
             flush_requested: AtomicBool::new(false),
             gui_closed: AtomicBool::new(false),
             gui_resize: AtomicU64::new(0),
+            ports_ext: OnceLock::new(),
             gui_ext: OnceLock::new(),
             timer_ext: OnceLock::new(),
             #[cfg(unix)]
@@ -95,6 +98,7 @@ impl TaktShared {
 
 impl<'a> SharedHandler<'a> for TaktShared {
     fn initializing(&self, instance: InitializingPluginHandle<'a>) {
+        let _ = self.ports_ext.set(instance.get_extension());
         let _ = self.gui_ext.set(instance.get_extension());
         let _ = self.timer_ext.set(instance.get_extension());
         #[cfg(unix)]
@@ -243,10 +247,12 @@ pub struct ClapAudioProc {
     started: Option<StartedPluginAudioProcessor<TaktClapHost>>,
     in_ports: AudioPorts,
     out_ports: AudioPorts,
-    in_l: [f32; MAX_CHUNK_FRAMES],
-    in_r: [f32; MAX_CHUNK_FRAMES],
-    out_l: [f32; MAX_CHUNK_FRAMES],
-    out_r: [f32; MAX_CHUNK_FRAMES],
+    /// Number of channels of every input and output port. The first one is the main port.
+    in_layout: Vec<usize>,
+    out_layout: Vec<usize>,
+    /// One buffer for each channel, port after port.
+    ins: Vec<[f32; MAX_CHUNK_FRAMES]>,
+    outs: Vec<[f32; MAX_CHUNK_FRAMES]>,
     in_events: EventBuffer,
     out_events: EventBuffer,
     is_instrument: bool,
@@ -255,6 +261,7 @@ pub struct ClapAudioProc {
     time_sig_num: u16,
     time_sig_den: u16,
     steady_time: u64,
+    beat: Option<f64>,
 }
 
 impl ClapAudioProc {
@@ -312,6 +319,10 @@ impl ExternalAudioProcessor for ClapAudioProc {
         self.in_events.clear();
     }
 
+    fn set_beat(&mut self, quarter_notes: f64) {
+        self.beat = Some(quarter_notes);
+    }
+
     fn set_time_signature(&mut self, num: u16, den: u16) {
         self.time_sig_num = num.max(1);
         self.time_sig_den = den.max(1);
@@ -332,43 +343,44 @@ impl ExternalAudioProcessor for ClapAudioProc {
         if n == 0 {
             return;
         }
-        if !self.is_instrument {
-            self.in_l[..n].copy_from_slice(&left[..n]);
-            self.in_r[..n].copy_from_slice(&right[..n]);
-        } else {
-            self.in_l[..n].fill(0.0);
-            self.in_r[..n].fill(0.0);
+        for buf in self.ins.iter_mut().chain(&mut self.outs) {
+            buf[..n].fill(0.0);
         }
-        self.out_l[..n].fill(0.0);
-        self.out_r[..n].fill(0.0);
+        if !self.is_instrument {
+            let stereo = self.in_layout.first().is_some_and(|&c| c > 1);
+            match &mut self.ins[..] {
+                [l, r, ..] if stereo => crate::to_plugin(&left[..n], &right[..n], &mut l[..n], Some(&mut r[..n])),
+                [l, ..] => crate::to_plugin(&left[..n], &right[..n], &mut l[..n], None),
+                [] => {}
+            }
+        }
         self.out_events.clear();
 
-        let in_l_s = &mut self.in_l[..n];
-        let in_r_s = &mut self.in_r[..n];
-        let out_l_s = &mut self.out_l[..n];
-        let out_r_s = &mut self.out_r[..n];
-
-        let in_bufs = if self.is_instrument {
-            let empty: [AudioPortBuffer<[InputChannel<'_, f32>; 0], std::array::IntoIter<InputChannel<'static, f64>, 0>>; 0] = [];
-            self.in_ports.with_input_buffers(empty)
-        } else {
-            self.in_ports.with_input_buffers([AudioPortBuffer {
+        // Every port the plugin has gets its buffers: extra inputs (sidechain) stay silent and extra
+        // outputs are not used.
+        let mut ins = &mut self.ins[..];
+        let in_bufs = self.in_ports.with_input_buffers(self.in_layout.iter().map(|&channels| {
+            let (port, rest) = std::mem::take(&mut ins).split_at_mut(channels);
+            ins = rest;
+            AudioPortBuffer {
                 latency: 0,
-                channels: AudioPortBufferType::f32_input_only([
-                    InputChannel::variable(in_l_s),
-                    InputChannel::variable(in_r_s),
-                ]),
-            }])
-        };
-        let mut out_bufs = self.out_ports.with_output_buffers([AudioPortBuffer {
-            latency: 0,
-            channels: AudioPortBufferType::f32_output_only([out_l_s, out_r_s]),
-        }]);
+                channels: AudioPortBufferType::f32_input_only(port.iter_mut().map(|c| InputChannel::variable(&mut c[..n]))),
+            }
+        }));
+        let mut outs = &mut self.outs[..];
+        let mut out_bufs = self.out_ports.with_output_buffers(self.out_layout.iter().map(|&channels| {
+            let (port, rest) = std::mem::take(&mut outs).split_at_mut(channels);
+            outs = rest;
+            AudioPortBuffer {
+                latency: 0,
+                channels: AudioPortBufferType::f32_output_only(port.iter_mut().map(|c| &mut c[..n])),
+            }
+        }));
 
         let sr = self.sample_rate.max(1) as f64;
         let bpm = tempo_bpm.max(1.0);
         let secs = sample_pos as f64 / sr;
-        let beats = secs * bpm / 60.0;
+        let beats = self.beat.take().unwrap_or(secs * bpm / 60.0);
         let sig_num = self.time_sig_num.max(1);
         let sig_den = self.time_sig_den.max(1);
         let beats_per_bar = (sig_num as f64 * 4.0 / sig_den as f64).max(1.0);
@@ -407,16 +419,11 @@ impl ExternalAudioProcessor for ClapAudioProc {
         self.in_events.clear();
         self.steady_time = self.steady_time.wrapping_add(n as u64);
 
-        if res.is_ok() {
-            if self.is_instrument {
-                for i in 0..n {
-                    left[i] += self.out_l[i];
-                    right[i] += self.out_r[i];
-                }
-            } else {
-                left[..n].copy_from_slice(&self.out_l[..n]);
-                right[..n].copy_from_slice(&self.out_r[..n]);
-            }
+        if res.is_ok()
+            && let Some(l) = self.outs.first()
+        {
+            let r = if self.out_layout[0] > 1 { &self.outs[1] } else { l };
+            crate::from_plugin(&l[..n], &r[..n], &mut left[..n], &mut right[..n], self.is_instrument);
         }
     }
 
@@ -497,18 +504,19 @@ impl ClapHostedInstance {
             .activate(|_, _| (), cfg)
             .map_err(|e| format!("Failed to activate {}: {e}", self.plugin_name))?;
         let latency = self.latency_samples();
+        let (in_layout, out_layout) = (self.port_layout(true), self.port_layout(false));
         let started = stopped
             .start_processing()
             .map_err(|_| format!("Failed to start processing for {}", self.plugin_name))?;
 
         Ok(ClapAudioProc {
             started: Some(started),
-            in_ports: AudioPorts::with_capacity(2, 1),
-            out_ports: AudioPorts::with_capacity(2, 1),
-            in_l: [0.0; MAX_CHUNK_FRAMES],
-            in_r: [0.0; MAX_CHUNK_FRAMES],
-            out_l: [0.0; MAX_CHUNK_FRAMES],
-            out_r: [0.0; MAX_CHUNK_FRAMES],
+            in_ports: AudioPorts::with_capacity(in_layout.iter().sum(), in_layout.len()),
+            out_ports: AudioPorts::with_capacity(out_layout.iter().sum(), out_layout.len()),
+            ins: vec![[0.0; MAX_CHUNK_FRAMES]; in_layout.iter().sum()],
+            outs: vec![[0.0; MAX_CHUNK_FRAMES]; out_layout.iter().sum()],
+            in_layout,
+            out_layout,
             in_events: EventBuffer::with_capacity(1024),
             out_events: EventBuffer::with_capacity(1024),
             is_instrument: self.is_instrument,
@@ -517,6 +525,7 @@ impl ClapHostedInstance {
             time_sig_num: 4,
             time_sig_den: 4,
             steady_time: 0,
+            beat: None,
         })
     }
 
@@ -524,6 +533,25 @@ impl ClapHostedInstance {
         if let Some(stopped) = proc.stop_for_deactivate() {
             self.instance.deactivate(stopped);
         }
+    }
+
+    /// Number of channels of every audio port. Without the extension a plugin has one stereo port.
+    fn port_layout(&mut self, is_input: bool) -> Vec<usize> {
+        let Some(ext) = self.instance.access_shared_handler(|s| s.ports_ext.get().copied().flatten()) else {
+            return vec![2];
+        };
+        let handle = self.instance.plugin_handle();
+        let mut info = AudioPortInfoBuffer::new();
+        (0..ext.count(&handle, is_input))
+            .map(|i| ext.get(&handle, i, is_input, &mut info).map_or(0, |p| p.channel_count as usize))
+            .collect()
+    }
+
+    /// The new latency, when the plugin said that it changed.
+    pub fn latency_change(&mut self) -> Option<u32> {
+        self.instance
+            .access_handler(|h| h.latency_changed.replace(false))
+            .then(|| self.latency_samples())
     }
 
     pub fn latency_samples(&mut self) -> u32 {

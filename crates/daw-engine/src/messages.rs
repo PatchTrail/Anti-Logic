@@ -20,6 +20,8 @@ pub trait ExternalAudioProcessor: Send {
     fn reset(&mut self);
     /// Optional host time-signature update (called before `process` when playing/rendering).
     fn set_time_signature(&mut self, _num: u16, _den: u16) {}
+    /// Song position of the next block in quarter notes, following every tempo change.
+    fn set_beat(&mut self, _quarter_notes: f64) {}
     /// Process stereo audio in-place (for effects) or generate stereo audio (for instruments).
     /// `left` and `right` have identical length `<= MAX_CHUNK_FRAMES`.
     fn process(&mut self, left: &mut [f32], right: &mut [f32], is_playing: bool, sample_pos: u64, tempo_bpm: f64);

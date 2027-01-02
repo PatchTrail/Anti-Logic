@@ -29,6 +29,15 @@ impl HostedPlugin {
         }
     }
 
+    /// The plugin's latency, when it changed since the last time this was asked.
+    pub fn latency_change(&mut self) -> Option<u32> {
+        match self {
+            Self::Clap(c) => c.latency_change(),
+            Self::Vst3(v) => v.latency_change(),
+            Self::Lv2(l) => l.latency_change(),
+        }
+    }
+
     pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
         match self {
             Self::Clap(c) => c.save_state(),
