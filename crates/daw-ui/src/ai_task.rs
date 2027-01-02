@@ -69,6 +69,7 @@ pub(crate) struct DecodedStem {
 pub(crate) enum TaskDone {
     Installed,
     PluginInstalled(&'static str),
+    Notes(Vec<poly_notes::FoundNote>),
     Stems(Vec<DecodedStem>),
     /// One finished recording: cleaned, or with another speed or pitch.
     Cleaned(DecodedAudio),
@@ -99,6 +100,7 @@ pub(crate) enum TaskTarget {
         rel_path: String,
     },
     Freeze { session_dir: PathBuf, job_dir: PathBuf },
+    Notes { track: TrackId, clip: daw_core::ClipId, asset: AssetId, session_dir: Option<PathBuf> },
 }
 
 pub(crate) struct AiTask {
@@ -237,6 +239,13 @@ impl TaktApp {
                 self.free_plugins_open = false;
                 self.notice = format!("{name} is installed. It appears in the plugin list in a moment.");
             }
+            (Ok(TaskDone::Notes(found)), TaskTarget::Notes { track, clip, asset, session_dir }) => {
+                if self.project_folder == session_dir {
+                    self.finish_clip_to_notes(track, clip, asset, &found);
+                } else {
+                    self.notice = "The notes are ready, but their project is no longer open.".into();
+                }
+            }
             (Ok(TaskDone::Stems(stems)), TaskTarget::Stems { track, clip, session_dir, job_dir }) => {
                 if self.project_folder.as_ref() == Some(&session_dir) {
                     self.add_stem_tracks(track, &clip, stems);
@@ -289,7 +298,7 @@ impl TaktApp {
                     TaskTarget::Clean { session_dir, rel_path, .. } | TaskTarget::Stretch { session_dir, rel_path, .. } => {
                         let _ = session_dir.join(rel_path).parent().map(std::fs::remove_dir_all);
                     }
-                    TaskTarget::Install => {}
+                    TaskTarget::Install | TaskTarget::Notes { .. } => {}
                 }
                 self.notice = if e == CANCELLED || e == audio_files::EXPORT_CANCELLED {
                     format!("Cancelled: {}", task.title)

@@ -422,6 +422,16 @@ impl TaktApp {
                 },
                 None => (400, json!({ "error": "Missing 'path'" })),
             },
+            ("POST", "/v1/clip/notes") => {
+                let id = |key: &str| req.body.get(key).and_then(Value::as_u64);
+                let (Some(tid), Some(cid)) = (id("track_id"), id("clip_id")) else {
+                    return (400, json!({ "error": "Missing numeric 'track_id' and 'clip_id'" }));
+                };
+                match self.clip_to_notes(TrackId(tid), ClipId(cid)) {
+                    Ok(()) => (200, self.ai_task_json()),
+                    Err(e) => (409, json!({ "error": e })),
+                }
+            }
             ("POST", "/v1/clip/separate") => {
                 let id = |key: &str| req.body.get(key).and_then(Value::as_u64);
                 let (Some(tid), Some(cid)) = (id("track_id"), id("clip_id")) else {

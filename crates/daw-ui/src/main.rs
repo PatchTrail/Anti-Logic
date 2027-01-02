@@ -5,6 +5,7 @@
 mod agent_api;
 mod ai_task;
 mod free_plugins;
+mod poly_notes;
 mod agent_bridge;
 mod app_canvas;
 mod arm;
@@ -2306,7 +2307,11 @@ impl TaktApp {
                 let _ = config::save_config(&self.app_config);
             }
             Message::CancelAiTask => self.cancel_ai_task(),
-            Message::ExtractPolyMidi(tid, cid) => self.extract_poly_midi(tid, cid),
+            Message::ExtractPolyMidi(tid, cid) => {
+                if let Err(e) = self.clip_to_notes(tid, cid) {
+                    self.notice = e;
+                }
+            }
             Message::ConvertClipToMidi(tid, cid) => {
                 self.clip_menu = None;
                 let found = self
@@ -2339,7 +2344,6 @@ impl TaktApp {
                     );
                     off = 0;
                 }
-                let before = self.project.clone();
                 let tm = self.tempo_map.clone();
                 let midi_clip = clip_ops::extract_melody_to_midi(
                     &buf,
@@ -2355,42 +2359,8 @@ impl TaktApp {
                     Clip::Midi { notes, .. } => notes.len(),
                     _ => 0,
                 };
-                let new_cid = midi_clip.id();
-                let new_tid = self.ids.track();
-                let dev_id = self.ids.device();
-                let synth_params = daw_core::SynthParams::default();
-                if let Some(a) = &mut self.audio {
-                    a.install_processor(
-                        dev_id,
-                        LiveProcessorPayload::Synth(Box::new(SubtractiveSynth::new(self.sample_rate as f32, synth_params))),
-                    );
-                }
-                let color_idx = (self.project.tracks.len() % 6) as u8;
-                self.project.tracks.push(Track {
-                    id: new_tid,
-                    name: format!("{cname} MIDI"),
-                    strip: Default::default(),
-                    solo: false,
-                    instrument: Some(Device {
-                        id: dev_id,
-                        bypassed: false,
-                        kind: DeviceKind::BuiltinSynth(synth_params),
-                    }),
-                    clips: vec![midi_clip],
-                    automation: Vec::new(),
-                    color_index: color_idx,
-                    locked: false,
-                });
-                self.selected_track = Some(new_tid);
-                self.selected_clip = Some(new_cid);
-                self.drawer_open = true;
-                self.drawer_tab = DrawerTab::PianoRoll;
-                self.auto_frame_piano_roll();
-                self.sync_drafts();
-                self.heal_selection();
-                self.commit_edit("Turn Melody into Notes", before);
-                self.invalidate_timeline();
-                self.notice = format!("Extracted {note_count} note(s) into new Synth track '{cname} MIDI'");
+                self.add_notes_track(format!("{cname} MIDI"), midi_clip, "Turn Melody into Notes");
+                self.notice = format!("Found {note_count} notes. They are on the new track '{cname} MIDI'.");
             }            other => match self.handle_track_msg(other) {
                 Ok(task) => return task,
                 Err(_) => {}

@@ -138,12 +138,7 @@ fn install_in(p: &FreePlugin, state: &TaskState, work: &Path, clap_dir: &Path, s
     download(p, state, &archive)?;
 
     state.set(0.86, "Checking the download");
-    let mut file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
-    if hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() != p.sha256 {
-        return Err("the download is damaged or was changed. Please try again".into());
-    }
+    check_download(&archive, p.sha256)?;
 
     state.set(0.9, "Unpacking");
     let unpacked = work.join("unpacked");
@@ -203,15 +198,36 @@ fn move_into_place(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-fn download(p: &FreePlugin, state: &TaskState, to: &Path) -> Result<(), String> {
+pub(crate) fn check_download(file: &Path, sha256: &str) -> Result<(), String> {
+    let mut file = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+    if hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() != sha256 {
+        return Err("the download is damaged or was changed. Please try again".into());
+    }
+    Ok(())
+}
+
+/// Download `url` into the file `to`.
+pub(crate) fn run_curl(url: &str, state: &TaskState, to: &Path) -> Result<(), String> {
     let mut cmd = Command::new("curl");
     cmd.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", "20"]);
-    cmd.args(["--speed-limit", "1000", "--speed-time", "60", "--output"]).arg(to).arg(p.url);
+    cmd.args(["--speed-limit", "1000", "--speed-time", "60", "--output"]).arg(to).arg(url);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // no black window
     }
+    ai_task::run_command(&mut cmd, state, 0.0, 0.85).map(|_| ()).map_err(|e| {
+        if e == ai_task::CANCELLED || e.starts_with("Could not start") {
+            return e;
+        }
+        eprintln!("[download] {e}");
+        "the download did not work. Check your internet connection and try again".into()
+    })
+}
+
+fn download(p: &FreePlugin, state: &TaskState, to: &Path) -> Result<(), String> {
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -222,15 +238,9 @@ fn download(p: &FreePlugin, state: &TaskState, to: &Path) -> Result<(), String> 
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        let res = ai_task::run_command(&mut cmd, state, 0.0, 0.85);
+        let res = run_curl(p.url, state, to);
         done.store(true, std::sync::atomic::Ordering::Relaxed);
-        res.map_err(|e| {
-            if e == ai_task::CANCELLED || e.starts_with("Could not start") {
-                return e;
-            }
-            eprintln!("[free-plugins] {e}");
-            "the download did not work. Check your internet connection and try again".into()
-        })
+        res
     })
 }
 

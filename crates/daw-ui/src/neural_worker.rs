@@ -1,5 +1,4 @@
-//! Optional out-of-process Neural Worker Bridge for stem separation (Demucs) and
-//! polyphonic Audio-to-MIDI (Basic Pitch).
+//! Optional out-of-process Neural Worker Bridge for stem separation (Demucs).
 //!
 //! Anti-Logic never commits or bundles pretrained model weights in git. When a user
 //! installs an optional worker script/binary (documented in `docs/neural-worker.md`),
@@ -211,46 +210,6 @@ pub(crate) fn run_stem_split_into_cache(
     Ok(stems)
 }
 
-/// Invoke the optional worker to transcribe `input_wav` into a cached `.mid` file under
-/// `<session_dir>/neural_cache/<job_id>.mid`.
-pub(crate) fn run_audio_to_midi_into_cache(
-    worker: &Path,
-    input_wav: &Path,
-    session_dir: &Path,
-    job_id: &str,
-    model_hint: Option<&Path>,
-) -> Result<PathBuf, String> {
-    let cache_dir = session_dir.join(project_io::NEURAL_CACHE_DIR);
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("Failed to create neural cache dir {}: {e}", cache_dir.display()))?;
-    let out_midi = cache_dir.join(format!("{job_id}.mid"));
-
-    let mut cmd = build_worker_command(worker);
-    cmd.arg("audio-to-midi")
-        .arg("--input")
-        .arg(input_wav)
-        .arg("--out-midi")
-        .arg(&out_midi);
-    if let Some(m) = model_hint {
-        cmd.arg("--model").arg(m);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to launch neural worker {}: {e}", worker.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "Neural worker audio-to-midi failed ({}): {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-    if !out_midi.is_file() {
-        return Err("Worker exited 0 but did not write the output .mid file.".into());
-    }
-    Ok(out_midi)
-}
-
 impl TaktApp {
     pub(crate) fn pick_neural_worker(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
@@ -267,38 +226,6 @@ impl TaktApp {
         self.app_config.neural_worker_cmd = None;
         let _ = config::save_config(&self.app_config);
         self.notice = "Cleared custom neural worker path".into();
-    }
-
-    fn resolve_audio_clip_source(
-        &mut self,
-        tid: TrackId,
-        cid: ClipId,
-    ) -> Result<(String, Tick, PathBuf), String> {
-        let clip = self
-            .project
-            .tracks
-            .iter()
-            .find(|t| t.id == tid)
-            .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
-            .ok_or("Audio clip not found")?;
-        let (name, start, asset_id) = match clip {
-            Clip::Audio { name, start, asset, .. } => (name.clone(), *start, *asset),
-            _ => return Err("Select an audio clip first".into()),
-        };
-        let asset = self
-            .project
-            .assets
-            .iter()
-            .find(|a| a.id == asset_id)
-            .ok_or("Clip asset record missing")?
-            .clone();
-        let folder = self
-            .project_folder
-            .clone()
-            .ok_or("Project has no active session folder yet")?;
-        let src_path = project_io::resolve_asset_path(&folder, &asset.location)
-            .ok_or("Audio clip file could not be resolved on disk")?;
-        Ok((name, start, src_path))
     }
 
     fn find_installed_model_hint(&self, id_substr: &str) -> Option<PathBuf> {
@@ -389,72 +316,6 @@ impl TaktApp {
             }
             Ok(ai_task::TaskDone::Stems(stems))
         })
-    }
-
-    pub(crate) fn extract_poly_midi(&mut self, tid: TrackId, cid: ClipId) {
-        self.clip_menu = None;
-        let Some(worker) = resolve_worker(&self.app_config) else {
-            self.notice = "No neural worker configured — use 'Convert Melody to MIDI' (CPU) or set worker in Prefs".into();
-            return;
-        };
-        let (clip_name, start_tick, src_path) = match self.resolve_audio_clip_source(tid, cid) {
-            Ok(v) => v,
-            Err(e) => {
-                self.notice = format!("Audio->MIDI unavailable: {e}");
-                return;
-            }
-        };
-        if self.project_folder.is_none() {
-            match project_io::create_session_dir(&self.project.name) {
-                Ok(dir) => self.project_folder = Some(dir),
-                Err(e) => {
-                    self.notice = format!("Audio->MIDI unavailable: {e}");
-                    return;
-                }
-            }
-        }
-        let Some(session_dir) = self.project_folder.clone() else {
-            return;
-        };
-        let job_id = format!("midi_c{}_{}", cid.0, start_tick.0);
-        let hint = self.find_installed_model_hint("basic-pitch");
-        let out_midi = match run_audio_to_midi_into_cache(&worker, &src_path, &session_dir, &job_id, hint.as_deref()) {
-            Ok(p) => p,
-            Err(e) => {
-                self.notice = e;
-                return;
-            }
-        };
-        let before = self.project.clone();
-        let prev_tracks = self.project.tracks.len();
-        let prev_kinds = Self::project_device_kinds(&self.project);
-        match midi_io::import_mid_into_project(&mut self.project, &mut self.ids, &out_midi) {
-            Ok((tracks_added, notes_added)) => {
-                if tracks_added == 0 {
-                    self.notice = "Basic Pitch worker returned 0 MIDI tracks".into();
-                    return;
-                }
-                for tr in &mut self.project.tracks[prev_tracks..] {
-                    tr.name = format!("{clip_name} · Basic Pitch");
-                    for cl in &mut tr.clips {
-                        if let Clip::Midi { start, .. } = cl {
-                            start.0 += start_tick.0;
-                        }
-                    }
-                }
-                if let Some(last) = self.project.tracks.last() {
-                    self.selected_track = Some(last.id);
-                    self.selected_clip = last.clips.first().map(|c| c.id());
-                }
-                self.hydrate_missing_devices(&prev_kinds);
-                self.sync_drafts();
-                self.commit_edit("Extract Polyphonic MIDI", before);
-                self.invalidate_timeline();
-                self.auto_frame_piano_roll();
-                self.notice = format!("Imported {notes_added} note(s) via Basic Pitch worker ({tracks_added} track)");
-            }
-            Err(e) => self.notice = format!("Failed to read worker MIDI: {e}"),
-        }
     }
 }
 

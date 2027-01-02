@@ -102,7 +102,7 @@ cargo build --release -p daw-ui -p daw-scan
 ## Documentation
 
 - [User Manual](docs/USER_MANUAL.md) — plain-language guide to every feature, shortcut, CLI option, and AI Bridge endpoint
-- [Neural Worker Guide](docs/neural-worker.md) — optional custom worker setup for stem splitting and polyphonic Audio-to-MIDI
+- [Neural Worker Guide](docs/neural-worker.md) — optional custom worker setup for stem splitting
 
 ## License
 

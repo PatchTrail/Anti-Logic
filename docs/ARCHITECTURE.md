@@ -33,7 +33,7 @@ Anti-Logic is a native Rust Digital Audio Workstation split cleanly across six w
 Pretrained neural weights are **never committed to git**. Users may configure an optional `Models Folder` in **Settings** (`neural_models.rs`). Priority open-source targets:
 
 1. **Music Stem Separation:** `Demucs` (`htdemucs`, `htdemucs_ft`, `htdemucs_6s`, MIT repo; research-weights caveat).
-2. **Polyphonic Audio-to-MIDI:** `Basic Pitch` (`spotify/basic-pitch`, Apache-2.0).
+2. **Turn into Notes (several at once):** `Basic Pitch` (`spotify/basic-pitch`, Apache-2.0), run by the app itself (`poly_notes.rs`); the 230 KB model is downloaded on first use and checked.
 3. **CPU Vocal Pitch Tracking:** `FCPE INT8` (`CNChTu/FCPE`, MIT) behind `daw_engine::PitchDetector`.
 4. **Optional GPU / Other:** `CREPE` (MIT), `RMVPE` (Apache-2.0 code caveat), `NAM` (MIT).
 

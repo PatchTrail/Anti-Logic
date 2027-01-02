@@ -73,7 +73,7 @@ Each drum track keeps **Bank A (`MIDI 36–51`)** and **Bank B (`MIDI 52–67`)*
 - **Zoom and scroll:** Use `-` / `+` / **`Fit`**, **`Ctrl + Wheel`** (horizontal zoom), **`Alt + Wheel`** (row height/span), **`Shift + Wheel`** or the bottom scrollbar (pan), and the independent **`Follow`** toggle.
 - **Automation:** Switch between **Track** and **Clip** scope. Use `Linear`, `Step`, `EaseIn`, or `EaseOut` curves, plus one-click **`Fade In`**, **`Fade Out`**, **`Swell`**, and **`Clear`** presets. Track lanes use exact values by default or **`+Fader`** offset mode. Clip lanes move, copy, and split with the clip.
 - **Audio Waveform Editor:** Select an audio clip to trim its edges, slip the audio inside (or `Alt + Drag` on the timeline), drag the yellow line for **Clip Gain**, click **Reverse** (non-destructive), or **Normalize** to `-1.0 dBFS`. Click **`Preview Clip`** to hear just that clip without track volume, pan, automation, or effects.
-- **Right-click any clip:** **`Loop Clip (Ctrl+L)`**, **`Edit in Piano Roll`** (MIDI), **`Duplicate`**, **`Split at Playhead`**, **`Quantize`**, fades, **`Normalize (as loud as possible)`**, **`Reset Gain (0.0 dB)`**, **`Turn Melody into Notes`** (built-in CPU pitch tracker that creates a new Synth track), **`Clean Vocal (remove noise)`**, **`Split Vocals / Music`**, **`Split Vocals / Drums / Bass / Other`**, optional **`Turn into Notes (several at once)`**, or **`Delete Clip`**.
+- **Right-click any clip:** **`Loop Clip (Ctrl+L)`**, **`Edit in Piano Roll`** (MIDI), **`Duplicate`**, **`Split at Playhead`**, **`Quantize`**, fades, **`Normalize (as loud as possible)`**, **`Reset Gain (0.0 dB)`**, **`Turn Melody into Notes`** (built-in CPU pitch tracker that creates a new Synth track), **`Clean Vocal (remove noise)`**, **`Split Vocals / Music`**, **`Split Vocals / Drums / Bass / Other`**, **`Turn into Notes (several at once)`**, or **`Delete Clip`**.
 
 ---
 
@@ -161,7 +161,14 @@ You can split a song or clip into **Vocals / Music** or **Vocals / Drums / Bass 
 
 Both **Clean Vocal** and **Split** run in the background with a progress card and **`Cancel`** button in the bottom-right corner. You can undo the result with **`Ctrl+Z`**.
 
-*(Advanced users can also point **`Prefs` > `Advanced / AI`** to a custom neural worker for Basic Pitch polyphonic Audio-to-MIDI — see [docs/neural-worker.md](neural-worker.md).)*
+### Turn a recording into notes
+
+Right-click an audio clip (also in **`Instrument & FX`**):
+
+- **`Turn Melody into Notes`** is for one note at a time: humming, singing, a bass line. It works instantly.
+- **`Turn into Notes (several at once)`** also hears chords, such as piano or guitar. It runs in the background with a progress card and **`Cancel`**, and needs no graphics card. The first time, it downloads a small model (0.2 MB).
+
+The notes land on a new track with a synthesizer, lined up with the recording. Both work best on a single instrument. In a full song, expect missing and wrong notes: split the song first, and correct the rest in the Piano Roll.
 
 ---
 
@@ -306,6 +313,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/clip/take` | `track_id`, `clip_id`, `take` (counted from 1) | `ok` | Lets a clip play another take. Clips in `/v1/state` show `take` and `takes`. |
 | `POST /v1/clip/speed` | `track_id`, `clip_id` (required); `speed` (`0.5` to `2.0`), `semitones` (`-12` to `12`), or `fit_to_bars: true` | Task JSON (same as `GET /v1/task`) | Changes speed and pitch in the background. `1.0` and `0` return to the original. |
 | `POST /v1/clip/clean/toggle` | `track_id`, `clip_id` (required) | Task JSON (same as `GET /v1/task`) | Switches between original and cleaned recording. Returns `409` if locked or not yet cleaned. |
+| `POST /v1/clip/notes` | `track_id`, `clip_id` (required) | Task JSON (same as `GET /v1/task`) | Writes down the notes of an audio clip, several at once, on a new track. Runs in the background. |
 | `POST /v1/clip/separate` | `track_id`, `clip_id` (required); opt: `parts` (`2` default, or `4`), `voice_model` (`"kim"`, `"viperx"`, `"demucs"`; default: the one chosen in Prefs) | Task JSON (same as `GET /v1/task`) | Starts background separation (`2` = Vocals/Music, `4` = Vocals/Drums/Bass/Other). Returns `409` if not installed or busy. |
 | `GET /v1/task` | — | Running: `running`, `title`, `status`, `percent`. Idle: `running`, `last_result`, `separation_installed` | Checks Clean Vocal, Split, or Separation Install progress. |
 | `POST /v1/task/cancel` | — | Task JSON (same as `GET /v1/task`) | Cancels the running background AI task. |
