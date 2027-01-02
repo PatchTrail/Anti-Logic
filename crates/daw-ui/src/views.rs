@@ -33,9 +33,9 @@ impl TaktApp {
         };
         let left_controls = row![
             image(self.logo_handle.clone()).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
-            text("ANTI-LOGIC").size(13.5).color(theme::TEXT_PRIMARY).wrapping(iced::widget::text::Wrapping::None),
-            text("/").size(12.5).color(theme::TEXT_MUTED),
-            text(proj_title).size(12.5).color(theme::LCD_TEAL).wrapping(iced::widget::text::Wrapping::None),
+            text("ANTI-LOGIC").size(13.5).color(theme::text_primary()).wrapping(iced::widget::text::Wrapping::None),
+            text("/").size(12.5).color(theme::text_muted()),
+            text(proj_title).size(12.5).color(theme::lcd_teal()).wrapping(iced::widget::text::Wrapping::None),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(20.0)).style(theme::divider_v_style),
             with_tooltip(
                 button(text("File ▾").size(12.0).wrapping(iced::widget::text::Wrapping::None))
@@ -45,11 +45,11 @@ impl TaktApp {
                 "New, Open, Recent, Save, Import & Export",
             ),
             with_tooltip(
-                icon_btn(IconKind::Undo, theme::TEXT_SECONDARY, Message::Undo, theme::btn_ghost, [5, 5]),
+                icon_btn(IconKind::Undo, theme::text_secondary(), Message::Undo, theme::btn_ghost, [5, 5]),
                 "Undo last edit (Ctrl+Z)",
             ),
             with_tooltip(
-                icon_btn(IconKind::Redo, theme::TEXT_SECONDARY, Message::Redo, theme::btn_ghost, [5, 5]),
+                icon_btn(IconKind::Redo, theme::text_secondary(), Message::Redo, theme::btn_ghost, [5, 5]),
                 "Redo edit (Ctrl+Shift+Z)",
             ),
             tour::highlight_box(
@@ -57,7 +57,7 @@ impl TaktApp {
                 with_tooltip(
                     button(
                         row![
-                            icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::TEXT_SECONDARY } else { theme::LCD_TEAL }),
+                            icon(IconKind::Plugin, 12.0, if self.scanned_plugins.is_empty() { theme::text_secondary() } else { theme::lcd_teal() }),
                             text(if self.plugin_scan_rx.is_some() && self.scanned_plugins.is_empty() {
                                 "Scan...".to_string()
                             } else if self.scanned_plugins.is_empty() || !wide_bar {
@@ -83,11 +83,11 @@ impl TaktApp {
 
         let transport_cluster = row![
             with_tooltip(
-                icon_btn(IconKind::Rewind, theme::TEXT_PRIMARY, Message::Rewind, theme::btn_control, [6, 7]),
+                icon_btn(IconKind::Rewind, theme::text_primary(), Message::Rewind, theme::btn_control, [6, 7]),
                 "Jump to start (Bar 1)",
             ),
             with_tooltip(
-                icon_btn(IconKind::Stop, theme::TEXT_PRIMARY, Message::Stop, theme::btn_control, [6, 7]),
+                icon_btn(IconKind::Stop, theme::text_primary(), Message::Stop, theme::btn_control, [6, 7]),
                 "Stop playback & silence notes",
             ),
             tour::highlight_box(
@@ -95,7 +95,7 @@ impl TaktApp {
                 with_tooltip(
                     icon_btn(
                         if self.playing { IconKind::Pause } else { IconKind::Play },
-                        if self.playing { iced::Color::WHITE } else { theme::ACCENT_GREEN },
+                        if self.playing { iced::Color::WHITE } else { theme::accent_green() },
                         Message::TogglePlay,
                         if self.playing { theme::btn_green } else { theme::btn_control },
                         [6, 9],
@@ -106,7 +106,7 @@ impl TaktApp {
             with_tooltip(
                 icon_btn(
                     IconKind::Record,
-                    if self.recording { iced::Color::WHITE } else { theme::ACCENT_RED },
+                    if self.recording { iced::Color::WHITE } else { theme::accent_red() },
                     Message::ToggleRecord,
                     if self.recording { theme::btn_red } else { theme::btn_control },
                     [6, 7],
@@ -119,7 +119,7 @@ impl TaktApp {
                     if self.project.loop_enabled {
                         iced::Color::from_rgb(0.08, 0.07, 0.03)
                     } else {
-                        theme::ACCENT_YELLOW
+                        theme::accent_yellow()
                     },
                     Message::ToggleLoop,
                     theme::btn_cycle(self.project.loop_enabled),
@@ -140,15 +140,15 @@ impl TaktApp {
 
         let mut lcd_row = row![
             column![
-                text("Position").size(11.0).color(theme::LCD_MUTED),
-                text(bbt).size(14.0).font(theme::FONT_NUMBERS).color(theme::LCD_TEXT),
+                text("Position").size(11.0).color(theme::lcd_muted()),
+                text(bbt).size(14.0).font(theme::FONT_NUMBERS).color(theme::lcd_text()),
             ]
             .width(Length::Fixed(74.0))
             .spacing(1)
             .align_x(iced::Alignment::Center),
             container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style),
             column![
-                text("BPM").size(11.0).color(theme::LCD_MUTED),
+                text("BPM").size(11.0).color(theme::lcd_muted()),
                 text_input("BPM", &self.bpm_draft)
                     .id(iced::widget::Id::new(TEXT_INPUT_IDS[0]))
                     .style(theme::lcd_input_style)
@@ -163,13 +163,13 @@ impl TaktApp {
             .spacing(1)
             .align_x(iced::Alignment::Center),
             column![
-                text("Time").size(11.0).color(theme::LCD_MUTED),
+                text("Time").size(11.0).color(theme::lcd_muted()),
                 with_tooltip(
                     button(
                         text(format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1))
                             .size(13.0)
                             .font(theme::FONT_NUMBERS)
-                            .color(theme::LCD_TEAL),
+                            .color(theme::lcd_teal()),
                     )
                     .style(theme::btn_ghost)
                     .padding([0, 2])
@@ -189,11 +189,11 @@ impl TaktApp {
                 .push(container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style))
                 .push(
                     column![
-                        text("CPU / Drops").size(11.0).color(theme::LCD_MUTED),
+                        text("CPU / Drops").size(11.0).color(theme::lcd_muted()),
                         text(format!("{:4.1}% | {:<2}", self.cpu_load * 100.0, self.xruns))
                             .size(11.5)
                             .font(theme::FONT_NUMBERS)
-                            .color(if self.xruns > 0 { theme::ACCENT_RED } else { theme::LCD_TEXT }),
+                            .color(if self.xruns > 0 { theme::accent_red() } else { theme::lcd_text() }),
                     ]
                     .width(Length::Fixed(84.0))
                     .spacing(1)
@@ -205,12 +205,12 @@ impl TaktApp {
                 .push(container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style))
                 .push(
                     column![
-                        text("Note").size(11.0).color(theme::LCD_MUTED),
+                        text("Note").size(11.0).color(theme::lcd_muted()),
                         text(&self.last_note_label)
                             .size(11.5)
                             .font(theme::FONT_NUMBERS)
                             .wrapping(iced::widget::text::Wrapping::None)
-                            .color(theme::LCD_TEAL),
+                            .color(theme::lcd_teal()),
                     ]
                     .width(Length::Fixed(86.0))
                     .height(Length::Fixed(28.0))
@@ -231,7 +231,7 @@ impl TaktApp {
                     icon_label_btn(
                         IconKind::Cycle,
                         "Looper",
-                        if self.looper_open { iced::Color::WHITE } else { theme::ACCENT_YELLOW },
+                        if self.looper_open { iced::Color::WHITE } else { theme::accent_yellow() },
                         Message::ToggleLooperBar,
                         theme::btn_tab(self.looper_open),
                     ),
@@ -242,14 +242,14 @@ impl TaktApp {
                 icon_label_btn(
                     IconKind::SoundFontKeys,
                     "Typing",
-                    if self.keys_strip_open { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    if self.keys_strip_open { iced::Color::WHITE } else { theme::text_secondary() },
                     Message::ToggleKeysStrip,
                     theme::btn_tab(self.keys_strip_open),
                 ),
                 if self.keys_strip_open { "Typing is on: letter keys play notes. Click to turn it off" } else { "Play notes with the letter keys" },
             ),
             with_tooltip(
-                icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 6]),
+                icon_btn(IconKind::Panic, theme::accent_amber(), Message::Panic, theme::btn_control, [5, 6]),
                 "Panic: immediately silence all stuck notes",
             ),
             tour::highlight_box(
@@ -266,7 +266,7 @@ impl TaktApp {
                 icon_label_btn(
                     IconKind::Help,
                     "?",
-                    if self.manual_open { iced::Color::WHITE } else { theme::LCD_TEAL },
+                    if self.manual_open { iced::Color::WHITE } else { theme::lcd_teal() },
                     Message::ToggleManual,
                     if self.manual_open { theme::btn_blue } else { theme::btn_control },
                 ),
@@ -278,7 +278,7 @@ impl TaktApp {
                     if self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized) {
                         iced::Color::WHITE
                     } else {
-                        theme::TEXT_SECONDARY
+                        theme::text_secondary()
                     },
                     Message::ToggleInspector,
                     theme::btn_tab(self.inspector_open && !matches!(self.inspector_mode, PanelMode::Minimized)),
@@ -360,8 +360,8 @@ impl TaktApp {
             row![
                 mouse_area(
                     row![
-                        icon(IconKind::Drawer, 11.0, theme::LCD_TEAL),
-                        text("Tracks (drag to move)").size(11.0).color(theme::TEXT_PRIMARY),
+                        icon(IconKind::Drawer, 11.0, theme::lcd_teal()),
+                        text("Tracks (drag to move)").size(11.0).color(theme::text_primary()),
                         space::horizontal(),
                     ]
                     .spacing(4)
@@ -369,26 +369,26 @@ impl TaktApp {
                 )
                 .on_press(Message::BeginDrag(DragHandle::FloatMove(PanelId::Inspector)))
                 .interaction(mouse::Interaction::Grab),
-                icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Inspector, PanelMode::Minimized), theme::btn_ghost, [2, 4]),
-                icon_btn(IconKind::Redock, theme::LCD_TEAL, Message::RedockPanel(PanelId::Inspector), theme::btn_ghost, [2, 4]),
+                icon_btn(IconKind::Minimize, theme::text_secondary(), Message::SetPanelMode(PanelId::Inspector, PanelMode::Minimized), theme::btn_ghost, [2, 4]),
+                icon_btn(IconKind::Redock, theme::lcd_teal(), Message::RedockPanel(PanelId::Inspector), theme::btn_ghost, [2, 4]),
             ]
             .spacing(2)
             .align_y(iced::Alignment::Center)
             .into()
         } else {
             row![
-                text("Tracks").size(11.0).color(theme::TEXT_MUTED),
+                text("Tracks").size(11.0).color(theme::text_muted()),
                 space::horizontal(),
                 icon_btn(
                     IconKind::Undock,
-                    theme::TEXT_SECONDARY,
+                    theme::text_secondary(),
                     Message::SetPanelMode(PanelId::Inspector, PanelMode::Undocked { x: 24.0, y: 74.0, w: self.inspector_w.max(260.0), h: 560.0 }),
                     theme::btn_ghost,
                     [2, 4],
                 ),
                 icon_btn(
                     IconKind::Minimize,
-                    theme::TEXT_SECONDARY,
+                    theme::text_secondary(),
                     Message::SetPanelMode(PanelId::Inspector, PanelMode::Minimized),
                     theme::btn_ghost,
                     [2, 4],
@@ -409,7 +409,7 @@ impl TaktApp {
                 .width(Length::Fill),
             scrollable(track_list).style(theme::scrollable_style).height(Length::Fixed(186.0)),
             container(space::vertical().height(1)).width(Length::Fill).height(Length::Fixed(1.0)).style(theme::divider_v_style),
-            text("Selected Track").size(11.0).color(theme::TEXT_MUTED),
+            text("Selected Track").size(11.0).color(theme::text_muted()),
         ]
         .spacing(5);
 
@@ -430,7 +430,7 @@ impl TaktApp {
                 )
                 .push(
                     column![
-                        text("Instrument").size(10.5).color(theme::TEXT_MUTED),
+                        text("Instrument").size(10.5).color(theme::text_muted()),
                         pick_list(inst_opts, Some(cur_inst), Message::SwitchTrackInstrument)
                             .style(theme::pick_list_style)
                             .menu_style(theme::menu_style)
@@ -445,7 +445,7 @@ impl TaktApp {
                             if t.locked { " · LOCKED" } else { "" }
                         ))
                             .size(11.0)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                             space::horizontal(),
                         with_tooltip(
                             button(text("Freeze").size(11.0))
@@ -481,7 +481,7 @@ impl TaktApp {
                                     icon(
                                         IconKind::Mic,
                                         11.0,
-                                        if self.mic_armed { iced::Color::WHITE } else { theme::ACCENT_RED }
+                                        if self.mic_armed { iced::Color::WHITE } else { theme::accent_red() }
                                     ),
                                     text("Mic").size(11.0),
                                 ]
@@ -499,7 +499,7 @@ impl TaktApp {
                             with_tooltip(
                                 icon_btn(
                                     IconKind::Copy,
-                                    theme::TEXT_SECONDARY,
+                                    theme::text_secondary(),
                                     Message::DuplicateTrack(tid),
                                     theme::btn_neutral,
                                     [4, 6],
@@ -512,7 +512,7 @@ impl TaktApp {
                             with_tooltip(
                                 icon_btn(
                                     if t.locked { IconKind::Lock } else { IconKind::Unlock },
-                                    if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::TEXT_SECONDARY },
+                                    if t.locked { iced::Color::from_rgb(0.10, 0.07, 0.02) } else { theme::text_secondary() },
                                     Message::ToggleTrackLock(tid),
                                     if t.locked { theme::btn_yellow } else { theme::btn_neutral },
                                     [4, 6],
@@ -523,7 +523,7 @@ impl TaktApp {
                         with_tooltip(
                             icon_btn(
                                 IconKind::Trash,
-                                if t.locked { theme::TEXT_MUTED } else { theme::TEXT_SECONDARY },
+                                if t.locked { theme::text_muted() } else { theme::text_secondary() },
                                 Message::DeleteTrack(tid),
                                 theme::btn_neutral,
                                 [4, 6],
@@ -538,17 +538,17 @@ impl TaktApp {
                     container(
                         column![
                             row![
-                                text("Volume").size(10.5).color(theme::TEXT_MUTED),
+                                text("Volume").size(10.5).color(theme::text_muted()),
                                 space::horizontal(),
-                                text(format!("{:+.1} dB", t.strip.gain_db)).size(12.0).color(theme::LCD_TEAL),
+                                text(format!("{:+.1} dB", t.strip.gain_db)).size(12.0).color(theme::lcd_teal()),
                             ],
                             slider(-48.0..=6.0, t.strip.gain_db, Message::TrackGainChanged)
                                 .step(0.5_f32)
                                 .style(theme::fader_style),
                             row![
-                                text("Pan (left / right)").size(10.5).color(theme::TEXT_MUTED),
+                                text("Pan (left / right)").size(10.5).color(theme::text_muted()),
                                 space::horizontal(),
-                                text(format!("{:+.2}", t.strip.pan)).size(12.0).color(theme::TEXT_SECONDARY),
+                                text(format!("{:+.2}", t.strip.pan)).size(12.0).color(theme::text_secondary()),
                             ],
                             slider(-1.0..=1.0, t.strip.pan, Message::TrackPanChanged)
                                 .step(0.01_f32)
@@ -567,16 +567,16 @@ impl TaktApp {
                 container(
                     column![
                         row![
-                            text("Master Output").size(11.0).color(theme::TEXT_MUTED),
+                            text("Master Output").size(11.0).color(theme::text_muted()),
                             space::horizontal(),
                             text(peak_db_label(peak_max))
                                 .size(11.5)
                                 .color(if peak_max > 0.95 {
-                                    theme::ACCENT_RED
+                                    theme::accent_red()
                                 } else if peak_max > 0.72 {
-                                    theme::ACCENT_YELLOW
+                                    theme::accent_yellow()
                                 } else {
-                                    theme::LCD_TEAL
+                                    theme::lcd_teal()
                                 }),
                         ],
                         Canvas::new(MeterProgram {
@@ -586,7 +586,7 @@ impl TaktApp {
                         .width(Length::Fill)
                         .height(Length::Fixed(24.0)),
                         row![
-                            text("Song loudness").size(11.0).color(theme::TEXT_SECONDARY),
+                            text("Song loudness").size(11.0).color(theme::text_secondary()),
                             space::horizontal(),
                             text(if self.lufs <= daw_engine::SILENCE_LUFS {
                                 "--".to_string()
@@ -594,7 +594,7 @@ impl TaktApp {
                                 format!("{:.1} LUFS", self.lufs)
                             })
                             .size(11.5)
-                            .color(theme::LCD_TEAL),
+                            .color(theme::lcd_teal()),
                         ],
                         text(loudness_text).size(10.5).color(loudness_color),
                     ]
@@ -605,8 +605,8 @@ impl TaktApp {
             )
             .push(
                 row![
-                    text(&self.status_line).size(11.0).color(theme::TEXT_MUTED).width(Length::Fill),
-                    text(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::TEXT_SECONDARY),
+                    text(&self.status_line).size(11.0).color(theme::text_muted()).width(Length::Fill),
+                    text(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::text_secondary()),
                 ]
                 .spacing(6),
             );
@@ -681,7 +681,7 @@ impl TaktApp {
             row![
                 text(crate::timeline::truncate_canvas_text(&self.project.name, 120.0, 11.0))
                     .size(12.5)
-                    .color(theme::TEXT_PRIMARY)
+                    .color(theme::text_primary())
                     .wrapping(iced::widget::text::Wrapping::None),
                 space::horizontal(),
                 with_tooltip(
@@ -693,7 +693,7 @@ impl TaktApp {
                                 if self.mic_armed || self.mic_rec_active {
                                     iced::Color::WHITE
                                 } else {
-                                    theme::ACCENT_RED
+                                    theme::accent_red()
                                 }
                             ),
                             text(if self.mic_rec_active { "REC" } else { "Mic" }).size(11.5).wrapping(iced::widget::text::Wrapping::None),
@@ -753,11 +753,11 @@ impl TaktApp {
                     "Fit full song horizontally in view",
                 ),
                 with_tooltip(
-                    icon_btn(IconKind::ZoomOut, theme::TEXT_SECONDARY, Message::ZoomOut, theme::btn_ghost, [3, 5]),
+                    icon_btn(IconKind::ZoomOut, theme::text_secondary(), Message::ZoomOut, theme::btn_ghost, [3, 5]),
                     "Zoom out timeline (Ctrl+Wheel)",
                 ),
                 with_tooltip(
-                    icon_btn(IconKind::ZoomIn, theme::TEXT_SECONDARY, Message::ZoomIn, theme::btn_ghost, [3, 5]),
+                    icon_btn(IconKind::ZoomIn, theme::text_secondary(), Message::ZoomIn, theme::btn_ghost, [3, 5]),
                     "Zoom in timeline (Ctrl+Wheel)",
                 ),
                 with_tooltip(
@@ -766,7 +766,7 @@ impl TaktApp {
                             icon(
                                 IconKind::Drawer,
                                 12.0,
-                                if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                                if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { iced::Color::WHITE } else { theme::text_secondary() },
                             ),
                             text(if self.drawer_open && !matches!(self.editor_mode, PanelMode::Minimized) { "Hide Editor" } else { "Editor" })
                                 .size(12.0)
@@ -794,7 +794,7 @@ impl TaktApp {
                             self.missing_assets.join(", ")
                         ))
                         .size(11.5)
-                        .color(theme::ACCENT_YELLOW),
+                        .color(theme::accent_yellow()),
                         space::horizontal(),
                         button(text("Dismiss").size(11.0))
                             .style(theme::btn_neutral)
@@ -827,28 +827,28 @@ impl TaktApp {
                 icon_label_btn(
                     IconKind::PianoRoll,
                     "Piano Roll",
-                    if self.drawer_tab == DrawerTab::PianoRoll { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    if self.drawer_tab == DrawerTab::PianoRoll { iced::Color::WHITE } else { theme::text_secondary() },
                     Message::SelectDrawerTab(DrawerTab::PianoRoll),
                     theme::btn_tab(self.drawer_tab == DrawerTab::PianoRoll),
                 ),
                 icon_label_btn(
                     IconKind::Automation,
                     "Automation",
-                    if self.drawer_tab == DrawerTab::Automation { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    if self.drawer_tab == DrawerTab::Automation { iced::Color::WHITE } else { theme::text_secondary() },
                     Message::SelectDrawerTab(DrawerTab::Automation),
                     theme::btn_tab(self.drawer_tab == DrawerTab::Automation),
                 ),
                 icon_label_btn(
                     IconKind::SmartControls,
                     "Instrument & FX",
-                    if self.drawer_tab == DrawerTab::Instrument { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    if self.drawer_tab == DrawerTab::Instrument { iced::Color::WHITE } else { theme::text_secondary() },
                     Message::SelectDrawerTab(DrawerTab::Instrument),
                     theme::btn_tab(self.drawer_tab == DrawerTab::Instrument),
                 ),
                 icon_label_btn(
                     IconKind::Mixer,
                     "Mixer",
-                    if self.drawer_tab == DrawerTab::Mixer { iced::Color::WHITE } else { theme::TEXT_SECONDARY },
+                    if self.drawer_tab == DrawerTab::Mixer { iced::Color::WHITE } else { theme::text_secondary() },
                     Message::SelectDrawerTab(DrawerTab::Mixer),
                     theme::btn_tab(self.drawer_tab == DrawerTab::Mixer),
                 ),
@@ -859,7 +859,7 @@ impl TaktApp {
 
             if is_float {
                 tab_bar = tab_bar.push(
-                    mouse_area(text("⠿ Drag").size(11.5).color(theme::LCD_TEAL))
+                    mouse_area(text("⠿ Drag").size(11.5).color(theme::lcd_teal()))
                         .on_press(Message::BeginDrag(DragHandle::FloatMove(PanelId::Editor)))
                         .interaction(mouse::Interaction::Grab),
                 );
@@ -875,11 +875,11 @@ impl TaktApp {
                 if !is_drums {
                     tab_bar = tab_bar
                         .push(with_tooltip(
-                            icon_btn(IconKind::ChevronDown, theme::TEXT_SECONDARY, Message::PianoOctDown, theme::btn_control, [4, 6]),
+                            icon_btn(IconKind::ChevronDown, theme::text_secondary(), Message::PianoOctDown, theme::btn_control, [4, 6]),
                             "Scroll piano roll down one octave",
                         ))
                         .push(with_tooltip(
-                            icon_btn(IconKind::ChevronUp, theme::TEXT_SECONDARY, Message::PianoOctUp, theme::btn_control, [4, 6]),
+                            icon_btn(IconKind::ChevronUp, theme::text_secondary(), Message::PianoOctUp, theme::btn_control, [4, 6]),
                             "Scroll piano roll up one octave",
                         ));
                 }
@@ -907,21 +907,21 @@ impl TaktApp {
             if is_float {
                 tab_bar = tab_bar
                     .push(with_tooltip(
-                        icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]),
+                        icon_btn(IconKind::Minimize, theme::text_secondary(), Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]),
                         "Minimize editor panel",
                     ))
                     .push(with_tooltip(
-                        icon_btn(IconKind::Redock, theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_ghost, [3, 5]),
+                        icon_btn(IconKind::Redock, theme::lcd_teal(), Message::RedockPanel(PanelId::Editor), theme::btn_ghost, [3, 5]),
                         "Redock editor into main window",
                     ));
             } else {
                 tab_bar = tab_bar
                     .push(with_tooltip(
-                        icon_btn(IconKind::Undock, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Undocked { x: 260.0, y: 310.0, w: 960.0, h: 420.0 }), theme::btn_ghost, [3, 5]),
+                        icon_btn(IconKind::Undock, theme::text_secondary(), Message::SetPanelMode(PanelId::Editor, PanelMode::Undocked { x: 260.0, y: 310.0, w: 960.0, h: 420.0 }), theme::btn_ghost, [3, 5]),
                         "Pop editor out as floating panel",
                     ))
                     .push(with_tooltip(
-                        icon_btn(IconKind::Minimize, theme::TEXT_SECONDARY, Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]),
+                        icon_btn(IconKind::Minimize, theme::text_secondary(), Message::SetPanelMode(PanelId::Editor, PanelMode::Minimized), theme::btn_ghost, [3, 5]),
                         "Minimize editor panel",
                     ));
             }
@@ -955,7 +955,7 @@ impl TaktApp {
                     let cur_a = all_kits.iter().find(|k| k.id == cur_a_id).cloned();
                     let cur_b = all_kits.iter().find(|k| k.id == cur_b_id).cloned();
                     hbar = hbar
-                        .push(text("A:").size(11.0).color(theme::TEXT_MUTED))
+                        .push(text("A:").size(11.0).color(theme::text_muted()))
                         .push(with_tooltip(
                             pick_list(all_kits.clone(), cur_a, |k| Message::SelectDrumBankKit {
                                 bank_b: false,
@@ -967,7 +967,7 @@ impl TaktApp {
                             .width(Length::Fixed(156.0)),
                             "Bank A drum kit (MIDI 36–51 / number row)",
                         ))
-                        .push(text("B:").size(11.0).color(theme::TEXT_MUTED))
+                        .push(text("B:").size(11.0).color(theme::text_muted()))
                         .push(with_tooltip(
                             pick_list(all_kits, cur_b, |k| Message::SelectDrumBankKit {
                                 bank_b: true,
@@ -983,7 +983,7 @@ impl TaktApp {
                     hbar = hbar.push(
                         text("Click add · Drag move · Shift+drag select · Alt+drag mute · Ctrl+wheel zoom")
                             .size(11.0)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                     );
                 }
                 hbar.push(space::horizontal())
@@ -1017,7 +1017,7 @@ impl TaktApp {
                         _ => "Edit instrument params, SoundFont presets, or insert/toggle FX",
                     })
                     .size(11.0)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::text_muted()),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center)
@@ -1100,13 +1100,13 @@ impl TaktApp {
                             clip.name().chars().take(28).collect()
                         };
                         let wave_bar = row![
-                            text("Waveform").size(11.5).color(theme::LCD_TEAL),
-                            text(cname).size(12.5).color(theme::TEXT_PRIMARY),
+                            text("Waveform").size(11.5).color(theme::lcd_teal()),
+                            text(cname).size(12.5).color(theme::text_primary()),
                             container(space::horizontal().width(1))
                                 .width(Length::Fixed(1.0))
                                 .height(Length::Fixed(16.0))
                                 .style(theme::divider_v_style),
-                            text("Gain").size(12.0).color(theme::TEXT_MUTED),
+                            text("Gain").size(12.0).color(theme::text_muted()),
                             with_tooltip(
                                 button(text(format!("{gain_db:+.1} dB")).size(11.5))
                                     .style(theme::btn_neutral)
@@ -1172,7 +1172,7 @@ impl TaktApp {
                         let mut empty_col = column![
                             text("No MIDI clip selected — double-click an instrument lane, or create one below.")
                                 .size(12.5)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         ]
                         .spacing(8)
                         .align_x(iced::Alignment::Center);
@@ -1195,7 +1195,7 @@ impl TaktApp {
                 DrawerTab::Automation => 'auto: {
                     let Some(tid) = self.selected_track else {
                         break 'auto container(
-                            text("Select a track to edit automation.").color(theme::TEXT_MUTED),
+                            text("Select a track to edit automation.").color(theme::text_muted()),
                         )
                         .padding(16)
                         .into();
@@ -1240,7 +1240,7 @@ impl TaktApp {
                             let choices = self.automation_choices();
                             if choices.is_empty() {
                                 break 'auto container(
-                                    text("Select a track to edit automation.").color(theme::TEXT_MUTED),
+                                    text("Select a track to edit automation.").color(theme::text_muted()),
                                 )
                                 .padding(16)
                                 .into();
@@ -1270,7 +1270,7 @@ impl TaktApp {
                             let fit_ppb = (avail_w / total_beats).clamp(2.0, 120.0);
 
                             controls = controls
-                                .push(text("Target").size(12.5).color(theme::TEXT_MUTED))
+                                .push(text("Target").size(12.5).color(theme::text_muted()))
                                 .push(
                                     pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
                                         .style(theme::pick_list_style)
@@ -1291,7 +1291,7 @@ impl TaktApp {
                                 ));
                             }
                             controls = controls
-                                .push(text("Curve").size(12.5).color(theme::TEXT_MUTED))
+                                .push(text("Curve").size(12.5).color(theme::text_muted()))
                                 .push(
                                     pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve)
                                         .style(theme::pick_list_style)
@@ -1371,7 +1371,7 @@ impl TaktApp {
                                     controls,
                                     container(
                                         text("Select a clip on the Timeline to edit its automation and preview it without track edits.")
-                                            .color(theme::TEXT_MUTED)
+                                            .color(theme::text_muted())
                                     )
                                     .padding(16),
                                 ]
@@ -1427,20 +1427,20 @@ impl TaktApp {
                             let fit_ppb = (avail_w / total_beats).clamp(2.0, 240.0);
 
                             controls = controls
-                                .push(text(clip_name).size(12.5).color(theme::TEXT_PRIMARY))
+                                .push(text(clip_name).size(12.5).color(theme::text_primary()))
                                 .push(
                                     pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
                                         .style(theme::pick_list_style)
                                         .menu_style(theme::menu_style)
                                         .text_size(12.5),
                                 )
-                                .push(text("Gain").size(12.0).color(theme::TEXT_MUTED))
+                                .push(text("Gain").size(12.0).color(theme::text_muted()))
                                 .push(
                                     slider(-24.0..=12.0, clip_gain.clamp(-24.0, 12.0), Message::ClipGainChanged)
                                     .on_release(Message::Timeline(TimelineMsg::EndClipDrag))
                                         .step(0.5_f32)
                                         .width(Length::Fixed(78.0))
-                                        .style(theme::slider_style(theme::ACCENT_YELLOW)),
+                                        .style(theme::slider_style(theme::accent_yellow())),
                                 )
                                 .push(with_tooltip(
                                     button(text(format!("{clip_gain:+.1} dB")).size(11.5))
@@ -1532,12 +1532,12 @@ impl TaktApp {
                                 let mut card = column![
                                     row![
                                         icon(IconKind::SynthWave, 14.0, accent),
-                                        text("Synthesizer").size(13.0).color(theme::TEXT_PRIMARY),
+                                        text("Synthesizer").size(13.0).color(theme::text_primary()),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
                                     row![
-                                        text("Waveform").width(Length::Fixed(92.0)).size(12.5).color(theme::TEXT_SECONDARY),
+                                        text("Waveform").width(Length::Fixed(92.0)).size(12.5).color(theme::text_secondary()),
                                         pick_list(opts, Some(wf_label), Message::WaveformSelected)
                                             .style(theme::pick_list_style)
                                             .menu_style(theme::menu_style)
@@ -1552,14 +1552,14 @@ impl TaktApp {
                                     let id = desc.id;
                                     card = card.push(
                                         row![
-                                            text(desc.name).width(Length::Fixed(92.0)).size(12.5).color(theme::TEXT_SECONDARY),
+                                            text(desc.name).width(Length::Fixed(92.0)).size(12.5).color(theme::text_secondary()),
                                             slider(desc.min..=desc.max, val, move |v| Message::SynthParamChanged(id, v))
                                                 .style(theme::slider_style(accent))
                                                 .width(Length::Fill),
                                             container(
                                                 text(format!("{val:.1} {}", desc.unit))
                                                     .size(11.5)
-                                                    .color(theme::LCD_TEAL),
+                                                    .color(theme::lcd_teal()),
                                             )
                                             .padding([2, 6])
                                             .width(Length::Fixed(74.0))
@@ -1593,7 +1593,7 @@ impl TaktApp {
                                 let mut card = column![
                                     row![
                                         icon(IconKind::DrumPads, 14.0, accent),
-                                        text("Drum Kits").size(12.5).color(theme::TEXT_PRIMARY),
+                                        text("Drum Kits").size(12.5).color(theme::text_primary()),
                                         button(text(badge_label).size(11.0))
                                             .style(move |th, st| {
                                                 if peeking {
@@ -1610,7 +1610,7 @@ impl TaktApp {
                                                     icon(
                                                         IconKind::Record,
                                                         11.0,
-                                                        if self.recording { iced::Color::WHITE } else { theme::ACCENT_RED },
+                                                        if self.recording { iced::Color::WHITE } else { theme::accent_red() },
                                                     ),
                                                     text("Rec").size(11.0),
                                                 ]
@@ -1623,13 +1623,13 @@ impl TaktApp {
                                             "Toggle Recording onto this track (synced with top Rec)",
                                         ),
                                         space::horizontal(),
-                                        text("A:").size(11.0).color(theme::TEXT_MUTED),
+                                        text("A:").size(11.0).color(theme::text_muted()),
                                         pick_list(all_kits.clone(), cur_a, |k| Message::SelectDrumBankKit { bank_b: false, kit_id: k.id })
                                             .style(theme::pick_list_style)
                                             .menu_style(theme::menu_style)
                                             .text_size(11.5)
                                             .width(Length::Fixed(132.0)),
-                                        text("B:").size(11.0).color(theme::TEXT_MUTED),
+                                        text("B:").size(11.0).color(theme::text_muted()),
                                         pick_list(all_kits, cur_b, |k| Message::SelectDrumBankKit { bank_b: true, kit_id: k.id })
                                             .style(theme::pick_list_style)
                                             .menu_style(theme::menu_style)
@@ -1672,7 +1672,7 @@ impl TaktApp {
                                                 pad.name
                                             ))
                                             .size(11.0)
-                                            .color(theme::TEXT_MUTED),
+                                            .color(theme::text_muted()),
                                             space::horizontal(),
                                             button(text(if pad.muted { "Unmute" } else { "Mute" }).size(12.0))
                                                 .style(theme::btn_mute(pad.muted))
@@ -1684,13 +1684,13 @@ impl TaktApp {
                                     );
                                     card = card.push(
                                         row![
-                                            text(format!("Gain {:.1}dB", pad.gain_db)).width(Length::Fixed(72.0)).size(11.5).color(theme::LCD_TEAL),
+                                            text(format!("Gain {:.1}dB", pad.gain_db)).width(Length::Fixed(72.0)).size(11.5).color(theme::lcd_teal()),
                                             slider(-48.0..=12.0, pad.gain_db, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::GainDb as u32, v))
                                                 .style(theme::slider_style(accent)),
-                                            text(format!("Pan {:+.2}", pad.pan)).width(Length::Fixed(60.0)).size(11.5).color(theme::TEXT_SECONDARY),
+                                            text(format!("Pan {:+.2}", pad.pan)).width(Length::Fixed(60.0)).size(11.5).color(theme::text_secondary()),
                                             slider(-1.0..=1.0, pad.pan, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::Pan as u32, v))
                                                 .style(theme::slider_style(accent)),
-                                            text(format!("Tune {:+.0}st", pad.tune_semitones)).width(Length::Fixed(64.0)).size(11.5).color(theme::TEXT_SECONDARY),
+                                            text(format!("Tune {:+.0}st", pad.tune_semitones)).width(Length::Fixed(64.0)).size(11.5).color(theme::text_secondary()),
                                             slider(-24.0..=24.0, pad.tune_semitones, move |v| Message::DrumPadParamChanged(pi, DrumPadParamId::TuneSemitones as u32, v))
                                                 .style(theme::slider_style(accent)),
                                         ]
@@ -1740,20 +1740,20 @@ impl TaktApp {
                                 let mut card = column![
                                     row![
                                         icon(IconKind::SoundFontKeys, 14.0, accent),
-                                        text("SoundFont Player").size(13.0).color(theme::TEXT_PRIMARY),
+                                        text("SoundFont Player").size(13.0).color(theme::text_primary()),
                                         space::horizontal(),
                                         button(text("Load .sf2").size(12.0)).style(theme::btn_neutral).padding([4, 8]).on_press(Message::LoadCustomSoundFont),
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
                                     row![
-                                        text("Preset").size(12.5).color(theme::TEXT_SECONDARY),
+                                        text("Preset").size(12.5).color(theme::text_secondary()),
                                         pick_list(preset_choices, Some(cur_preset), Message::SelectSoundFontPreset)
                                             .style(theme::pick_list_style)
                                             .menu_style(theme::menu_style)
                                             .text_size(12.5)
                                             .width(Length::Fixed(180.0)),
-                                        container(text(format!("B{bank}:P{program}")).size(12.0).color(theme::LCD_TEAL)).padding([3, 7]).style(theme::well_style),
+                                        container(text(format!("B{bank}:P{program}")).size(12.0).color(theme::lcd_teal())).padding([3, 7]).style(theme::well_style),
                                         button(text("-").size(12.0)).style(theme::btn_control).padding([3, 6]).on_press(Message::SoundFontProgramChanged(program.saturating_sub(1))),
                                         button(text("+").size(12.0)).style(theme::btn_control).padding([3, 6]).on_press(Message::SoundFontProgramChanged(program.saturating_add(1).min(127))),
                                     ]
@@ -1773,10 +1773,10 @@ impl TaktApp {
                                     let id = desc.id;
                                     card = card.push(
                                         row![
-                                            text(desc.name).width(Length::Fixed(104.0)).size(12.5).color(theme::TEXT_SECONDARY),
+                                            text(desc.name).width(Length::Fixed(104.0)).size(12.5).color(theme::text_secondary()),
                                             slider(desc.min..=desc.max, *val, move |v| Message::SoundFontParamChanged(id, v))
                                                 .style(theme::slider_style(accent)),
-                                            container(text(format!("{val:.1}")).size(11.5).color(theme::LCD_TEAL))
+                                            container(text(format!("{val:.1}")).size(11.5).color(theme::lcd_teal()))
                                                 .padding([2, 6])
                                                 .width(Length::Fixed(48.0))
                                                 .style(theme::well_style),
@@ -1793,17 +1793,17 @@ impl TaktApp {
                                 let loaded = self.clap_instances.contains_key(&dev_id);
                                 let mut card = column![
                                     row![
-                                        icon(IconKind::ClapPlug, 14.0, if loaded { theme::LCD_TEAL } else { theme::ACCENT_RED }),
+                                        icon(IconKind::ClapPlug, 14.0, if loaded { theme::lcd_teal() } else { theme::accent_red() }),
                                         text(format!("{}: {plugin_name}", format.label())).size(13.0).color(if loaded {
-                                            theme::TEXT_PRIMARY
+                                            theme::text_primary()
                                         } else {
-                                            theme::ACCENT_RED
+                                            theme::accent_red()
                                         }),
                                         space::horizontal(),
                                         icon_label_btn(
                                             IconKind::ExternalUi,
                                             if ed_open { "Close Window" } else { "Pop-out UI" },
-                                            if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY },
+                                            if ed_open { iced::Color::WHITE } else { theme::text_primary() },
                                             Message::ToggleClapEditor(dev_id),
                                             if ed_open { theme::btn_blue } else { theme::btn_neutral },
                                         ),
@@ -1816,7 +1816,7 @@ impl TaktApp {
                                     .align_y(iced::Alignment::Center),
                                     text("The plugin opens in its own window.")
                                         .size(11.0)
-                                        .color(theme::TEXT_MUTED),
+                                        .color(theme::text_muted()),
                                 ]
                                 .spacing(5);
                                 if !loaded {
@@ -1825,7 +1825,7 @@ impl TaktApp {
                                             row![
                                                 text(self.plugin_problem(dev_id))
                                                     .size(11.5)
-                                                    .color(theme::ACCENT_YELLOW)
+                                                    .color(theme::accent_yellow())
                                                     .width(Length::Fill),
                                                 button(text("Rescan").size(11.0))
                                                     .style(theme::btn_control)
@@ -1876,10 +1876,10 @@ impl TaktApp {
                                         let pid = p.id;
                                         card = card.push(
                                             row![
-                                                text(&p.name).width(Length::Fixed(130.0)).size(12.0).color(theme::TEXT_SECONDARY),
+                                                text(&p.name).width(Length::Fixed(130.0)).size(12.0).color(theme::text_secondary()),
                                                 slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(dev_id, pid, v))
                                                     .style(theme::slider_style(accent)),
-                                                container(text(format!("{:.2}", p.current)).size(11.0).color(theme::LCD_TEAL))
+                                                container(text(format!("{:.2}", p.current)).size(11.0).color(theme::lcd_teal()))
                                                     .padding([2, 5])
                                                     .width(Length::Fixed(52.0))
                                                     .style(theme::well_style),
@@ -1902,7 +1902,7 @@ impl TaktApp {
                             })
                         });
                         let mut acard = column![
-                            text("Audio Track — insert effects on the right.").size(13.0).color(theme::TEXT_MUTED),
+                            text("Audio Track — insert effects on the right.").size(13.0).color(theme::text_muted()),
                         ]
                         .spacing(8);
                         if let Some((tid, cid)) = audio_sel {
@@ -1925,7 +1925,7 @@ impl TaktApp {
                             );
                             let version = self.clip_clean_version(tid, cid);
                             let mut clean_row = row![
-                                text("Clean Vocal").size(13.0).color(theme::TEXT_PRIMARY),
+                                text("Clean Vocal").size(13.0).color(theme::text_primary()),
                             ]
                             .spacing(6)
                             .align_y(iced::Alignment::Center);
@@ -1969,10 +1969,10 @@ impl TaktApp {
                     // Right column: Track FX | Master Bus scope switcher + always-visible CLAP card
                     let mut fx_col = column![
                         row![
-                            icon(IconKind::SmartControls, 13.0, theme::LCD_TEAL),
+                            icon(IconKind::SmartControls, 13.0, theme::lcd_teal()),
                             text(if self.fx_scope_master { "Master Effects" } else { "Track Effects" })
                                 .size(13.0)
-                                .color(theme::TEXT_PRIMARY),
+                                .color(theme::text_primary()),
                             space::horizontal(),
                             button(text("Track").size(11.5))
                                 .style(theme::btn_tab(!self.fx_scope_master))
@@ -1995,21 +1995,21 @@ impl TaktApp {
                                 container(
                                     column![
                                         row![
-                                            text("Master Volume").size(11.0).color(theme::TEXT_MUTED),
+                                            text("Master Volume").size(11.0).color(theme::text_muted()),
                                             space::horizontal(),
-                                            text(format!("{:+.1} dB", self.project.master.gain_db)).size(11.5).color(theme::LCD_TEAL),
+                                            text(format!("{:+.1} dB", self.project.master.gain_db)).size(11.5).color(theme::lcd_teal()),
                                         ],
                                         slider(-24.0..=6.0, self.project.master.gain_db, Message::MasterGainChanged)
                                             .step(0.5_f32)
                                             .style(theme::fader_style),
                                         row![
-                                            text("Master Pan").size(11.0).color(theme::TEXT_MUTED),
+                                            text("Master Pan").size(11.0).color(theme::text_muted()),
                                             space::horizontal(),
-                                            text(format!("{:+.2}", self.project.master.pan)).size(11.5).color(theme::TEXT_SECONDARY),
+                                            text(format!("{:+.2}", self.project.master.pan)).size(11.5).color(theme::text_secondary()),
                                         ],
                                         slider(-1.0..=1.0, self.project.master.pan, Message::MasterPanChanged)
                                             .step(0.01_f32)
-                                            .style(theme::slider_style(theme::LCD_TEAL)),
+                                            .style(theme::slider_style(theme::lcd_teal())),
                                     ]
                                     .spacing(4),
                                 )
@@ -2040,14 +2040,14 @@ impl TaktApp {
                                         row![
                                             icon_btn(
                                                 IconKind::Power,
-                                                if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                if fx.bypassed { theme::text_muted() } else { iced::Color::WHITE },
                                                 Message::ToggleMasterEffectBypass(fx_id),
                                                 if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                 [3, 5],
                                             ),
-                                            text(params.kind_name()).size(13.0).color(if fx.bypassed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY }),
+                                            text(params.kind_name()).size(13.0).color(if fx.bypassed { theme::text_muted() } else { theme::text_primary() }),
                                             space::horizontal(),
-                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                            icon_btn(IconKind::Close, theme::text_secondary(), Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
                                         ]
                                         .spacing(6)
                                         .align_y(iced::Alignment::Center),
@@ -2059,10 +2059,10 @@ impl TaktApp {
                                         let val_label = format_fx_param(val, d);
                                         card = card.push(
                                             row![
-                                                text(d.name).width(Length::Fixed(78.0)).size(11.5).color(theme::TEXT_SECONDARY),
+                                                text(d.name).width(Length::Fixed(78.0)).size(11.5).color(theme::text_secondary()),
                                                 slider(d.min..=d.max, val, move |v| Message::MasterEffectParamChanged(fx_id, pid, v))
-                                                    .style(theme::slider_style(theme::ACCENT_YELLOW)),
-                                                container(text(val_label).size(11.0).color(theme::LCD_TEAL))
+                                                    .style(theme::slider_style(theme::accent_yellow())),
+                                                container(text(val_label).size(11.0).color(theme::lcd_teal()))
                                                     .padding([1, 4])
                                                     .width(Length::Fixed(58.0))
                                                     .style(theme::well_style),
@@ -2080,32 +2080,32 @@ impl TaktApp {
                                         row![
                                             icon_btn(
                                                 IconKind::Power,
-                                                if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                if fx.bypassed { theme::text_muted() } else { iced::Color::WHITE },
                                                 Message::ToggleMasterEffectBypass(fx_id),
                                                 if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                 [3, 5],
                                             ),
-                                            text(format!("{}: {plugin_name}", format.label())).size(12.5).color(if loaded { theme::TEXT_PRIMARY } else { theme::ACCENT_RED }),
+                                            text(format!("{}: {plugin_name}", format.label())).size(12.5).color(if loaded { theme::text_primary() } else { theme::accent_red() }),
                                             space::horizontal(),
-                                            icon_btn(IconKind::ExternalUi, if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY }, Message::ToggleClapEditor(fx_id), if ed_open { theme::btn_blue } else { theme::btn_neutral }, [3, 5]),
-                                            icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                            icon_btn(IconKind::ExternalUi, if ed_open { iced::Color::WHITE } else { theme::text_primary() }, Message::ToggleClapEditor(fx_id), if ed_open { theme::btn_blue } else { theme::btn_neutral }, [3, 5]),
+                                            icon_btn(IconKind::Close, theme::text_secondary(), Message::RemoveMasterEffect(fx_id), theme::btn_ghost, [3, 5]),
                                         ]
                                         .spacing(4)
                                         .align_y(iced::Alignment::Center),
                                     ]
                                     .spacing(4);
                                     if !loaded {
-                                        card = card.push(text(self.plugin_problem(fx_id)).size(11.5).color(theme::ACCENT_YELLOW));
+                                        card = card.push(text(self.plugin_problem(fx_id)).size(11.5).color(theme::accent_yellow()));
                                     } else if let Some(params) = self.clap_params.get(&fx_id) {
                                         let fx_limit = if self.clap_show_all_params { params.len() } else { 6 };
                                         for p in params.iter().take(fx_limit) {
                                             let pid = p.id;
                                             card = card.push(
                                                 row![
-                                                    text(&p.name).width(Length::Fixed(86.0)).size(11.5).color(theme::TEXT_SECONDARY),
+                                                    text(&p.name).width(Length::Fixed(86.0)).size(11.5).color(theme::text_secondary()),
                                                     slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(fx_id, pid, v))
-                                                        .style(theme::slider_style(theme::LCD_TEAL)),
-                                                    container(text(format!("{:.2}", p.current)).size(11.0).color(theme::LCD_TEAL))
+                                                        .style(theme::slider_style(theme::lcd_teal())),
+                                                    container(text(format!("{:.2}", p.current)).size(11.0).color(theme::lcd_teal()))
                                                         .padding([1, 4])
                                                         .width(Length::Fixed(44.0))
                                                         .style(theme::well_style),
@@ -2155,18 +2155,18 @@ impl TaktApp {
                                             row![
                                                 icon_btn(
                                                     IconKind::Power,
-                                                    if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                    if fx.bypassed { theme::text_muted() } else { iced::Color::WHITE },
                                                     Message::ToggleEffectBypass(fx_id),
                                                     if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                     [3, 5],
                                                 ),
                                                 text(params.kind_name()).size(13.0).color(if fx.bypassed {
-                                                    theme::TEXT_MUTED
+                                                    theme::text_muted()
                                                 } else {
-                                                    theme::TEXT_PRIMARY
+                                                    theme::text_primary()
                                                 }),
                                                 space::horizontal(),
-                                                icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                                icon_btn(IconKind::Close, theme::text_secondary(), Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
                                             ]
                                             .spacing(6)
                                             .align_y(iced::Alignment::Center),
@@ -2178,10 +2178,10 @@ impl TaktApp {
                                             let val_label = format_fx_param(val, d);
                                             card = card.push(
                                                 row![
-                                                    text(d.name).width(Length::Fixed(78.0)).size(11.5).color(theme::TEXT_SECONDARY),
+                                                    text(d.name).width(Length::Fixed(78.0)).size(11.5).color(theme::text_secondary()),
                                                     slider(d.min..=d.max, val, move |v| Message::EffectParamChanged(fx_id, pid, v))
-                                                        .style(theme::slider_style(theme::ACCENT_BLUE)),
-                                                    container(text(val_label).size(11.0).color(theme::LCD_TEAL))
+                                                        .style(theme::slider_style(theme::accent_blue())),
+                                                    container(text(val_label).size(11.0).color(theme::lcd_teal()))
                                                         .padding([1, 4])
                                                         .width(Length::Fixed(58.0))
                                                         .style(theme::well_style),
@@ -2199,25 +2199,25 @@ impl TaktApp {
                                             row![
                                                 icon_btn(
                                                     IconKind::Power,
-                                                    if fx.bypassed { theme::TEXT_MUTED } else { iced::Color::WHITE },
+                                                    if fx.bypassed { theme::text_muted() } else { iced::Color::WHITE },
                                                     Message::ToggleEffectBypass(fx_id),
                                                     if fx.bypassed { theme::btn_neutral } else { theme::btn_green },
                                                     [3, 5],
                                                 ),
                                                 text(format!("{}: {plugin_name}", format.label())).size(12.5).color(if loaded {
-                                                    theme::TEXT_PRIMARY
+                                                    theme::text_primary()
                                                 } else {
-                                                    theme::ACCENT_RED
+                                                    theme::accent_red()
                                                 }),
                                                 space::horizontal(),
                                                 icon_btn(
                                                     IconKind::ExternalUi,
-                                                    if ed_open { iced::Color::WHITE } else { theme::TEXT_PRIMARY },
+                                                    if ed_open { iced::Color::WHITE } else { theme::text_primary() },
                                                     Message::ToggleClapEditor(fx_id),
                                                     if ed_open { theme::btn_blue } else { theme::btn_neutral },
                                                     [3, 5],
                                                 ),
-                                                icon_btn(IconKind::Close, theme::TEXT_SECONDARY, Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
+                                                icon_btn(IconKind::Close, theme::text_secondary(), Message::RemoveEffect(fx_id), theme::btn_ghost, [3, 5]),
                                             ]
                                             .spacing(4)
                                             .align_y(iced::Alignment::Center),
@@ -2226,7 +2226,7 @@ impl TaktApp {
                                         if !loaded {
                                             card = card.push(
                                                 row![
-                                                    text(self.plugin_problem(fx_id)).size(11.5).color(theme::ACCENT_YELLOW).width(Length::Fill),
+                                                    text(self.plugin_problem(fx_id)).size(11.5).color(theme::accent_yellow()).width(Length::Fill),
                                                     button(text("Rescan").size(11.0))
                                                         .style(theme::btn_control)
                                                         .padding([2, 7])
@@ -2240,10 +2240,10 @@ impl TaktApp {
                                                 let pid = p.id;
                                                 card = card.push(
                                                     row![
-                                                        text(&p.name).width(Length::Fixed(86.0)).size(11.5).color(theme::TEXT_SECONDARY),
+                                                        text(&p.name).width(Length::Fixed(86.0)).size(11.5).color(theme::text_secondary()),
                                                         slider(p.min as f32..=p.max as f32, p.current as f32, move |v| Message::ClapParamChanged(fx_id, pid, v))
-                                                            .style(theme::slider_style(theme::LCD_TEAL)),
-                                                        container(text(format!("{:.2}", p.current)).size(11.0).color(theme::LCD_TEAL))
+                                                            .style(theme::slider_style(theme::lcd_teal())),
+                                                        container(text(format!("{:.2}", p.current)).size(11.0).color(theme::lcd_teal()))
                                                             .padding([1, 4])
                                                             .width(Length::Fixed(44.0))
                                                             .style(theme::well_style),
@@ -2272,14 +2272,14 @@ impl TaktApp {
                     // Always-visible CLAP Plugins card (no hidden dropdowns!)
                     let mut clap_card = column![
                         row![
-                            icon(IconKind::ClapPlug, 12.0, theme::LCD_TEAL),
+                            icon(IconKind::ClapPlug, 12.0, theme::lcd_teal()),
                             text(if self.scanned_plugins.is_empty() {
                                 "Plugins".to_string()
                             } else {
                                 format!("Plugins ({})", self.scanned_plugins.len())
                             })
                             .size(12.0)
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::text_primary()),
                             space::horizontal(),
                             button(text(if self.scanned_plugins.is_empty() { "Scan..." } else { "Browse..." }).size(11.5))
                                 .style(theme::btn_control)
@@ -2325,7 +2325,7 @@ impl TaktApp {
                         }
                     } else {
                         clap_card = clap_card.push(
-                            text("Click Scan... to discover installed CLAP & VST3 synths & effects.").size(11.0).color(theme::TEXT_MUTED),
+                            text("Click Scan... to discover installed CLAP & VST3 synths & effects.").size(11.0).color(theme::text_muted()),
                         );
                     }
                     fx_col = fx_col.push(container(clap_card).padding(8).style(theme::well_style));
@@ -2453,7 +2453,7 @@ impl TaktApp {
         if self.keys_strip_open {
             let strip_accent = sel_track
                 .map(|t| theme::track_color(t.color_index))
-                .unwrap_or(theme::ACCENT_BLUE);
+                .unwrap_or(theme::accent_blue());
             let drum_labels = sel_track.and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
                 Some(DeviceKind::DrumSampler { pads, .. }) => {
                     let bp = pads; // these keys always play notes 36-51, i.e. Bank A
@@ -2473,14 +2473,14 @@ impl TaktApp {
                     row![
                         column![
                             row![
-                                text(format!("O{}", self.kb.octave)).size(11.0).font(theme::FONT_NUMBERS).color(theme::LCD_TEAL).width(Length::Fixed(18.0)),
+                                text(format!("O{}", self.kb.octave)).size(11.0).font(theme::FONT_NUMBERS).color(theme::lcd_teal()).width(Length::Fixed(18.0)),
                                 button(text("-").size(11.0)).style(theme::btn_control).padding([1, 5]).on_press(Message::OctaveDown),
                                 button(text("+").size(11.0)).style(theme::btn_control).padding([1, 5]).on_press(Message::OctaveUp),
                             ]
                             .spacing(2)
                             .align_y(iced::Alignment::Center),
                             row![
-                                text(format!("V{}", self.kb.velocity)).size(11.0).font(theme::FONT_NUMBERS).color(theme::TEXT_SECONDARY).width(Length::Fixed(28.0)),
+                                text(format!("V{}", self.kb.velocity)).size(11.0).font(theme::FONT_NUMBERS).color(theme::text_secondary()).width(Length::Fixed(28.0)),
                                 button(text("-").size(11.0)).style(theme::btn_control).padding([1, 4]).on_press(Message::VelocityDown),
                                 button(text("+").size(11.0)).style(theme::btn_control).padding([1, 4]).on_press(Message::VelocityUp),
                             ]
@@ -2510,17 +2510,17 @@ impl TaktApp {
             );
         }
         if insp_min || ed_min {
-            let mut rail = row![text("Dock:").size(11.0).color(theme::TEXT_MUTED)].spacing(6).align_y(iced::Alignment::Center);
+            let mut rail = row![text("Dock:").size(11.0).color(theme::text_muted())].spacing(6).align_y(iced::Alignment::Center);
             if insp_min {
-                rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Inspector", theme::LCD_TEAL, Message::RedockPanel(PanelId::Inspector), theme::btn_control));
+                rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Inspector", theme::lcd_teal(), Message::RedockPanel(PanelId::Inspector), theme::btn_control));
             }
             if ed_min {
-                rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Editor", theme::LCD_TEAL, Message::RedockPanel(PanelId::Editor), theme::btn_control));
+                rail = rail.push(icon_label_btn(IconKind::Redock, "Restore Editor", theme::lcd_teal(), Message::RedockPanel(PanelId::Editor), theme::btn_control));
             }
             rail = rail.push(space::horizontal());
         let notice_short = crate::timeline::truncate_canvas_text(&self.notice, 260.0, 9.5);
         if !notice_short.is_empty() {
-            rail = rail.push(text(notice_short).size(11.0).color(theme::ACCENT_YELLOW));
+            rail = rail.push(text(notice_short).size(11.0).color(theme::accent_yellow()));
         }
             base_col = base_col.push(
                 container(rail)
@@ -2542,7 +2542,7 @@ impl TaktApp {
             && let PanelMode::Undocked { x, y, w, h } = self.inspector_mode
         {
             let resize_corner = mouse_area(
-                container(text("◢").size(11.0).color(theme::TEXT_MUTED)).padding([0, 3]),
+                container(text("◢").size(11.0).color(theme::text_muted())).padding([0, 3]),
             )
             .on_press(Message::BeginDrag(DragHandle::FloatResize(PanelId::Inspector)))
             .interaction(mouse::Interaction::ResizingDiagonallyDown);
@@ -2566,7 +2566,7 @@ impl TaktApp {
             && let PanelMode::Undocked { x, y, w, h } = self.editor_mode
         {
             let resize_corner = mouse_area(
-                container(text("◢").size(11.0).color(theme::TEXT_MUTED)).padding([0, 3]),
+                container(text("◢").size(11.0).color(theme::text_muted())).padding([0, 3]),
             )
             .on_press(Message::BeginDrag(DragHandle::FloatResize(PanelId::Editor)))
             .interaction(mouse::Interaction::ResizingDiagonallyDown);
@@ -2604,10 +2604,12 @@ impl TaktApp {
             } else {
                 8.0
             };
-            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 250.0).max(16.0));
-            let py = (my + 110.0).clamp(60.0, (self.win_size.height - 420.0).max(60.0));
+            // The menu is 300 wide. A rough height is enough: it scrolls if the window is too low.
+            let high = (if is_audio { 570.0_f32 } else { 380.0 }).min(self.win_size.height - 76.0);
+            let px = (insp_off + mx).clamp(16.0, (self.win_size.width - 316.0).max(16.0));
+            let py = (my + 110.0).clamp(60.0, (self.win_size.height - high - 12.0).max(60.0));
             let mut mcol = column![
-                text(if is_audio { "Audio Clip" } else { "MIDI Clip" }).size(11.0).color(theme::LCD_TEAL),
+                text(if is_audio { "Audio Clip" } else { "MIDI Clip" }).size(11.0).color(theme::lcd_teal()),
             ]
             .spacing(3);
             if is_audio {
@@ -2719,7 +2721,7 @@ impl TaktApp {
                 );
             }
             mcol = mcol
-                .push(text("Fade in").size(10.5).color(theme::TEXT_MUTED))
+                .push(text("Fade in").size(10.5).color(theme::text_muted()))
                 .push(
                     row![
                         button(text("1 bar").size(11.5))
@@ -2744,7 +2746,7 @@ impl TaktApp {
                     ]
                     .spacing(3),
                 )
-                .push(text("Fade out").size(10.5).color(theme::TEXT_MUTED))
+                .push(text("Fade out").size(10.5).color(theme::text_muted()))
                 .push(
                     row![
                         button(text("1 bar").size(11.5))
@@ -2785,8 +2787,9 @@ impl TaktApp {
                     .width(Length::Fill)
                     .on_press(Message::Timeline(TimelineMsg::DeleteClip(tid, cid))),
             );
-            let card = container(mcol)
+            let card = container(scrollable(mcol))
                 .padding(8)
+                .max_height((self.win_size.height - py - 8.0).max(120.0))
                 .width(Length::Fixed(300.0))
                 .style(theme::panel_style);
             let backdrop = mouse_area(
@@ -2805,12 +2808,12 @@ impl TaktApp {
         if self.file_menu_open {
             let item = |ic: Option<IconKind>, label: &'static str, msg: Message| -> Element<'_, Message> {
                 let content: Element<'_, Message> = if let Some(k) = ic {
-                    row![icon(k, 12.0, theme::TEXT_SECONDARY), text(label).size(13.0).color(theme::TEXT_PRIMARY)]
+                    row![icon(k, 12.0, theme::text_secondary()), text(label).size(13.0).color(theme::text_primary())]
                         .spacing(7)
                         .align_y(iced::Alignment::Center)
                         .into()
                 } else {
-                    row![space::horizontal().width(Length::Fixed(12.0)), text(label).size(13.0).color(theme::TEXT_PRIMARY)]
+                    row![space::horizontal().width(Length::Fixed(12.0)), text(label).size(13.0).color(theme::text_primary())]
                         .spacing(7)
                         .align_y(iced::Alignment::Center)
                         .into()
@@ -2873,7 +2876,7 @@ impl TaktApp {
                 list_col = list_col.push(
                     text("No recent projects yet. Open or save a .alo project to see it here.")
                         .size(12.5)
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
             } else {
                 for p in &self.app_config.recent_projects {
@@ -2886,7 +2889,7 @@ impl TaktApp {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| p.display().to_string());
                     let badge = if is_alo { "ALO" } else { "Old" };
-                    let badge_col = if is_alo { theme::LCD_TEAL } else { theme::ACCENT_AMBER };
+                    let badge_col = if is_alo { theme::lcd_teal() } else { theme::accent_amber() };
                     let exists = p.exists();
                     let full_str = p.display().to_string();
                     list_col = list_col.push(
@@ -2901,8 +2904,8 @@ impl TaktApp {
                                             ..Default::default()
                                         }),
                                     column![
-                                        text(name).size(13.0).color(if exists { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED }),
-                                        text(full_str).size(11.0).color(theme::TEXT_MUTED),
+                                        text(name).size(13.0).color(if exists { theme::text_primary() } else { theme::text_muted() }),
+                                        text(full_str).size(11.0).color(theme::text_muted()),
                                     ]
                                     .spacing(1),
                                 ]
@@ -2915,7 +2918,7 @@ impl TaktApp {
                             .on_press(Message::OpenRecentProject(p.clone())),
                             icon_btn(
                                 IconKind::Close,
-                                theme::TEXT_MUTED,
+                                theme::text_muted(),
                                 Message::RemoveRecentProject(p.clone()),
                                 theme::btn_ghost,
                                 [4, 6],
@@ -2929,7 +2932,7 @@ impl TaktApp {
             let card = container(
                 column![
                     row![
-                        text("Recent Projects").size(14.0).color(theme::TEXT_PRIMARY),
+                        text("Recent Projects").size(14.0).color(theme::text_primary()),
                         space::horizontal(),
                         button(text("Close").size(12.0))
                             .style(theme::btn_neutral)
@@ -3075,14 +3078,13 @@ impl TaktApp {
             }
         }
 
-        if let Some(rec_path) = &self.pending_recovery {
+        if self.pending_recovery.is_some() {
             let card = container(
                 column![
-                    text("Recover Unsaved Song").size(15.0).color(theme::ACCENT_YELLOW),
+                    text("Recover Unsaved Song").size(15.0).color(theme::accent_yellow()),
                     text("Anti-Logic was closed last time before your song was saved. Do you want it back?")
                         .size(13.0)
-                        .color(theme::TEXT_SECONDARY),
-                    text(rec_path.display().to_string()).size(11.0).color(theme::TEXT_MUTED),
+                        .color(theme::text_secondary()),
                     row![
                         button(text("Discard").size(13.0))
                             .style(theme::btn_neutral)
@@ -3119,14 +3121,14 @@ impl TaktApp {
             let is_quit = matches!(self.pending_action, Some(PendingDiscardAction::Quit) | None);
             let card = container(
                 column![
-                    text("Unsaved Changes").size(15.0).color(theme::ACCENT_AMBER),
+                    text("Unsaved Changes").size(15.0).color(theme::accent_amber()),
                     text(format!(
                         "'{}' has unsaved changes. Save before {}?",
                         self.project.name,
                         if is_quit { "closing Anti-Logic" } else { "replacing the open project" }
                     ))
                     .size(13.0)
-                    .color(theme::TEXT_SECONDARY),
+                    .color(theme::text_secondary()),
                     row![
                         button(text("Cancel").size(13.0))
                             .style(theme::btn_neutral)
@@ -3175,14 +3177,14 @@ impl TaktApp {
                 let low = self.notice.to_ascii_lowercase();
                 low.contains("fail") || low.contains("error") || low.contains("missing") || low.contains("locked") || low.contains("conflict") || low.contains("shadow")
             };
-            let toast_border = if is_warn { theme::ACCENT_AMBER } else { theme::LCD_TEAL };
+            let toast_border = if is_warn { theme::accent_amber() } else { theme::lcd_teal() };
             let toast = container(
                 row![
                     text(&self.notice)
                         .size(12.0)
-                        .color(if is_warn { theme::ACCENT_YELLOW } else { theme::TEXT_PRIMARY }),
+                        .color(if is_warn { theme::accent_yellow() } else { theme::text_primary() }),
                     with_tooltip(
-                        icon_btn(IconKind::Close, theme::TEXT_MUTED, Message::DismissNotice, theme::btn_ghost, [2, 5]),
+                        icon_btn(IconKind::Close, theme::text_muted(), Message::DismissNotice, theme::btn_ghost, [2, 5]),
                         "Dismiss message",
                     ),
                 ]

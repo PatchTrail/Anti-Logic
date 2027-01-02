@@ -9,8 +9,14 @@ use iced::keyboard::{Key, Modifiers};
 
 impl TaktApp {
     pub(crate) fn set_theme_preset(&mut self, preset: ThemePreset) {
+        let file = config::config_path().map(|p| p.with_file_name("theme.json"));
+        if preset == ThemePreset::Custom && !file.is_some_and(|f| f.is_file()) {
+            return self.export_theme_json_action(); // a file to start from
+        }
         self.app_config.theme_preset = preset;
         let _ = config::save_config(&self.app_config);
+        crate::theme::apply(preset);
+        self.invalidate_timeline();
         self.notice = format!("Theme set to {}", preset.label());
     }
 
@@ -70,7 +76,7 @@ impl TaktApp {
         };
         match midi_io::export_project_to_mid(&self.project, &path) {
             Ok(count) => {
-                self.notice = format!("Exported {count} note(s) -> {}", path.display());
+                self.notice = format!("Exported {count} note(s) to {}", path.file_name().unwrap_or_default().to_string_lossy());
             }
             Err(e) => self.notice = format!("MIDI export failed: {e}"),
         }

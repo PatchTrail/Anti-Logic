@@ -530,11 +530,11 @@ pub(crate) fn render_mic_bar<'a>(
         .width(Length::Fixed(185.0));
 
     let meter_color = if mic_peak_hold > 0.95 {
-        theme::ACCENT_RED
+        theme::accent_red()
     } else if mic_peak_hold > 0.72 {
-        theme::ACCENT_YELLOW
+        theme::accent_yellow()
     } else {
-        theme::LCD_TEAL
+        theme::lcd_teal()
     };
 
     let left = row![
@@ -546,7 +546,7 @@ pub(crate) fn render_mic_bar<'a>(
                     if mic_armed || mic_rec_active {
                         iced::Color::WHITE
                     } else {
-                        theme::ACCENT_RED
+                        theme::accent_red()
                     }
                 ),
                 text(arm_label).size(11.5),
@@ -561,7 +561,7 @@ pub(crate) fn render_mic_bar<'a>(
         })
         .padding([4, 9])
         .on_press(Message::ToggleMicArm),
-        text("IN:").size(11.0).color(theme::TEXT_MUTED),
+        text("IN:").size(11.0).color(theme::text_muted()),
         dev_pick,
         button(text("↻").size(11.5))
             .style(theme::btn_neutral)
@@ -570,12 +570,12 @@ pub(crate) fn render_mic_bar<'a>(
         text(format!("GAIN {mic_gain_db:+.0}dB"))
             .size(11.0)
             .font(theme::FONT_NUMBERS)
-            .color(theme::TEXT_SECONDARY)
+            .color(theme::text_secondary())
             .width(Length::Fixed(64.0)),
         slider(-12.0..=18.0, mic_gain_db, Message::SetMicGainDb)
             .step(0.5_f32)
             .width(Length::Fixed(72.0))
-            .style(theme::slider_style(theme::LCD_TEAL)),
+            .style(theme::slider_style(theme::lcd_teal())),
         button(text(if mic_monitor_on { "Monitor ON" } else { "Monitor" }).size(11.0))
             .style(move |th, st| {
                 if mic_monitor_on {
@@ -608,9 +608,9 @@ pub(crate) fn render_mic_bar<'a>(
     })
     .size(11.0)
     .color(if mic_monitor_on {
-        theme::ACCENT_YELLOW
+        theme::accent_yellow()
     } else {
-        theme::TEXT_MUTED
+        theme::text_muted()
     });
 
     container(

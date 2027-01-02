@@ -204,6 +204,7 @@ impl Vst3HostedInstance {
         is_instrument: bool,
         sample_rate: u32,
         saved_state: &[u8],
+        offline: bool,
     ) -> Result<(Self, Vst3AudioProc), String> {
         let mut host = Vst3Host::builder()
             .sample_rate(sample_rate as f64)
@@ -226,6 +227,9 @@ impl Vst3HostedInstance {
             .map_err(|e| format!("Failed to load VST3 {}: {e}", path.display()))?;
         if !saved_state.is_empty() {
             let _ = plugin.load_state(saved_state);
+        }
+        if offline {
+            let _ = plugin.set_process_mode(vst3_host::ProcessMode::Offline);
         }
         plugin
             .start_processing()
@@ -427,7 +431,7 @@ mod tests {
             return;
         }
         let (mut synth, mut synth_proc) =
-            Vst3HostedInstance::load_split(dexed, "vst3.dexed", "Dexed", true, 48_000, &[])
+            Vst3HostedInstance::load_split(dexed, "vst3.dexed", "Dexed", true, 48_000, &[], false)
                 .expect("load Dexed VST3");
         assert!(!synth.params(16).is_empty(), "Dexed VST3 should expose params");
         synth_proc.note_on(60, 100);
@@ -445,7 +449,7 @@ mod tests {
         assert!(!state.is_empty(), "saved VST3 state should be non-empty");
 
         let (mut fx, mut fx_proc) =
-            Vst3HostedInstance::load_split(hall, "vst3.hall", "Dragonfly Hall Reverb", false, 48_000, &[])
+            Vst3HostedInstance::load_split(hall, "vst3.hall", "Dragonfly Hall Reverb", false, 48_000, &[], false)
                 .expect("load Dragonfly Hall VST3");
         assert!(!fx.params(16).is_empty(), "Dragonfly Hall VST3 should expose params");
         fx_proc.set_time_signature(3, 4);

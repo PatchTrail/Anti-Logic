@@ -223,7 +223,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_well());
         let bottom_y = bounds.height - PAD_V;
 
         // Horizontal value axis guides
@@ -236,13 +236,13 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             frame.stroke(
                 &Path::line(Point::new(PAD_LEFT, y), Point::new(bounds.width, y)),
                 Stroke::default()
-                    .with_color(Color::from_rgb(0.185, 0.185, 0.205))
+                    .with_color(theme::surface(0.185, 0.185, 0.205))
                     .with_width(1.0),
             );
             frame.fill_text(Text {
                 content: format!("{val:.1}"),
                 position: Point::new(6.0, y - 6.0),
-                color: theme::TEXT_MUTED,
+                color: theme::text_muted(),
                 size: 11.5.into(),
                 font: theme::FONT,
                 ..Text::default()
@@ -286,9 +286,9 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 &Path::line(Point::new(x, 0.0), Point::new(x, bounds.height)),
                 Stroke::default()
                     .with_color(if is_bar {
-                        Color::from_rgb(0.275, 0.275, 0.300)
+                        theme::surface(0.275, 0.275, 0.300)
                     } else {
-                        Color::from_rgb(0.155, 0.155, 0.170)
+                        theme::surface(0.155, 0.155, 0.170)
                     })
                     .with_width(1.0),
             );
@@ -296,7 +296,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 frame.fill_text(Text {
                     content: format!("{}", b / bpb + 1),
                     position: Point::new(x + 4.0, 2.0),
-                    color: theme::TEXT_MUTED,
+                    color: theme::text_muted(),
                     size: 11.0.into(),
                     font: theme::FONT,
                     ..Text::default()
@@ -306,7 +306,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
 
         frame.stroke(
             &Path::line(Point::new(PAD_LEFT, 0.0), Point::new(PAD_LEFT, bounds.height)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.2),
         );
 
         // Optional parent Track reference line behind Clip automation (hidden during Raw Clip Preview)
@@ -404,7 +404,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 b.line_to(Point::new(bounds.width, bottom_y));
                 b.close();
             });
-            frame.fill(&fill, Color { a: 0.13, ..theme::ACCENT_YELLOW });
+            frame.fill(&fill, Color { a: 0.13, ..theme::accent_yellow() });
 
             let line = Path::new(|b| {
                 b.move_to(curve_pts[0]);
@@ -412,15 +412,15 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                     b.line_to(*p);
                 }
             });
-            frame.stroke(&line, Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(2.0));
+            frame.stroke(&line, Stroke::default().with_color(theme::accent_yellow()).with_width(2.0));
 
             for pt in pts.iter().filter(|p| p.tick >= Tick::ZERO) {
                 let px = self.tick_to_x(pt.tick);
                 let py = self.val_to_y(pt.value, bounds);
-                frame.fill(&Path::circle(Point::new(px, py), 5.0), theme::ACCENT_YELLOW);
+                frame.fill(&Path::circle(Point::new(px, py), 5.0), theme::accent_yellow());
                 frame.stroke(
                     &Path::circle(Point::new(px, py), 5.0),
-                    Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
+                    Stroke::default().with_color(theme::border_dark()).with_width(1.2),
                 );
                 frame.fill(&Path::circle(Point::new(px, py), 1.8), Color::WHITE);
             }
@@ -439,7 +439,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             frame.fill_text(Text {
                 content: hint,
                 position: Point::new(PAD_LEFT + 14.0, bounds.height * 0.5 - 6.0),
-                color: theme::TEXT_MUTED,
+                color: theme::text_muted(),
                 size: 13.0.into(),
                 font: theme::FONT,
                 ..Text::default()
@@ -486,7 +486,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             frame.fill_text(Text {
                 content: label,
                 position: Point::new(rx + 6.0, 6.0),
-                color: if state.dragging.is_some() { theme::ACCENT_YELLOW } else { theme::TEXT_PRIMARY },
+                color: if state.dragging.is_some() { theme::accent_yellow() } else { theme::text_primary() },
                 size: 11.5.into(),
                 font: theme::FONT,
                 ..Text::default()

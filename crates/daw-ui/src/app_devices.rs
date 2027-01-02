@@ -9,10 +9,14 @@ pub(crate) fn load_external_plugin(
     sample_rate: u32,
     saved_state: &[u8],
     param_values: &[(u32, f64)],
+    offline: bool,
 ) -> Result<(HostedPlugin, Vec<ClapParamInfo>, Box<dyn ExternalAudioProcessor>), String> {
     match meta.format {
         PluginFormat::Clap => {
             let mut inst = ClapHostedInstance::load(&meta.path, &meta.id, &meta.name, is_instrument)?;
+            if offline {
+                inst.set_offline();
+            }
             let _ = inst.load_state(saved_state);
             let params = inst.params(usize::MAX);
             let mut proc = inst.activate_processor(sample_rate)?;
@@ -29,6 +33,7 @@ pub(crate) fn load_external_plugin(
                 is_instrument,
                 sample_rate,
                 saved_state,
+                offline,
             )?;
             let params = inst.params(usize::MAX);
             for &(pid, val) in param_values {
@@ -73,7 +78,7 @@ fn hydrate_clap_device(
     errors.remove(&dev.id);
     if let Some(meta) = scanned_plugins.iter().find(|p| p.id == *plugin_id) {
         let instrument = is_instrument_slot && meta.is_instrument;
-        match load_external_plugin(meta, instrument, sample_rate, state, param_values) {
+        match load_external_plugin(meta, instrument, sample_rate, state, param_values, false) {
             Ok((hosted, params, proc)) => {
                 device_latencies.insert(dev.id, proc.latency_samples());
                 audio.install_processor(dev.id, LiveProcessorPayload::External(proc));

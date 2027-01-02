@@ -47,16 +47,16 @@ impl ManualSection {
 }
 
 fn heading<'a, M: 'a>(title: &'a str) -> Element<'a, M> {
-    text(title).size(15.0).color(theme::LCD_TEAL).into()
+    text(title).size(15.0).color(theme::lcd_teal()).into()
 }
 
 fn kbd<'a, M: 'a>(label: String) -> Element<'a, M> {
-    container(text(label).size(11.0).font(theme::FONT_NUMBERS).color(theme::LCD_TEAL))
+    container(text(label).size(11.0).font(theme::FONT_NUMBERS).color(theme::lcd_teal()))
         .padding([2, 6])
         .style(|_| container::Style {
             background: Some(Background::Color(Color::from_rgb(0.08, 0.10, 0.12))),
             border: Border {
-                color: theme::BORDER_LIGHT,
+                color: theme::border_light(),
                 width: 1.0,
                 radius: 3.0.into(),
             },
@@ -66,7 +66,7 @@ fn kbd<'a, M: 'a>(label: String) -> Element<'a, M> {
 }
 
 fn card<'a, M: 'a>(title: &'a str, items: Vec<Element<'a, M>>) -> Element<'a, M> {
-    let mut col = column![text(title).size(12.0).color(theme::ACCENT_YELLOW)].spacing(6);
+    let mut col = column![text(title).size(12.0).color(theme::accent_yellow())].spacing(6);
     for it in items {
         col = col.push(it);
     }
@@ -79,10 +79,10 @@ fn card<'a, M: 'a>(title: &'a str, items: Vec<Element<'a, M>>) -> Element<'a, M>
 
 fn tip<'a, M: 'a>(lead: &'a str, body: &'a str) -> Element<'a, M> {
     row![
-        text("•").size(12.5).color(theme::ACCENT_BLUE),
+        text("•").size(12.5).color(theme::accent_blue()),
         column![
-            text(lead).size(12.5).color(theme::TEXT_PRIMARY),
-            text(body).size(12.0).color(theme::TEXT_SECONDARY),
+            text(lead).size(12.5).color(theme::text_primary()),
+            text(body).size(12.0).color(theme::text_secondary()),
         ]
         .spacing(1)
         .width(Length::Fill),
@@ -94,7 +94,7 @@ fn tip<'a, M: 'a>(lead: &'a str, body: &'a str) -> Element<'a, M> {
 
 fn shortcut_row<'a, M: 'a>(action_label: &'a str, keys: String) -> Element<'a, M> {
     row![
-        text(action_label).size(12.0).color(theme::TEXT_SECONDARY).width(Length::Fill),
+        text(action_label).size(12.0).color(theme::text_secondary()).width(Length::Fill),
         kbd(keys),
     ]
     .spacing(8)
@@ -184,7 +184,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
                 shortcut_row("Flip Active Bank (A ↔ B)", "9  or  Numpad 9".into()),
                 shortcut_row("Momentary Peek Opposite Bank", "Hold Shift (inside Instrument & FX)".into()),
                 shortcut_row("Play Pads 1–8 of Visible Bank", "1–8  or  Numpad 1–8".into()),
-                shortcut_row("Play Pads 9–16 of Visible Bank", "Hold Numpad . + 1–8  (or Shift + 1–8)".into()),
+                shortcut_row("Play Pads 9–16 of Visible Bank", "Hold 0 or Numpad . + 1–8  (or Shift + 1–8 outside Instrument & FX)".into()),
             ]),
         ]
         .spacing(8)
@@ -268,8 +268,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
     };
 
     let header = row![
-        icon(IconKind::Help, 16.0, theme::LCD_TEAL),
-        text("User Manual").size(15.0).color(theme::TEXT_PRIMARY),
+        icon(IconKind::Help, 16.0, theme::lcd_teal()),
+        text("User Manual").size(15.0).color(theme::text_primary()),
         space::horizontal(),
         button(text("Replay Tour").size(12.0))
             .style(theme::btn_control)
@@ -280,7 +280,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             .padding([4, 9])
             .on_press(on_open_settings),
         button(
-            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(12.5)]
+            row![icon(IconKind::Close, 12.0, theme::text_secondary()), text("Close").size(12.5)]
                 .spacing(4)
                 .align_y(Alignment::Center),
         )

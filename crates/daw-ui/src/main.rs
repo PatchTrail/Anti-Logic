@@ -2,12 +2,16 @@
 //! (timeline with cached layers & inline M/S, auto-framed piano roll + drum lanes,
 //! automation curves, instrument & FX smart controls, CLAP & VST3 hosting, atomic project I/O).
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod agent_api;
+mod agent_edits;
 mod ai_task;
 mod free_plugins;
 mod poly_notes;
 mod agent_bridge;
 mod app_canvas;
+mod render_plugins;
 mod arm;
 mod app_devices;
 mod app_io;
@@ -264,6 +268,11 @@ struct TaktApp {
     agent_bridge: Option<agent_bridge::AgentBridgeHandle>,
     agent_bridge_error: Option<String>,
     clap_instances: HashMap<DeviceId, HostedPlugin>,
+    /// Plugins being switched off and on, because they asked for it.
+    restarting: Vec<DeviceId>,
+    render_plugins: render_plugins::RenderPlugins,
+    /// When to read the knobs of open plugin windows again.
+    next_knob_check: Instant,
     clap_params: HashMap<DeviceId, Vec<ClapParamInfo>>,
     device_latencies: HashMap<DeviceId, u32>,
     /// How far the sound is behind the playhead (delay compensation), in samples.
@@ -507,6 +516,9 @@ impl TaktApp {
             agent_bridge: None,
             agent_bridge_error: None,
             clap_instances: HashMap::new(),
+            restarting: Vec::new(),
+            render_plugins: render_plugins::RenderPlugins::new(),
+            next_knob_check: Instant::now(),
             clap_params: HashMap::new(),
             device_latencies: HashMap::new(),
             song_latency: 0,
@@ -560,6 +572,7 @@ impl TaktApp {
             app.midi_inputs = Some(midi_input::MidiInputs::start());
         }
         app.auto_frame_piano_roll();
+        theme::apply(app.app_config.theme_preset);
         app
     }
 
@@ -580,6 +593,7 @@ impl TaktApp {
         if advance {
             if idx + 1 < tour::TOUR_STEPS.len() {
                 self.tour_state = tour::TourState::Active(idx + 1);
+                self.looper_open |= idx + 1 == 3; // the next step points at it
             } else {
                 self.tour_state = tour::TourState::Inactive;
                 self.app_config.onboarding_complete = true;
@@ -866,9 +880,23 @@ impl TaktApp {
                 self.kb.enabled = false;
                 self.plugin_path_draft = s;
             }
+            Message::RemoveCustomPluginDir(dir) => {
+                let c = &mut self.app_config;
+                for list in [&mut c.custom_clap_paths, &mut c.custom_vst3_paths, &mut c.custom_lv2_paths] {
+                    list.retain(|d| *d != dir);
+                }
+                let _ = config::save_config(&self.app_config);
+            }
+            Message::CopyBridgeToken => {
+                let token = self.agent_bridge.as_ref().map_or(&self.app_config.agent_bridge_token, |b| &b.token).clone();
+                self.notice = "Token copied".into();
+                return iced::clipboard::write(token);
+            }
             Message::AddCustomPluginDir => {
                 let raw = self.plugin_path_draft.trim().to_string();
-                if !raw.is_empty() {
+                if !raw.is_empty() && !std::path::Path::new(&raw).is_dir() {
+                    self.notice = format!("There is no folder called {raw}");
+                } else if !raw.is_empty() {
                     let p = PathBuf::from(&raw);
                     if !self.app_config.custom_clap_paths.contains(&p) {
                         self.app_config.custom_clap_paths.push(p.clone());
@@ -881,7 +909,7 @@ impl TaktApp {
                     }
                     self.plugin_path_draft.clear();
                     let _ = config::save_config(&self.app_config);
-                    self.notice = format!("Added custom plugin folder: {raw}");
+                    self.notice = "Plugin folder added. Scan again in Plugins to find what is in it.".into();
                 }
             }
             Message::LayoutNameDraftChanged(s) => {
@@ -1134,7 +1162,7 @@ impl TaktApp {
                 } else if path.exists() {
                     self.load_folder(&path);
                 } else {
-                    self.notice = format!("Project not found: {}", path.display());
+                    self.notice = format!("This song is not there any more: {}", path.file_name().unwrap_or_default().to_string_lossy());
                 }
             }
             Message::RemoveRecentProject(path) => {
@@ -2405,12 +2433,27 @@ impl TaktApp {
         Subscription::batch([
             event::listen().map(Message::AppEvent),
             iced::window::frames().map(|_| Message::FrameTick),
+            Subscription::run(heartbeat),
             iced::window::close_requests().map(|_| Message::WindowCloseRequested),
         ])
     }
 
 }
 
+
+/// A minimised window gets no frames on Windows, but recording and plugins still need attention.
+fn heartbeat() -> iced::futures::channel::mpsc::Receiver<Message> {
+    let (mut tx, rx) = iced::futures::channel::mpsc::channel(1);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            if tx.try_send(Message::FrameTick).is_err_and(|e| e.is_disconnected()) {
+                return;
+            }
+        }
+    });
+    rx
+}
 
 fn project_file_stem(name: &str) -> String {
     let mut out = String::new();
@@ -2432,7 +2475,21 @@ fn project_file_stem(name: &str) -> String {
     }
 }
 
+/// The app has no console window of its own. Started from one, it still writes there.
+#[cfg(windows)]
+fn use_console_of_parent() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: fails without effect when there is none.
+    unsafe { AttachConsole(PARENT) };
+}
+
 fn main() -> iced::Result {
+    #[cfg(windows)]
+    use_console_of_parent();
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--bounce") {
         let Some(folder) = args.get(pos + 1) else {
@@ -2507,7 +2564,7 @@ fn main() -> iced::Result {
     .font(theme::FONT_FILES[0])
     .font(theme::FONT_FILES[1])
     .default_font(theme::FONT)
-    .theme(|app: &TaktApp| theme::takt_theme_for(app.app_config.theme_preset))
+    .theme(|_: &TaktApp| theme::current())
     .run()
 }
 

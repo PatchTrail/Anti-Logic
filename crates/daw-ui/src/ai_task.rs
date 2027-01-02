@@ -431,13 +431,13 @@ fn progress_card(title: &str, frac: f32, status: String, cancel: Message) -> Ele
     container(
         column![
             row![
-                text(title).size(12.5).color(theme::TEXT_PRIMARY).width(Length::Fill),
+                text(title).size(12.5).color(theme::text_primary()).width(Length::Fill),
                 button(text("Cancel").size(12.0)).style(theme::btn_control).padding([3, 9]).on_press(cancel),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
             iced::widget::progress_bar(0.0..=1.0, frac).girth(Length::Fixed(7.0)),
-            text(status).size(12.0).color(theme::TEXT_SECONDARY),
+            text(status).size(12.0).color(theme::text_secondary()),
         ]
         .spacing(7),
     )

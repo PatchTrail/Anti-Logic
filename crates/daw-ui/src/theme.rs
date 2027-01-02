@@ -8,20 +8,20 @@ use iced::widget::overlay::menu;
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 // --- Core neutral charcoal surfaces ---
-pub const BG_WINDOW: Color = Color::from_rgb(0.102, 0.102, 0.110);      // #1A1A1C
-pub const BG_ROOT: Color = Color::from_rgb(0.114, 0.114, 0.122);        // #1D1D1F
-pub const BG_WELL: Color = Color::from_rgb(0.086, 0.086, 0.094);        // #161618
-pub const BG_LCD: Color = Color::from_rgb(0.075, 0.090, 0.102);         // #13171A
-pub const BG_PANEL: Color = Color::from_rgb(0.145, 0.145, 0.157);       // #252528
-pub const BG_PANEL_ALT: Color = Color::from_rgb(0.173, 0.173, 0.188);   // #2C2C30
-pub const BG_BTN: Color = Color::from_rgb(0.204, 0.204, 0.220);         // #343438
-pub const BG_BTN_HOVER: Color = Color::from_rgb(0.260, 0.260, 0.282);   // #424248
-pub const BG_BTN_PRESS: Color = Color::from_rgb(0.160, 0.160, 0.176);   // #29292D
+const BG_WINDOW: Color = Color::from_rgb(0.102, 0.102, 0.110);      // #1A1A1C
+const BG_ROOT: Color = Color::from_rgb(0.114, 0.114, 0.122);        // #1D1D1F
+const BG_WELL: Color = Color::from_rgb(0.086, 0.086, 0.094);        // #161618
+const BG_LCD: Color = Color::from_rgb(0.075, 0.090, 0.102);         // #13171A
+const BG_PANEL: Color = Color::from_rgb(0.145, 0.145, 0.157);       // #252528
+const BG_PANEL_ALT: Color = Color::from_rgb(0.173, 0.173, 0.188);   // #2C2C30
+const BG_BTN: Color = Color::from_rgb(0.204, 0.204, 0.220);         // #343438
+const BG_BTN_HOVER: Color = Color::from_rgb(0.260, 0.260, 0.282);   // #424248
+const BG_BTN_PRESS: Color = Color::from_rgb(0.160, 0.160, 0.176);   // #29292D
 
 // --- Borders & bevels ---
-pub const BORDER_DARK: Color = Color::from_rgb(0.067, 0.067, 0.075);    // #111113
-pub const BORDER_SUBTLE: Color = Color::from_rgb(0.235, 0.235, 0.258);  // #3C3C42
-pub const BORDER_LIGHT: Color = Color::from_rgb(0.305, 0.305, 0.333);   // #4E4E55
+const BORDER_DARK: Color = Color::from_rgb(0.067, 0.067, 0.075);    // #111113
+const BORDER_SUBTLE: Color = Color::from_rgb(0.235, 0.235, 0.258);  // #3C3C42
+const BORDER_LIGHT: Color = Color::from_rgb(0.305, 0.305, 0.333);   // #4E4E55
 
 // --- Typography ---
 /// The app brings its own fonts, so it looks the same on every computer.
@@ -37,12 +37,12 @@ const fn medium(name: &'static str) -> iced::Font {
     iced::Font { weight: iced::font::Weight::Medium, ..iced::Font::with_name(name) }
 }
 
-pub const TEXT_PRIMARY: Color = Color::from_rgb(0.910, 0.910, 0.925);   // #E8E8EC
-pub const TEXT_SECONDARY: Color = Color::from_rgb(0.745, 0.745, 0.780); // #BEBEC7
-pub const TEXT_MUTED: Color = Color::from_rgb(0.625, 0.625, 0.670);     // #A0A0AB (WCAG AA >= 4.5:1 on panel/headers)
-pub const LCD_TEXT: Color = Color::from_rgb(0.865, 0.925, 0.955);       // #DCECF3
-pub const LCD_TEAL: Color = Color::from_rgb(0.345, 0.855, 0.775);       // #58DAC6
-pub const LCD_MUTED: Color = Color::from_rgb(0.555, 0.650, 0.695);      // #8EA6B1
+const TEXT_PRIMARY: Color = Color::from_rgb(0.910, 0.910, 0.925);   // #E8E8EC
+const TEXT_SECONDARY: Color = Color::from_rgb(0.745, 0.745, 0.780); // #BEBEC7
+const TEXT_MUTED: Color = Color::from_rgb(0.625, 0.625, 0.670);     // #A0A0AB (WCAG AA >= 4.5:1 on panel/headers)
+const LCD_TEXT: Color = Color::from_rgb(0.865, 0.925, 0.955);       // #DCECF3
+const LCD_TEAL: Color = Color::from_rgb(0.345, 0.855, 0.775);       // #58DAC6
+const LCD_MUTED: Color = Color::from_rgb(0.555, 0.650, 0.695);      // #8EA6B1
 
 /// Pick dark or light text with strong contrast over any colored region title bar.
 pub fn contrast_fg_for(bg: Color) -> Color {
@@ -57,9 +57,9 @@ pub fn contrast_fg_for(bg: Color) -> Color {
 pub fn tooltip_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(0.09, 0.10, 0.12, 0.97))),
-        text_color: Some(TEXT_PRIMARY),
+        text_color: Some(text_primary()),
         border: Border {
-            color: BORDER_LIGHT,
+            color: border_light(),
             width: 1.0,
             radius: 4.0.into(),
         },
@@ -73,11 +73,11 @@ pub fn tooltip_style(_theme: &Theme) -> container::Style {
 }
 
 // --- Logic Pro semantic accents ---
-pub const ACCENT_BLUE: Color = Color::from_rgb(0.184, 0.518, 0.961);    // #2F84F5
-pub const ACCENT_GREEN: Color = Color::from_rgb(0.196, 0.769, 0.384);   // #32C462
-pub const ACCENT_YELLOW: Color = Color::from_rgb(0.902, 0.722, 0.157);  // #E6B828
-pub const ACCENT_AMBER: Color = Color::from_rgb(0.922, 0.600, 0.188);   // #EB9930
-pub const ACCENT_RED: Color = Color::from_rgb(0.878, 0.243, 0.271);     // #E03E45
+const ACCENT_BLUE: Color = Color::from_rgb(0.184, 0.518, 0.961);    // #2F84F5
+const ACCENT_GREEN: Color = Color::from_rgb(0.196, 0.769, 0.384);   // #32C462
+const ACCENT_YELLOW: Color = Color::from_rgb(0.902, 0.722, 0.157);  // #E6B828
+const ACCENT_AMBER: Color = Color::from_rgb(0.922, 0.600, 0.188);   // #EB9930
+const ACCENT_RED: Color = Color::from_rgb(0.878, 0.243, 0.271);     // #E03E45
 
 // --- Classic 8-hue Logic Pro track & region palette ---
 pub const TRACK_COLORS: [Color; 8] = [
@@ -119,9 +119,125 @@ fn to_rgb3(c: Color) -> [f32; 3] {
     ]
 }
 
+thread_local! {
+    /// Colours of the chosen theme. `None` is the normal one, which the constants above describe.
+    static CHOSEN: std::cell::RefCell<Option<(String, iced::theme::Palette)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn chosen<T>(normal: T, f: impl FnOnce(&iced::theme::Palette) -> T) -> T {
+    CHOSEN.with_borrow(|c| c.as_ref().map_or(normal, |(_, p)| f(p)))
+}
+
+/// A background or line. It keeps its distance to the theme's background.
+pub fn surface(r: f32, g: f32, b: f32) -> Color {
+    let c = Color::from_rgb(r, g, b);
+    chosen(c, |p| {
+        let shift = |x: f32, to: f32, from: f32| (x + to - from).clamp(0.0, 1.0);
+        let (to, from) = (p.background, BG_ROOT);
+        Color::from_rgb(shift(r, to.r, from.r), shift(g, to.g, from.g), shift(b, to.b, from.b))
+    })
+}
+
+/// Text that is as strong, compared to the normal text, as in the normal theme.
+fn ink(c: Color) -> Color {
+    chosen(c, |p| {
+        let t = (c.r - BG_ROOT.r) / (TEXT_PRIMARY.r - BG_ROOT.r);
+        let mix = |from: f32, to: f32| from + (to - from) * t;
+        Color::from_rgb(mix(p.background.r, p.text.r), mix(p.background.g, p.text.g), mix(p.background.b, p.text.b))
+    })
+}
+
+pub fn bg_window() -> Color {
+    surface(BG_WINDOW.r, BG_WINDOW.g, BG_WINDOW.b)
+}
+
+pub fn bg_well() -> Color {
+    surface(BG_WELL.r, BG_WELL.g, BG_WELL.b)
+}
+
+pub fn bg_lcd() -> Color {
+    BG_LCD
+}
+
+pub fn bg_panel() -> Color {
+    surface(BG_PANEL.r, BG_PANEL.g, BG_PANEL.b)
+}
+
+pub fn bg_panel_alt() -> Color {
+    surface(BG_PANEL_ALT.r, BG_PANEL_ALT.g, BG_PANEL_ALT.b)
+}
+
+pub fn bg_btn() -> Color {
+    surface(BG_BTN.r, BG_BTN.g, BG_BTN.b)
+}
+
+pub fn bg_btn_hover() -> Color {
+    surface(BG_BTN_HOVER.r, BG_BTN_HOVER.g, BG_BTN_HOVER.b)
+}
+
+pub fn bg_btn_press() -> Color {
+    surface(BG_BTN_PRESS.r, BG_BTN_PRESS.g, BG_BTN_PRESS.b)
+}
+
+pub fn border_dark() -> Color {
+    surface(BORDER_DARK.r, BORDER_DARK.g, BORDER_DARK.b)
+}
+
+pub fn border_subtle() -> Color {
+    surface(BORDER_SUBTLE.r, BORDER_SUBTLE.g, BORDER_SUBTLE.b)
+}
+
+pub fn border_light() -> Color {
+    surface(BORDER_LIGHT.r, BORDER_LIGHT.g, BORDER_LIGHT.b)
+}
+
+pub fn text_primary() -> Color {
+    ink(TEXT_PRIMARY)
+}
+
+pub fn text_secondary() -> Color {
+    ink(TEXT_SECONDARY)
+}
+
+pub fn text_muted() -> Color {
+    ink(TEXT_MUTED)
+}
+
+pub fn lcd_text() -> Color {
+    LCD_TEXT
+}
+
+pub fn lcd_teal() -> Color {
+    LCD_TEAL
+}
+
+pub fn lcd_muted() -> Color {
+    LCD_MUTED
+}
+
+pub fn accent_blue() -> Color {
+    chosen(ACCENT_BLUE, |p| p.primary)
+}
+
+pub fn accent_green() -> Color {
+    chosen(ACCENT_GREEN, |p| p.success)
+}
+
+pub fn accent_yellow() -> Color {
+    chosen(ACCENT_YELLOW, |p| p.warning)
+}
+
+pub fn accent_amber() -> Color {
+    ACCENT_AMBER
+}
+
+pub fn accent_red() -> Color {
+    chosen(ACCENT_RED, |p| p.danger)
+}
+
 fn preset_palette(preset: crate::config::ThemePreset) -> (&'static str, iced::theme::Palette) {
     match preset {
-        crate::config::ThemePreset::LogicGraphite => (
+        crate::config::ThemePreset::LogicGraphite | crate::config::ThemePreset::Custom => (
             "Anti-Logic Graphite",
             iced::theme::Palette {
                 background: BG_ROOT,
@@ -179,26 +295,40 @@ pub fn export_theme_json(preset: crate::config::ThemePreset) -> Result<std::path
     Ok(path)
 }
 
-/// Custom global Iced theme supporting built-in presets and an optional `theme.json` override.
-pub fn takt_theme_for(preset: crate::config::ThemePreset) -> Theme {
-    if let Some(p) = crate::config::config_path().map(|c| c.with_file_name("theme.json"))
-        && let Ok(raw) = std::fs::read_to_string(p)
-        && let Ok(ov) = serde_json::from_str::<ThemeFileOverride>(&raw)
-    {
-        return Theme::custom(
-            ov.name.unwrap_or_else(|| "Custom theme.json".into()),
-            iced::theme::Palette {
-                background: rgb3(ov.background),
-                text: rgb3(ov.text),
-                primary: rgb3(ov.primary),
-                success: rgb3(ov.success),
-                warning: rgb3(ov.warning),
-                danger: rgb3(ov.danger),
-            },
-        );
-    }
-    let (name, palette) = preset_palette(preset);
-    Theme::custom(name.to_string(), palette)
+/// Use the colours of `preset` from now on.
+pub fn apply(preset: crate::config::ThemePreset) {
+    use crate::config::ThemePreset;
+    let own = || {
+        let raw = std::fs::read_to_string(crate::config::config_path()?.with_file_name("theme.json")).ok()?;
+        let file = serde_json::from_str::<ThemeFileOverride>(&raw).ok()?;
+        let palette = iced::theme::Palette {
+            background: rgb3(file.background),
+            text: rgb3(file.text),
+            primary: rgb3(file.primary),
+            success: rgb3(file.success),
+            warning: rgb3(file.warning),
+            danger: rgb3(file.danger),
+        };
+        Some((file.name.unwrap_or_else(|| "My Own".into()), palette))
+    };
+    let colours = match preset {
+        ThemePreset::LogicGraphite => None,
+        ThemePreset::Custom => own(),
+        ThemePreset::MidnightOled | ThemePreset::WarmAnalog => {
+            let (name, palette) = preset_palette(preset);
+            Some((name.to_string(), palette))
+        }
+    };
+    CHOSEN.set(colours);
+}
+
+/// Theme for the widgets that choose their own colours.
+pub fn current() -> Theme {
+    let (name, palette) = CHOSEN.with_borrow(Clone::clone).unwrap_or_else(|| {
+        let (name, palette) = preset_palette(crate::config::ThemePreset::LogicGraphite);
+        (name.to_string(), palette)
+    });
+    Theme::custom(name, palette)
 }
 
 fn make_btn(
@@ -210,8 +340,8 @@ fn make_btn(
     status: button::Status,
 ) -> button::Style {
     let (background, bcol) = match status {
-        button::Status::Hovered => (hover, BORDER_LIGHT),
-        button::Status::Pressed => (BG_BTN_PRESS, border),
+        button::Status::Hovered => (hover, border_light()),
+        button::Status::Pressed => (bg_btn_press(), border),
         button::Status::Disabled => (Color { a: 0.40, ..bg }, Color { a: 0.40, ..border }),
         button::Status::Active => (bg, border),
     };
@@ -233,22 +363,22 @@ fn make_btn(
 }
 
 pub fn btn_neutral(_theme: &Theme, status: button::Status) -> button::Style {
-    make_btn(BG_BTN, BG_BTN_HOVER, BORDER_SUBTLE, TEXT_PRIMARY, 4.0, status)
+    make_btn(bg_btn(), bg_btn_hover(), border_subtle(), text_primary(), 4.0, status)
 }
 
 pub fn btn_ghost(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered => BG_BTN,
-        button::Status::Pressed => BG_BTN_PRESS,
+        button::Status::Hovered => bg_btn(),
+        button::Status::Pressed => bg_btn_press(),
         _ => Color::TRANSPARENT,
     };
     let border = match status {
-        button::Status::Hovered | button::Status::Pressed => BORDER_SUBTLE,
+        button::Status::Hovered | button::Status::Pressed => border_subtle(),
         _ => Color::TRANSPARENT,
     };
     button::Style {
         background: Some(Background::Color(bg)),
-        text_color: TEXT_SECONDARY,
+        text_color: text_secondary(),
         border: Border {
             color: border,
             width: 1.0,
@@ -263,8 +393,8 @@ pub fn btn_control(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
         Color::from_rgb(0.220, 0.220, 0.240),
         Color::from_rgb(0.285, 0.285, 0.310),
-        BORDER_SUBTLE,
-        TEXT_PRIMARY,
+        border_subtle(),
+        text_primary(),
         5.0,
         status,
     )
@@ -274,7 +404,7 @@ pub fn btn_blue(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
         Color::from_rgb(0.13, 0.38, 0.74),
         Color::from_rgb(0.18, 0.47, 0.88),
-        ACCENT_BLUE,
+        accent_blue(),
         Color::WHITE,
         4.0,
         status,
@@ -285,7 +415,7 @@ pub fn btn_green(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
         Color::from_rgb(0.13, 0.47, 0.24),
         Color::from_rgb(0.17, 0.58, 0.30),
-        ACCENT_GREEN,
+        accent_green(),
         Color::WHITE,
         4.0,
         status,
@@ -296,7 +426,7 @@ pub fn btn_yellow(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
         Color::from_rgb(0.68, 0.53, 0.08),
         Color::from_rgb(0.80, 0.63, 0.12),
-        ACCENT_YELLOW,
+        accent_yellow(),
         Color::from_rgb(0.08, 0.07, 0.03),
         4.0,
         status,
@@ -307,7 +437,7 @@ pub fn btn_red(_theme: &Theme, status: button::Status) -> button::Style {
     make_btn(
         Color::from_rgb(0.66, 0.16, 0.19),
         Color::from_rgb(0.79, 0.21, 0.24),
-        ACCENT_RED,
+        accent_red(),
         Color::WHITE,
         4.0,
         status,
@@ -320,7 +450,7 @@ pub fn btn_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style
             make_btn(
                 Color::from_rgb(0.16, 0.34, 0.60),
                 Color::from_rgb(0.20, 0.42, 0.72),
-                ACCENT_BLUE,
+                accent_blue(),
                 Color::WHITE,
                 4.0,
                 status,
@@ -328,9 +458,9 @@ pub fn btn_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style
         } else {
             make_btn(
                 Color::from_rgb(0.175, 0.175, 0.192),
-                BG_BTN_HOVER,
-                BORDER_SUBTLE,
-                TEXT_SECONDARY,
+                bg_btn_hover(),
+                border_subtle(),
+                text_secondary(),
                 4.0,
                 status,
             )
@@ -368,12 +498,12 @@ pub fn btn_track(active: bool, accent: Color) -> impl Fn(&Theme, button::Status)
                     accent.b * 0.30 + 0.180,
                 ),
                 accent,
-                TEXT_PRIMARY,
+                text_primary(),
                 4.0,
                 status,
             )
         } else {
-            make_btn(BG_WELL, BG_BTN, BORDER_SUBTLE, TEXT_SECONDARY, 4.0, status)
+            make_btn(bg_well(), bg_btn(), border_subtle(), text_secondary(), 4.0, status)
         }
     }
 }
@@ -384,7 +514,7 @@ pub fn btn_pad(selected: bool, muted: bool) -> impl Fn(&Theme, button::Status) -
             make_btn(
                 Color::from_rgb(0.45, 0.31, 0.11),
                 Color::from_rgb(0.56, 0.39, 0.14),
-                ACCENT_AMBER,
+                accent_amber(),
                 Color::WHITE,
                 5.0,
                 status,
@@ -393,8 +523,8 @@ pub fn btn_pad(selected: bool, muted: bool) -> impl Fn(&Theme, button::Status) -
             make_btn(
                 Color::from_rgb(0.14, 0.14, 0.15),
                 Color::from_rgb(0.19, 0.19, 0.21),
-                BORDER_SUBTLE,
-                TEXT_MUTED,
+                border_subtle(),
+                text_muted(),
                 5.0,
                 status,
             )
@@ -402,8 +532,8 @@ pub fn btn_pad(selected: bool, muted: bool) -> impl Fn(&Theme, button::Status) -
             make_btn(
                 Color::from_rgb(0.215, 0.215, 0.236),
                 Color::from_rgb(0.275, 0.275, 0.300),
-                BORDER_LIGHT,
-                TEXT_PRIMARY,
+                border_light(),
+                text_primary(),
                 5.0,
                 status,
             )
@@ -414,21 +544,21 @@ pub fn btn_pad(selected: bool, muted: bool) -> impl Fn(&Theme, button::Status) -
 // --- Containers ---
 pub fn root_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_WINDOW)),
-        text_color: Some(TEXT_PRIMARY),
+        background: Some(Background::Color(bg_window())),
+        text_color: Some(text_primary()),
         ..Default::default()
     }
 }
 
 pub fn topbar_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_PANEL_ALT)),
+        background: Some(Background::Color(bg_panel_alt())),
         border: Border {
-            color: BORDER_DARK,
+            color: border_dark(),
             width: 1.0,
             radius: 0.0.into(),
         },
-        text_color: Some(TEXT_PRIMARY),
+        text_color: Some(text_primary()),
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
             offset: Vector::new(0.0, 1.0),
@@ -440,13 +570,13 @@ pub fn topbar_style(_theme: &Theme) -> container::Style {
 
 pub fn lcd_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_LCD)),
+        background: Some(Background::Color(bg_lcd())),
         border: Border {
             color: Color::from_rgb(0.04, 0.04, 0.05),
             width: 1.0,
             radius: 5.0.into(),
         },
-        text_color: Some(LCD_TEXT),
+        text_color: Some(lcd_text()),
         shadow: Shadow {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
             offset: Vector::new(0.0, 1.0),
@@ -458,13 +588,13 @@ pub fn lcd_style(_theme: &Theme) -> container::Style {
 
 pub fn panel_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_PANEL)),
+        background: Some(Background::Color(bg_panel())),
         border: Border {
-            color: BORDER_SUBTLE,
+            color: border_subtle(),
             width: 1.0,
             radius: 5.0.into(),
         },
-        text_color: Some(TEXT_PRIMARY),
+        text_color: Some(text_primary()),
         ..Default::default()
     }
 }
@@ -473,31 +603,31 @@ pub fn card_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgb(0.168, 0.168, 0.184))),
         border: Border {
-            color: BORDER_SUBTLE,
+            color: border_subtle(),
             width: 1.0,
             radius: 5.0.into(),
         },
-        text_color: Some(TEXT_PRIMARY),
+        text_color: Some(text_primary()),
         ..Default::default()
     }
 }
 
 pub fn well_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_WELL)),
+        background: Some(Background::Color(bg_well())),
         border: Border {
-            color: BORDER_DARK,
+            color: border_dark(),
             width: 1.0,
             radius: 4.0.into(),
         },
-        text_color: Some(TEXT_PRIMARY),
+        text_color: Some(text_primary()),
         ..Default::default()
     }
 }
 
 pub fn divider_v_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BORDER_SUBTLE)),
+        background: Some(Background::Color(border_subtle())),
         ..Default::default()
     }
 }
@@ -520,11 +650,11 @@ pub fn slider_style(accent: Color) -> impl Fn(&Theme, slider::Status) -> slider:
             rail: slider::Rail {
                 backgrounds: (
                     Background::Color(active_col),
-                    Background::Color(BG_WELL),
+                    Background::Color(bg_well()),
                 ),
                 width: 4.0,
                 border: Border {
-                    color: BORDER_DARK,
+                    color: border_dark(),
                     width: 1.0,
                     radius: 2.0.into(),
                 },
@@ -533,7 +663,7 @@ pub fn slider_style(accent: Color) -> impl Fn(&Theme, slider::Status) -> slider:
                 shape: slider::HandleShape::Circle { radius: 6.0 },
                 background: Background::Color(handle_bg),
                 border_width: 1.0,
-                border_color: BORDER_DARK,
+                border_color: border_dark(),
             },
         }
     }
@@ -548,12 +678,12 @@ pub fn fader_style(_theme: &Theme, status: slider::Status) -> slider::Style {
     slider::Style {
         rail: slider::Rail {
             backgrounds: (
-                Background::Color(ACCENT_GREEN),
-                Background::Color(BG_WELL),
+                Background::Color(accent_green()),
+                Background::Color(bg_well()),
             ),
             width: 5.0,
             border: Border {
-                color: BORDER_DARK,
+                color: border_dark(),
                 width: 1.0,
                 radius: 2.5.into(),
             },
@@ -565,7 +695,7 @@ pub fn fader_style(_theme: &Theme, status: slider::Status) -> slider::Style {
             },
             background: Background::Color(cap),
             border_width: 1.0,
-            border_color: BORDER_DARK,
+            border_color: border_dark(),
         },
     }
 }
@@ -573,10 +703,10 @@ pub fn fader_style(_theme: &Theme, status: slider::Status) -> slider::Style {
 // --- Text inputs ---
 pub fn text_input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let (bg, border) = match status {
-        text_input::Status::Focused { .. } => (BG_LCD, ACCENT_BLUE),
-        text_input::Status::Hovered => (Color::from_rgb(0.115, 0.115, 0.128), BORDER_LIGHT),
-        text_input::Status::Disabled => (BG_WELL, BORDER_DARK),
-        text_input::Status::Active => (BG_WELL, BORDER_SUBTLE),
+        text_input::Status::Focused { .. } => (bg_lcd(), accent_blue()),
+        text_input::Status::Hovered => (Color::from_rgb(0.115, 0.115, 0.128), border_light()),
+        text_input::Status::Disabled => (bg_well(), border_dark()),
+        text_input::Status::Active => (bg_well(), border_subtle()),
     };
     text_input::Style {
         background: Background::Color(bg),
@@ -585,17 +715,17 @@ pub fn text_input_style(_theme: &Theme, status: text_input::Status) -> text_inpu
             width: 1.0,
             radius: 4.0.into(),
         },
-        icon: TEXT_MUTED,
-        placeholder: TEXT_MUTED,
-        value: TEXT_PRIMARY,
-        selection: Color { a: 0.45, ..ACCENT_BLUE },
+        icon: text_muted(),
+        placeholder: text_muted(),
+        value: text_primary(),
+        selection: Color { a: 0.45, ..accent_blue() },
     }
 }
 
 pub fn lcd_input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let border = match status {
-        text_input::Status::Focused { .. } => LCD_TEAL,
-        text_input::Status::Hovered => BORDER_LIGHT,
+        text_input::Status::Focused { .. } => lcd_teal(),
+        text_input::Status::Hovered => border_light(),
         _ => Color::from_rgba(1.0, 1.0, 1.0, 0.08),
     };
     text_input::Style {
@@ -605,24 +735,24 @@ pub fn lcd_input_style(_theme: &Theme, status: text_input::Status) -> text_input
             width: 1.0,
             radius: 3.0.into(),
         },
-        icon: LCD_MUTED,
-        placeholder: LCD_MUTED,
-        value: LCD_TEAL,
-        selection: Color { a: 0.40, ..LCD_TEAL },
+        icon: lcd_muted(),
+        placeholder: lcd_muted(),
+        value: lcd_teal(),
+        selection: Color { a: 0.40, ..lcd_teal() },
     }
 }
 
 // --- Pick Lists & Dropdown Menus ---
 pub fn pick_list_style(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let (bg, border) = match status {
-        pick_list::Status::Opened { .. } => (BG_BTN_HOVER, ACCENT_BLUE),
-        pick_list::Status::Hovered => (BG_BTN_HOVER, BORDER_LIGHT),
-        pick_list::Status::Active => (BG_BTN, BORDER_SUBTLE),
+        pick_list::Status::Opened { .. } => (bg_btn_hover(), accent_blue()),
+        pick_list::Status::Hovered => (bg_btn_hover(), border_light()),
+        pick_list::Status::Active => (bg_btn(), border_subtle()),
     };
     pick_list::Style {
-        text_color: TEXT_PRIMARY,
-        placeholder_color: TEXT_MUTED,
-        handle_color: TEXT_SECONDARY,
+        text_color: text_primary(),
+        placeholder_color: text_muted(),
+        handle_color: text_secondary(),
         background: Background::Color(bg),
         border: Border {
             color: border,
@@ -636,13 +766,13 @@ pub fn menu_style(_theme: &Theme) -> menu::Style {
     menu::Style {
         background: Background::Color(Color::from_rgb(0.165, 0.165, 0.180)),
         border: Border {
-            color: BORDER_LIGHT,
+            color: border_light(),
             width: 1.0,
             radius: 5.0.into(),
         },
-        text_color: TEXT_PRIMARY,
+        text_color: text_primary(),
         selected_text_color: Color::WHITE,
-        selected_background: Background::Color(ACCENT_BLUE),
+        selected_background: Background::Color(accent_blue()),
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
             offset: Vector::new(0.0, 4.0),
@@ -664,7 +794,7 @@ pub fn scrollable_style(_theme: &Theme, status: scrollable::Status) -> scrollabl
         scroller: scrollable::Scroller {
             background: Background::Color(scroller_color),
             border: Border {
-                color: BORDER_DARK,
+                color: border_dark(),
                 width: 0.5,
                 radius: 4.0.into(),
             },
@@ -676,14 +806,34 @@ pub fn scrollable_style(_theme: &Theme, status: scrollable::Status) -> scrollabl
         horizontal_rail: rail,
         gap: Some(Background::Color(Color::TRANSPARENT)),
         auto_scroll: scrollable::AutoScroll {
-            background: Background::Color(BG_PANEL_ALT),
+            background: Background::Color(bg_panel_alt()),
             border: Border {
-                color: BORDER_LIGHT,
+                color: border_light(),
                 width: 1.0,
                 radius: 4.0.into(),
             },
             shadow: Shadow::default(),
-            icon: TEXT_PRIMARY,
+            icon: text_primary(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ThemePreset;
+
+    #[test]
+    fn a_theme_changes_every_kind_of_colour_and_the_normal_one_brings_them_back() {
+        let all = || [bg_panel(), border_subtle(), text_primary(), text_muted(), accent_blue(), surface(0.2, 0.2, 0.2)];
+        let normal = all();
+        assert_eq!(normal[0], BG_PANEL);
+        for preset in [ThemePreset::MidnightOled, ThemePreset::WarmAnalog] {
+            apply(preset);
+            assert!(all().iter().zip(&normal).all(|(a, b)| a != b), "{preset}");
+            assert!(text_muted().g - bg_panel().g > 0.35, "readable in {preset}");
+        }
+        apply(ThemePreset::LogicGraphite);
+        assert_eq!(all(), normal);
     }
 }

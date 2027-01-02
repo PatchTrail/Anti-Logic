@@ -875,6 +875,13 @@ impl AudioEngine {
         }
     }
 
+    /// Take all plugins out, to hand them back to the thread that made them.
+    pub fn take_plugins(&mut self) -> Vec<Box<dyn ExternalAudioProcessor>> {
+        let is_plugin = |s: &&mut LiveDeviceSlot| matches!(s.dsp, Some(DeviceDsp::External(_)));
+        let slots = self.device_slots.iter_mut().filter(is_plugin);
+        slots.filter_map(|s| if let Some(DeviceDsp::External(p)) = s.dsp.take() { Some(p) } else { None }).collect()
+    }
+
     pub fn install_processor_direct(&mut self, device_id: DeviceId, payload: LiveProcessorPayload) {
         self.apply_processor_payload(device_id, payload);
     }

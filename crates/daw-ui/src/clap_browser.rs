@@ -49,14 +49,14 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         .collect();
 
     let header = row![
-        icon(IconKind::ClapPlug, 16.0, theme::LCD_TEAL),
+        icon(IconKind::ClapPlug, 16.0, theme::lcd_teal()),
         text(format!(
             "Plugins ({} of {})",
             filtered.len(),
             plugins.len()
         ))
         .size(15.0)
-        .color(theme::TEXT_PRIMARY),
+        .color(theme::text_primary()),
         space::horizontal(),
         button(text("Get Free Plugins").size(12.5))
             .style(if free_open { theme::btn_blue } else { theme::btn_green })
@@ -67,7 +67,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
             .padding([4, 10])
             .on_press_maybe((!scanning).then_some(on_rescan)),
         button(
-            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(12.5)]
+            row![icon(IconKind::Close, 12.0, theme::text_secondary()), text("Close").size(12.5)]
                 .spacing(4)
                 .align_y(Alignment::Center),
         )
@@ -122,7 +122,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     let fxs: Vec<&ScannedPlugin> = filtered.iter().copied().filter(|p| !p.is_instrument).collect();
 
     let mut inst_col = column![
-        text(format!("Instruments ({})", insts.len())).size(11.5).color(theme::LCD_TEAL),
+        text(format!("Instruments ({})", insts.len())).size(11.5).color(theme::lcd_teal()),
     ]
     .spacing(5);
 
@@ -134,7 +134,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 "No instruments found. Get Free Plugins has some to start with."
             })
             .size(12.5)
-            .color(theme::TEXT_MUTED),
+            .color(theme::text_muted()),
         );
     } else {
         for p in insts {
@@ -158,16 +158,16 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                     row![
                         column![
                             row![
-                                container(text(p.format.label()).size(10.5).color(theme::LCD_TEAL))
+                                container(text(p.format.label()).size(10.5).color(theme::lcd_teal()))
                                     .padding([1, 4])
                                     .style(theme::lcd_style),
-                                text(&p.name).size(13.5).color(theme::TEXT_PRIMARY),
+                                text(&p.name).size(13.5).color(theme::text_primary()),
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
                             text(if p.vendor.is_empty() { "Unknown maker" } else { p.vendor.as_str() })
                             .size(11.0)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                         ]
                         .spacing(1),
                         space::horizontal(),
@@ -183,7 +183,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     }
 
     let mut fx_col = column![
-        text(format!("Effects ({})", fxs.len())).size(11.5).color(theme::LCD_TEAL),
+        text(format!("Effects ({})", fxs.len())).size(11.5).color(theme::lcd_teal()),
     ]
     .spacing(5);
 
@@ -195,7 +195,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 "No effects found. Get Free Plugins has some to start with."
             })
             .size(12.5)
-            .color(theme::TEXT_MUTED),
+            .color(theme::text_muted()),
         );
     } else {
         for p in fxs {
@@ -219,16 +219,16 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                     row![
                         column![
                             row![
-                                container(text(p.format.label()).size(10.5).color(theme::LCD_TEAL))
+                                container(text(p.format.label()).size(10.5).color(theme::lcd_teal()))
                                     .padding([1, 4])
                                     .style(theme::lcd_style),
-                                text(&p.name).size(13.5).color(theme::TEXT_PRIMARY),
+                                text(&p.name).size(13.5).color(theme::text_primary()),
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
                             text(if p.vendor.is_empty() { "Unknown maker" } else { p.vendor.as_str() })
                             .size(11.0)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                         ]
                         .spacing(1),
                         space::horizontal(),
@@ -244,10 +244,10 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     }
 
     let free = (free_open || (plugins.is_empty() && !scanning)).then(|| {
-        let mut list = column![text("Free plugins").size(11.5).color(theme::LCD_TEAL)].spacing(5);
+        let mut list = column![text("Free plugins").size(11.5).color(theme::lcd_teal())].spacing(5);
         for p in crate::free_plugins::FREE_PLUGINS {
             let action: Element<'a, M> = if p.is_installed(plugins) {
-                text("Installed").size(12.0).color(theme::ACCENT_GREEN).into()
+                text("Installed").size(12.0).color(theme::accent_green()).into()
             } else {
                 button(text(format!("Install ({} MB)", p.megabytes)).size(12.0))
                     .style(theme::btn_blue)
@@ -259,8 +259,8 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 container(
                     row![
                         column![
-                            text(p.name).size(13.5).color(theme::TEXT_PRIMARY),
-                            text(p.about).size(11.0).color(theme::TEXT_MUTED),
+                            text(p.name).size(13.5).color(theme::text_primary()),
+                            text(p.about).size(11.0).color(theme::text_muted()),
                         ]
                         .spacing(1),
                         space::horizontal(),
@@ -276,7 +276,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         list.push(
             text("Downloaded from their makers' own pages. They are separate programs with their own licenses.")
                 .size(11.0)
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
         )
         .push(space::vertical().height(Length::Fixed(8.0)))
     });
@@ -285,7 +285,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         "Add a plugin, then adjust it under Instrument & FX. Pop-out UI opens the plugin's own window.",
     )
     .size(11.5)
-    .color(theme::TEXT_MUTED);
+    .color(theme::text_muted());
 
     container(
         column![

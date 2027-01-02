@@ -243,7 +243,7 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_well());
         let plot_w = (bounds.width - PAD_H * 2.0).max(20.0);
         let (rx0, rx1, y_top, y_bot) = self.region_rect(bounds);
         let h = (y_bot - y_top).max(24.0);
@@ -352,13 +352,13 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
         let gy = gain_db_to_y(self.gain_db, y_top + 4.0, y_bot - 4.0);
         frame.stroke(
             &Path::line(Point::new(rx0 + 2.0, gy), Point::new(rx1 - 2.0, gy)),
-            Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(1.9),
+            Stroke::default().with_color(theme::accent_yellow()).with_width(1.9),
         );
         let gain_tag = format!("{:+.1} dB", self.gain_db);
         frame.fill_text(Text {
             content: gain_tag,
             position: Point::new((rx0 + 8.0).min((rx1 - 52.0).max(PAD_H + 4.0)), (gy - 14.0).max(y_top + 2.0)),
-            color: theme::ACCENT_YELLOW,
+            color: theme::accent_yellow(),
             size: 11.5.into(),
             font: theme::FONT,
             ..Text::default()
@@ -388,7 +388,7 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
         frame.fill_text(Text {
             content: status,
             position: Point::new(PAD_H, bounds.height - 15.0),
-            color: theme::TEXT_MUTED,
+            color: theme::text_muted(),
             size: 11.5.into(),
             font: theme::FONT,
             ..Text::default()

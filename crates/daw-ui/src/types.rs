@@ -219,6 +219,8 @@ pub(crate) enum Message {
     PickExportDir,
     PluginPathDraftChanged(String),
     AddCustomPluginDir,
+    RemoveCustomPluginDir(std::path::PathBuf),
+    CopyBridgeToken,
     LayoutNameDraftChanged(String),
     SaveCurrentLayout,
     LoadSavedLayout(String),

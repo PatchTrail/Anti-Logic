@@ -10,6 +10,7 @@
 use clack_extensions::gui::{GuiApiType, GuiConfiguration, Window};
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::gui::{GuiSize, HostGui, HostGuiImpl, PluginGui};
+use clack_extensions::render::PluginRender;
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
 use clack_extensions::params::{
@@ -75,6 +76,8 @@ pub struct TaktShared {
     params_ext: OnceLock<Option<PluginParams>>,
     state_ext: OnceLock<Option<PluginState>>,
     latency_ext: OnceLock<Option<PluginLatency>>,
+    render_ext: OnceLock<Option<PluginRender>>,
+    restart_requested: AtomicBool,
 }
 
 impl TaktShared {
@@ -92,6 +95,8 @@ impl TaktShared {
             params_ext: OnceLock::new(),
             state_ext: OnceLock::new(),
             latency_ext: OnceLock::new(),
+            render_ext: OnceLock::new(),
+            restart_requested: AtomicBool::new(false),
         }
     }
 }
@@ -106,8 +111,11 @@ impl<'a> SharedHandler<'a> for TaktShared {
         let _ = self.params_ext.set(instance.get_extension());
         let _ = self.state_ext.set(instance.get_extension());
         let _ = self.latency_ext.set(instance.get_extension());
+        let _ = self.render_ext.set(instance.get_extension());
     }
-    fn request_restart(&self) {}
+    fn request_restart(&self) {
+        self.restart_requested.store(true, Ordering::SeqCst);
+    }
     fn request_process(&self) {}
     fn request_callback(&self) {
         self.callback_requested.store(true, Ordering::SeqCst);
@@ -529,6 +537,27 @@ impl ClapHostedInstance {
             steady_time: 0,
             beat: None,
         })
+    }
+
+    /// Exports are faster than real time: plugins that stream from the disk have to wait for it.
+    pub fn set_offline(&mut self) {
+        if let Some(ext) = self.instance.access_shared_handler(|s| s.render_ext.get().copied().flatten()) {
+            let _ = ext.set(&self.instance.plugin_handle(), clack_extensions::render::RenderMode::Offline);
+        }
+    }
+
+    /// Once after the plugin asked to be switched off and on, for example to change its latency.
+    pub fn take_restart_request(&mut self) -> bool {
+        self.instance.access_shared_handler(|s| s.restart_requested.swap(false, Ordering::SeqCst))
+    }
+
+    /// Switch the plugin off and on. `None` while the old processor still exists.
+    pub fn reactivate(&mut self, sample_rate: u32) -> Option<Result<ClapAudioProc, String>> {
+        if self.instance.is_active() && self.instance.try_deactivate().is_err() {
+            return None;
+        }
+        self.instance.access_shared_handler(|s| s.restart_requested.store(false, Ordering::SeqCst));
+        Some(self.activate_processor(sample_rate))
     }
 
     pub fn deactivate_processor(&mut self, proc: ClapAudioProc) {

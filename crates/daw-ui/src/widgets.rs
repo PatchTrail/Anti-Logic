@@ -26,7 +26,7 @@ impl canvas::Program<Message> for MeterProgram {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_LCD);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_lcd());
         let segs = 16usize;
         let gap = 2.0f32;
         let inner_w = (bounds.width - 10.0).max(8.0);
@@ -41,11 +41,11 @@ impl canvas::Program<Message> for MeterProgram {
                 let threshold = (s as f32 + 0.5) / segs as f32;
                 let lit = frac >= threshold;
                 let base = if s >= 14 {
-                    theme::ACCENT_RED
+                    theme::accent_red()
                 } else if s >= 11 {
-                    theme::ACCENT_YELLOW
+                    theme::accent_yellow()
                 } else {
-                    theme::ACCENT_GREEN
+                    theme::accent_green()
                 };
                 let color = if lit {
                     base
@@ -70,15 +70,15 @@ pub(crate) fn peak_db_label(peak: f32) -> String {
 /// What the loudness of a song means, next to the -14 LUFS that Spotify and YouTube play at.
 pub(crate) fn loudness_hint(lufs: f32, true_peak: f32) -> (&'static str, iced::Color) {
     if true_peak > 1.0 {
-        ("Peaks too high: may distort. Turn the master down.", theme::ACCENT_RED)
+        ("Peaks too high: may distort. Turn the master down.", theme::accent_red())
     } else if lufs <= daw_engine::SILENCE_LUFS {
-        ("Play the song to measure it", theme::TEXT_MUTED)
+        ("Play the song to measure it", theme::text_muted())
     } else if lufs > -9.0 {
-        ("Very loud: streaming services will turn it down", theme::ACCENT_YELLOW)
+        ("Very loud: streaming services will turn it down", theme::accent_yellow())
     } else if lufs >= -16.0 {
-        ("Good level for Spotify and YouTube", theme::ACCENT_GREEN)
+        ("Good level for Spotify and YouTube", theme::accent_green())
     } else {
-        ("Quiet next to songs on Spotify or YouTube", theme::TEXT_MUTED)
+        ("Quiet next to songs on Spotify or YouTube", theme::text_muted())
     }
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn with_tooltip<'a>(
 ) -> Element<'a, Message> {
     tooltip(
         el,
-        text(tip).size(12.0).color(theme::TEXT_PRIMARY),
+        text(tip).size(12.0).color(theme::text_primary()),
         tooltip::Position::Bottom,
     )
     .delay(Duration::from_millis(550))

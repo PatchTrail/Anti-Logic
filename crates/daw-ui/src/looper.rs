@@ -88,12 +88,12 @@ impl canvas::Program<Message> for LoopProgressCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_LCD);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_lcd());
         let fill_w = (bounds.width * self.progress.clamp(0.0, 1.0)).max(0.0);
         let fill_col = if self.recording {
-            theme::ACCENT_RED
+            theme::accent_red()
         } else {
-            theme::ACCENT_GREEN
+            theme::accent_green()
         };
         if fill_w > 0.5 {
             frame.fill_rectangle(
@@ -114,7 +114,7 @@ impl canvas::Program<Message> for LoopProgressCanvas {
             frame.fill_rectangle(
                 Point::new(x, 0.0),
                 Size::new(1.0, bounds.height),
-                theme::BORDER_SUBTLE,
+                theme::border_subtle(),
             );
         }
         vec![frame.into_geometry()]
@@ -138,7 +138,7 @@ pub(crate) fn render_looper_bar<'a>(
         crate::widgets::with_tooltip(
             button(
                 row![
-                    icon(IconKind::Record, 11.0, if recording { iced::Color::WHITE } else { theme::ACCENT_RED }),
+                    icon(IconKind::Record, 11.0, if recording { iced::Color::WHITE } else { theme::accent_red() }),
                     text(rec_label).size(12.0),
                 ]
                 .spacing(4)
@@ -149,7 +149,7 @@ pub(crate) fn render_looper_bar<'a>(
             .on_press(Message::ToggleLoopRecord),
             "Overdub live MIDI inside Cycle range (R)",
         ),
-        text("Bars:").size(11.0).color(theme::TEXT_MUTED),
+        text("Bars:").size(11.0).color(theme::text_muted()),
     ]
     .spacing(3)
     .align_y(Alignment::Center);
@@ -204,7 +204,7 @@ pub(crate) fn render_looper_bar<'a>(
             "Turn off yellow global Cycle region",
         ));
 
-    let mut pads = row![text("Mute:").size(11.0).color(theme::TEXT_MUTED)]
+    let mut pads = row![text("Mute:").size(11.0).color(theme::text_muted())]
         .spacing(3)
         .align_y(Alignment::Center);
     for (idx, t) in tracks.iter().take(9).enumerate() {
@@ -217,7 +217,7 @@ pub(crate) fn render_looper_bar<'a>(
             format!("F{} {short}", idx + 1)
         };
         let dot_col = if t.strip.muted {
-            theme::TEXT_MUTED
+            theme::text_muted()
         } else {
             col
         };

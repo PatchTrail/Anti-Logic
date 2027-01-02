@@ -26,6 +26,8 @@ pub enum ThemePreset {
     LogicGraphite,
     MidnightOled,
     WarmAnalog,
+    /// The colours in `theme.json`.
+    Custom,
 }
 
 impl ThemePreset {
@@ -33,6 +35,7 @@ impl ThemePreset {
         Self::LogicGraphite,
         Self::MidnightOled,
         Self::WarmAnalog,
+        Self::Custom,
     ];
 
     pub fn label(self) -> &'static str {
@@ -40,6 +43,7 @@ impl ThemePreset {
             Self::LogicGraphite => "Logic Graphite",
             Self::MidnightOled => "Midnight OLED",
             Self::WarmAnalog => "Warm Analog",
+            Self::Custom => "My Own (theme.json)",
         }
     }
 }

@@ -1178,6 +1178,25 @@ impl TaktApp {
                         self.kb.enabled = true;
                         return iced::Task::none();
                     }
+                    // Windows over the song: only Play/Pause and Escape work, nothing is edited behind them.
+                    if self.manual_open || self.clap_browser_open || self.recent_menu_open {
+                        if matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)) {
+                            (self.manual_open, self.clap_browser_open, self.recent_menu_open) = (false, false, false);
+                            self.text_focus = [false; 4];
+                            self.kb.enabled = !self.settings_open;
+                        } else if self.kb.enabled && !repeat && self.keymap.matches(keymap::ShortcutAction::PlayPause, &key, modifiers) {
+                            return self.update(Message::TogglePlay);
+                        }
+                        return iced::Task::none();
+                    }
+                    if self.kb.enabled && !repeat && modifiers.command() && modifiers.shift() && !modifiers.alt() {
+                        use iced::keyboard::key::{Code, Physical};
+                        match physical_key {
+                            Physical::Code(Code::KeyZ) => return self.update(Message::Redo),
+                            Physical::Code(Code::KeyS) => return self.update(Message::SaveProjectAs),
+                            _ => {}
+                        }
+                    }
                     if self.kb.enabled && !repeat {
                         if let Some(m) = self.match_keymap_message(&key, modifiers) {
                             return self.update(m);
@@ -1317,12 +1336,10 @@ impl TaktApp {
                 Event::Window(WinEvent::Unfocused) => {
                     self.kb_modifiers = iced::keyboard::Modifiers::empty();
                     self.undo.commit_group(&self.project); // the release may never reach us
+                    // Keys and clicks whose release we will not hear of. The song plays on.
                     self.kb.release_all();
-                    self.flush_recording_notes();
-                    self.recording_notes.clear();
-                    self.live_notes.clear();
-                    if let Some(a) = &mut self.audio {
-                        a.all_notes_off();
+                    for pitch in self.live_notes.keys().copied().collect::<Vec<_>>() {
+                        self.live_note_off(pitch);
                     }
                 }
                 _ => {}
@@ -1381,7 +1398,30 @@ impl TaktApp {
                 let mut plugin_edited = false;
                 let mut window_closed = false;
                 let mut latency_changed = false;
+                self.render_plugins.poll();
+                let read_knobs = Instant::now() >= self.next_knob_check;
+                let reading = Instant::now();
                 for (id, host) in &mut self.clap_instances {
+                    if host.take_restart_request()
+                        && let Some(a) = &mut self.audio
+                        && !self.restarting.contains(id)
+                    {
+                        a.install_processor(*id, LiveProcessorPayload::External(Box::new(render_plugins::PassThrough)));
+                        self.restarting.push(*id);
+                    }
+                    if self.restarting.contains(id)
+                        && let Some(res) = host.reactivate(self.sample_rate)
+                    {
+                        self.restarting.retain(|r| r != id);
+                        if let (Ok(proc), Some(a)) = (res, &mut self.audio) {
+                            let frames = proc.latency_samples();
+                            latency_changed |= self.device_latencies.insert(*id, frames) != Some(frames);
+                            a.install_processor(*id, LiveProcessorPayload::External(proc));
+                        }
+                    }
+                    if read_knobs && host.is_editor_open() {
+                        self.clap_params.insert(*id, host.params(usize::MAX)); // moved in its window
+                    }
                     if let Some(frames) = host.latency_change() {
                         latency_changed |= self.device_latencies.insert(*id, frames) != Some(frames);
                     }
@@ -1393,6 +1433,9 @@ impl TaktApp {
                             EditorAction::Closed => window_closed = true,
                         }
                     }
+                }
+                if read_knobs {
+                    self.next_knob_check = Instant::now() + (reading.elapsed() * 50).max(Duration::from_millis(400));
                 }
                 if latency_changed {
                     self.compile_and_send_snapshot(); // keeps the tracks in time with each other

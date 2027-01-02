@@ -5,6 +5,7 @@ use crate::host::{ClapHostedInstance, ClapParamInfo};
 use crate::lv2_host_impl::Lv2HostedInstance;
 use crate::vst3_host_impl::Vst3HostedInstance;
 use daw_core::PluginFormat;
+use daw_engine::ExternalAudioProcessor;
 
 pub enum HostedPlugin {
     Clap(ClapHostedInstance),
@@ -35,6 +36,19 @@ impl HostedPlugin {
             Self::Clap(c) => c.latency_change(),
             Self::Vst3(v) => v.latency_change(),
             Self::Lv2(l) => l.latency_change(),
+        }
+    }
+
+    /// Once after the plugin asked to be switched off and on.
+    pub fn take_restart_request(&mut self) -> bool {
+        if let Self::Clap(c) = self { c.take_restart_request() } else { false }
+    }
+
+    /// Switch the plugin off and on. `None` while its old processor still exists.
+    pub fn reactivate(&mut self, sample_rate: u32) -> Option<Result<Box<dyn ExternalAudioProcessor>, String>> {
+        match self {
+            Self::Clap(c) => Some(c.reactivate(sample_rate)?.map(|p| Box::new(p) as _)),
+            Self::Vst3(_) | Self::Lv2(_) => Some(Err("cannot be restarted".into())),
         }
     }
 

@@ -41,11 +41,11 @@ fn meter<'a>(peak: f32) -> Element<'a, Message> {
     let db = 20.0 * peak.max(1e-6).log10();
     let filled = (((db + 48.0) / 54.0).clamp(0.0, 1.0) * 1000.0) as u16;
     let color = if db > -0.1 {
-        theme::ACCENT_RED
+        theme::accent_red()
     } else if db > -6.0 {
-        theme::ACCENT_YELLOW
+        theme::accent_yellow()
     } else {
-        theme::ACCENT_GREEN
+        theme::accent_green()
     };
     let bar = |portion: u16, color: Option<iced::Color>| {
         container(space::vertical())
@@ -64,7 +64,7 @@ fn meter<'a>(peak: f32) -> Element<'a, Message> {
 }
 
 fn knob_row<'a>(label: &'a str, slider: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    row![text(label).size(10.5).color(theme::TEXT_MUTED).width(Length::Fixed(34.0)), slider.into()]
+    row![text(label).size(10.5).color(theme::text_muted()).width(Length::Fixed(34.0)), slider.into()]
         .spacing(3)
         .align_y(iced::Alignment::Center)
         .into()
@@ -81,7 +81,7 @@ fn fader<'a>(gain_db: f32, peak: Option<f32>, on_change: impl Fn(f32) -> Message
     }
     column![
         container(r).center_x(Length::Fill).height(Length::Fill),
-        text(format!("{gain_db:+.1} dB")).size(11.0).color(theme::LCD_TEAL),
+        text(format!("{gain_db:+.1} dB")).size(11.0).color(theme::lcd_teal()),
     ]
     .spacing(2)
     .align_x(iced::Alignment::Center)
@@ -97,7 +97,7 @@ fn strip<'a>(content: iced::widget::Column<'a, Message>, selected: bool) -> Elem
         .style(move |t| {
             let mut s = theme::card_style(t);
             if selected {
-                s.border.color = theme::LCD_TEAL;
+                s.border.color = theme::lcd_teal();
             }
             s
         })
@@ -119,7 +119,7 @@ impl TaktApp {
         let master = &self.project.master;
         let master_strip = strip(
             column![
-                text("Master").size(12.5).color(theme::TEXT_PRIMARY),
+                text("Master").size(12.5).color(theme::text_primary()),
                 fader(master.gain_db, Some(self.peak_l.max(self.peak_r)), Message::MasterGainChanged),
             ],
             false,
@@ -153,7 +153,7 @@ impl TaktApp {
                 slider(0.0..=1.0, t.strip.sends[i], move |v| Message::Mixer(MixerMsg::Send(tid, i, v)))
                     .step(0.01_f32)
                     .default(0.0_f32)
-                    .style(theme::slider_style(theme::ACCENT_BLUE)),
+                    .style(theme::slider_style(theme::accent_blue())),
             )
         };
         strip(
@@ -170,7 +170,7 @@ impl TaktApp {
                     slider(-1.0..=1.0, t.strip.pan, move |v| Message::Mixer(MixerMsg::Pan(tid, v)))
                         .step(0.01_f32)
                         .default(0.0_f32)
-                        .style(theme::slider_style(theme::ACCENT_YELLOW)),
+                        .style(theme::slider_style(theme::accent_yellow())),
                 ),
                 send("Reverb", 0),
                 send("Delay", 1),
@@ -209,7 +209,7 @@ impl TaktApp {
                     with_tooltip(
                         icon_btn(
                             IconKind::Trash,
-                            theme::TEXT_SECONDARY,
+                            theme::text_secondary(),
                             Message::Mixer(MixerMsg::GroupDelete(id)),
                             theme::btn_neutral,
                             [3, 5],
@@ -344,17 +344,17 @@ impl TaktApp {
 
 fn shared_fx_card<'a>(fx: &'a Device, name: &'a str) -> Element<'a, Message> {
     let id = fx.id;
-    let mut col = column![text(name).size(12.5).color(theme::TEXT_PRIMARY)].spacing(6);
+    let mut col = column![text(name).size(12.5).color(theme::text_primary())].spacing(6);
     if let DeviceKind::BuiltinEffect(params) = &fx.kind {
         // Always fully wet: how much each track gets is set on the track.
         for d in params.descriptors().iter().filter(|d| d.name != "Mix") {
             let (pid, value) = (d.id, params.get(d.id).unwrap_or(d.default));
             col = col.push(
                 column![
-                    text(format!("{} {}", d.name, views::format_fx_param(value, d))).size(11.0).color(theme::TEXT_MUTED),
+                    text(format!("{} {}", d.name, views::format_fx_param(value, d))).size(11.0).color(theme::text_muted()),
                     slider(d.min..=d.max, value, move |v| Message::MasterEffectParamChanged(id, pid, v))
                         .step((d.max - d.min) / 200.0)
-                        .style(theme::slider_style(theme::ACCENT_BLUE)),
+                        .style(theme::slider_style(theme::accent_blue())),
                 ]
                 .spacing(2),
             );

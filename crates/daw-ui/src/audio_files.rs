@@ -52,6 +52,8 @@ pub struct ExportProgress {
     /// Files finished and files in total (track stems); 0 of 0 counts as a single file.
     file_idx: AtomicU32,
     file_count: AtomicU32,
+    /// Where to get plugins, when the export does not run on the main thread.
+    pub(crate) plugins: std::sync::OnceLock<std::sync::mpsc::Sender<crate::render_plugins::PluginRequest>>,
 }
 
 impl ExportProgress {
@@ -418,8 +420,10 @@ pub fn bounce_project_to_wav(
 
     // Instantiate external plugins BEFORE compiling the snapshot so PDC matches live playback,
     // and fail loudly instead of silently dropping unbypassed plugins.
-    let mut hosted_plugins: Vec<crate::HostedPlugin> = Vec::new();
-    let mut ext_payloads: Vec<(DeviceId, LiveProcessorPayload)> = Vec::new();
+    let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
+    let helpers = std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2)).min(6);
+    engine.set_team(daw_engine::Team::new(helpers, true, || true));
+    let mut render = crate::render_plugins::RenderEngine::new(engine, progress.plugins.get().cloned());
     let mut bounce_latencies = device_latencies.clone();
     let any_solo = bounce_proj.any_solo();
 
@@ -445,16 +449,14 @@ pub fn bounce_project_to_wav(
                     "Cannot bounce: plugin '{plugin_name}' ({plugin_id}) is missing — scan Plugins or bypass/remove it."
                 )
             })?;
-        let (hosted, _params, proc) = crate::app_devices::load_external_plugin(
-            meta,
-            is_inst_slot && meta.is_instrument,
+        let order = crate::render_plugins::PluginOrder {
+            meta: meta.clone(),
+            is_instrument: is_inst_slot && meta.is_instrument,
             sample_rate,
-            state,
-            param_values,
-        )?;
-        bounce_latencies.insert(dev.id, proc.latency_samples());
-        ext_payloads.push((dev.id, LiveProcessorPayload::External(proc)));
-        hosted_plugins.push(hosted);
+            state: state.clone(),
+            param_values: param_values.clone(),
+        };
+        bounce_latencies.insert(dev.id, render.add_plugin(dev.id, order)?);
         Ok(())
     };
 
@@ -488,14 +490,9 @@ pub fn bounce_project_to_wav(
 
     let latency_frames = snap.song_latency();
 
-    let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
-    let helpers = std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2)).min(6);
-    engine.set_team(daw_engine::Team::new(helpers, true, || true));
+    render.let_plugins_settle();
+    let engine = &mut render.engine;
     engine.set_snapshot_direct(snap.clone());
-
-    for (dev_id, payload) in ext_payloads {
-        engine.install_processor_direct(dev_id, payload);
-    }
 
     // Install off-thread SoundFonts and drum pad buffers directly into the offline engine.
     for track in &bounce_proj.tracks {
@@ -611,8 +608,7 @@ pub fn bounce_project_to_wav(
     writer
         .finalize()
         .map_err(|e| format!("WAV finalize error: {e}"))?;
-    drop(engine); // audio processors must go before the plugin instances that own them
-    drop(hosted_plugins);
+    drop(render);
 
     let rms = (sum_sq / (rendered.max(1) * 2) as f64).sqrt() as f32;
     Ok(BounceReport {

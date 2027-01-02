@@ -11,7 +11,7 @@ use daw_engine::{
     MonitorRing, RetiredItem, TelemetryMsg, TrackMeters, TransportCmd,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -34,6 +34,9 @@ pub struct AudioBackendInfo {
 
 pub struct AudioHost {
     _stream: Stream,
+    /// Shared with the audio thread, and dropped after the stream: plugins must end on the main thread,
+    /// and they live on when the sound device is gone.
+    _engine: Arc<Mutex<AudioEngine>>,
     pub sample_rate: u32,
     pub channels: u16,
     pub requested_buffer: u32,
@@ -159,6 +162,9 @@ fn find_system_device() -> Result<(Device, String), String> {
     Ok((device, format!("{:?}", host.id())))
 }
 
+/// Just below 1.0, which is one step too many for 24 bits: it would come out as -1.0, a loud click.
+const LOUDEST: f32 = 1.0 - f32::EPSILON / 2.0;
+
 /// The engine makes `f32`; most ASIO drivers want whole numbers.
 fn build_stream<T: SizedSample + FromSample<f32> + Send + 'static>(
     device: &Device,
@@ -174,7 +180,7 @@ fn build_stream<T: SizedSample + FromSample<f32> + Send + 'static>(
                 let made = &mut made[..part.len()];
                 render(made);
                 for (out, s) in part.iter_mut().zip(made) {
-                    *out = T::from_sample(s.clamp(-1.0, 1.0));
+                    *out = T::from_sample(s.clamp(-1.0, LOUDEST));
                 }
             }
         },
@@ -333,6 +339,8 @@ impl AudioHost {
         let warn_cnt = non_rt_warnings.clone();
         let lost = device_lost.clone();
         let sched_done = AtomicBool::new(false);
+        let engine = Arc::new(Mutex::new(engine));
+        let shared_engine = engine.clone();
 
         let render = move |data: &mut [f32]| {
             if !sched_done.swap(true, Ordering::Relaxed) {
@@ -354,6 +362,11 @@ impl AudioHost {
                     sn.store(0, Ordering::Relaxed);
                 }
             }
+            // Nobody else holds it while the stream runs.
+            let Ok(mut engine) = shared_engine.try_lock() else {
+                data.fill(0.0);
+                return;
+            };
             let t0 = Instant::now();
             let frames = (data.len() / channels as usize).max(1);
             let budget_us = (frames as f64 * 1_000_000.0 / sample_rate as f64).max(1.0);
@@ -381,7 +394,6 @@ impl AudioHost {
 
         let stream = match default_cfg.sample_format() {
             SampleFormat::F32 => {
-                let mut render = render;
                 device.build_output_stream(cfg, move |data: &mut [f32], _| render(data), on_error, None)
             }
             SampleFormat::I32 => build_stream::<i32>(device, cfg, render, on_error),
@@ -397,6 +409,7 @@ impl AudioHost {
 
         Ok(Self {
             _stream: stream,
+            _engine: engine,
             sample_rate,
             channels,
             requested_buffer: 0,
@@ -512,5 +525,18 @@ impl AudioHost {
             count += 1;
         }
         count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpal::Sample;
+
+    #[test]
+    fn the_loudest_sample_keeps_its_sign_in_every_format() {
+        assert_eq!(cpal::I24::from_sample(LOUDEST).inner(), 0x7F_FFFF);
+        assert_eq!(i16::from_sample(LOUDEST), i16::MAX);
+        assert!(i32::from_sample(LOUDEST) > i32::MAX - 1_000);
     }
 }

@@ -147,7 +147,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineOverviewCanvas<'a> {
         let h = bounds.height.max(1.0);
         let total = self.total_beats.max(8.0);
 
-        frame.fill(&rounded_rect(0.0, 0.0, w, h, 4.0), theme::BG_LCD);
+        frame.fill(&rounded_rect(0.0, 0.0, w, h, 4.0), theme::bg_lcd());
 
         // Bar grid ticks across the whole song
         let num = self.project.time_sig.0.max(1) as f32;
@@ -198,7 +198,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineOverviewCanvas<'a> {
             let ls = (self.project.loop_start.as_beats_f64() as f32 / total) * w;
             let le = (self.project.loop_end.as_beats_f64() as f32 / total) * w;
             if le > ls {
-                frame.fill_rectangle(Point::new(ls, 0.0), Size::new(le - ls, 3.0), theme::ACCENT_YELLOW);
+                frame.fill_rectangle(Point::new(ls, 0.0), Size::new(le - ls, 3.0), theme::accent_yellow());
             }
         }
 
@@ -215,12 +215,12 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineOverviewCanvas<'a> {
         let ph_x = (self.playhead_tick.as_beats_f64() as f32 / total).clamp(0.0, 1.0) * w;
         frame.stroke(
             &Path::line(Point::new(ph_x, 0.0), Point::new(ph_x, h)),
-            Stroke::default().with_color(theme::ACCENT_RED).with_width(1.5),
+            Stroke::default().with_color(theme::accent_red()).with_width(1.5),
         );
 
         frame.stroke(
             &rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, 4.0),
-            Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+            Stroke::default().with_color(theme::border_subtle()).with_width(1.0),
         );
 
         vec![frame.into_geometry()]
@@ -1105,16 +1105,16 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
 
         // Layer 1: cached ruler, track headers, and lane grid
         let grid = self.grid_cache.draw(renderer, bounds.size(), |frame| {
-            frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_well());
             // Ruler background
             frame.fill_rectangle(
                 Point::ORIGIN,
                 Size::new(bounds.width, RULER_HEIGHT),
-                Color::from_rgb(0.145, 0.145, 0.157),
+                theme::surface(0.145, 0.145, 0.157),
             );
             frame.stroke(
                 &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(bounds.width, RULER_HEIGHT)),
-                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+                Stroke::default().with_color(theme::border_dark()).with_width(1.0),
             );
 
             // Track lane backgrounds & Logic Pro-style headers (vertically scrolled)
@@ -1130,11 +1130,11 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 let accent = theme::track_color(track.color_index);
 
                 let lane_bg = if is_sel {
-                    Color::from_rgb(0.125, 0.128, 0.140)
+                    theme::surface(0.125, 0.128, 0.140)
                 } else if idx % 2 == 0 {
-                    Color::from_rgb(0.104, 0.104, 0.112)
+                    theme::surface(0.104, 0.104, 0.112)
                 } else {
-                    Color::from_rgb(0.092, 0.092, 0.100)
+                    theme::surface(0.092, 0.092, 0.100)
                 };
                 frame.fill_rectangle(
                     Point::new(HEADER_WIDTH, y),
@@ -1144,9 +1144,9 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
 
                 // Track header surface
                 let hdr_bg = if is_sel {
-                    Color::from_rgb(0.228, 0.228, 0.250)
+                    theme::surface(0.228, 0.228, 0.250)
                 } else {
-                    Color::from_rgb(0.168, 0.168, 0.184)
+                    theme::surface(0.168, 0.168, 0.184)
                 };
                 frame.fill_rectangle(Point::new(0.0, y), Size::new(HEADER_WIDTH, TRACK_HEIGHT), hdr_bg);
 
@@ -1167,7 +1167,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.fill_text(Text {
                         content: truncate_canvas_text(&track.name, title_max, 11.5),
                         position: Point::new(42.0, y + 10.0),
-                        color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
+                        color: if is_sel { Color::WHITE } else { theme::text_primary() },
                         size: 13.0.into(),
                         font: theme::FONT,
                         ..Text::default()
@@ -1178,7 +1178,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             IconKind::Cycle,
                             Point::new(HEADER_WIDTH - 22.0, y + 11.0),
                             13.0,
-                            theme::LCD_TEAL,
+                            theme::lcd_teal(),
                         );
                     }
                 }
@@ -1191,7 +1191,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.fill_text(Text {
                         content: truncate_canvas_text(&inst_lbl, subtitle_max, 9.5),
                         position: Point::new(42.0, y + 26.0),
-                        color: theme::TEXT_MUTED,
+                        color: theme::text_muted(),
                         size: 11.0.into(),
                         font: theme::FONT,
                         ..Text::default()
@@ -1204,18 +1204,18 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     let mp = rounded_rect(mr.x, mr.y, mr.width, mr.height, 3.0);
                     frame.fill(
                         &mp,
-                        if track.strip.muted { theme::ACCENT_BLUE } else { Color::from_rgb(0.135, 0.135, 0.148) },
+                        if track.strip.muted { theme::accent_blue() } else { theme::surface(0.135, 0.135, 0.148) },
                     );
                     frame.stroke(
                         &mp,
                         Stroke::default()
-                            .with_color(if track.strip.muted { Color::from_rgb(0.45, 0.72, 1.0) } else { theme::BORDER_SUBTLE })
+                            .with_color(if track.strip.muted { Color::from_rgb(0.45, 0.72, 1.0) } else { theme::border_subtle() })
                             .with_width(1.0),
                     );
                     frame.fill_text(Text {
                         content: "M".into(),
                         position: Point::new(mr.x + 5.5, mr.y + 3.0),
-                        color: if track.strip.muted { Color::WHITE } else { theme::TEXT_SECONDARY },
+                        color: if track.strip.muted { Color::WHITE } else { theme::text_secondary() },
                         size: 11.5.into(),
                         font: theme::FONT,
                         ..Text::default()
@@ -1227,18 +1227,18 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     let sp = rounded_rect(sr.x, sr.y, sr.width, sr.height, 3.0);
                     frame.fill(
                         &sp,
-                        if track.solo { theme::ACCENT_YELLOW } else { Color::from_rgb(0.135, 0.135, 0.148) },
+                        if track.solo { theme::accent_yellow() } else { theme::surface(0.135, 0.135, 0.148) },
                     );
                     frame.stroke(
                         &sp,
                         Stroke::default()
-                            .with_color(if track.solo { Color::from_rgb(1.0, 0.90, 0.50) } else { theme::BORDER_SUBTLE })
+                            .with_color(if track.solo { Color::from_rgb(1.0, 0.90, 0.50) } else { theme::border_subtle() })
                             .with_width(1.0),
                     );
                     frame.fill_text(Text {
                         content: "S".into(),
                         position: Point::new(sr.x + 6.5, sr.y + 3.0),
-                        color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::TEXT_SECONDARY },
+                        color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::text_secondary() },
                         size: 11.5.into(),
                         font: theme::FONT,
                         ..Text::default()
@@ -1252,9 +1252,9 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.fill(
                         &lp,
                         if track.locked {
-                            theme::ACCENT_AMBER
+                            theme::accent_amber()
                         } else {
-                            Color::from_rgb(0.135, 0.135, 0.148)
+                            theme::surface(0.135, 0.135, 0.148)
                         },
                     );
                     frame.stroke(
@@ -1263,7 +1263,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             .with_color(if track.locked {
                                 Color::from_rgb(1.0, 0.80, 0.45)
                             } else {
-                                theme::BORDER_SUBTLE
+                                theme::border_subtle()
                             })
                             .with_width(1.0),
                     );
@@ -1275,7 +1275,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         if track.locked {
                             Color::from_rgb(0.10, 0.07, 0.02)
                         } else {
-                            theme::TEXT_MUTED
+                            theme::text_muted()
                         },
                     );
                 }
@@ -1285,16 +1285,16 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 if ar.y >= RULER_HEIGHT {
                     let armed = self.armed_tracks.contains(&track.id);
                     let ap = rounded_rect(ar.x, ar.y, ar.width, ar.height, 3.0);
-                    frame.fill(&ap, if armed { theme::ACCENT_RED } else { Color::from_rgb(0.135, 0.135, 0.148) });
+                    frame.fill(&ap, if armed { theme::accent_red() } else { theme::surface(0.135, 0.135, 0.148) });
                     frame.stroke(
                         &ap,
                         Stroke::default()
-                            .with_color(if armed { Color::from_rgb(1.0, 0.62, 0.60) } else { theme::BORDER_SUBTLE })
+                            .with_color(if armed { Color::from_rgb(1.0, 0.62, 0.60) } else { theme::border_subtle() })
                             .with_width(1.0),
                     );
                     frame.fill(
                         &Path::circle(ar.center(), 4.0),
-                        if armed { Color::WHITE } else { Color { a: 0.75, ..theme::ACCENT_RED } },
+                        if armed { Color::WHITE } else { Color { a: 0.75, ..theme::accent_red() } },
                     );
                 }
 
@@ -1308,7 +1308,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.fill_text(Text {
                         content: gain_lbl,
                         position: Point::new(HEADER_WIDTH - 48.0, y + 46.0),
-                        color: theme::TEXT_MUTED,
+                        color: theme::text_muted(),
                         size: 11.0.into(),
                         font: theme::FONT,
                         ..Text::default()
@@ -1318,7 +1318,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 // Bottom separator
                 frame.stroke(
                     &Path::line(Point::new(0.0, y + TRACK_HEIGHT), Point::new(bounds.width, y + TRACK_HEIGHT)),
-                    Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+                    Stroke::default().with_color(theme::border_dark()).with_width(1.0),
                 );
                 // Top subtle bevel on selected header
                 if is_sel {
@@ -1336,11 +1336,11 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             frame.fill_rectangle(
                 Point::ORIGIN,
                 Size::new(bounds.width, RULER_HEIGHT),
-                Color::from_rgb(0.145, 0.145, 0.157),
+                theme::surface(0.145, 0.145, 0.157),
             );
             frame.stroke(
                 &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(bounds.width, RULER_HEIGHT)),
-                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+                Stroke::default().with_color(theme::border_dark()).with_width(1.0),
             );
             for b in first..=last {
                 if b < 0 {
@@ -1349,9 +1349,9 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 let x = HEADER_WIDTH + (b as f32 - vis_start) * self.px_per_beat;
                 let is_bar = b % bpb_q == 0;
                 let color = if is_bar {
-                    Color::from_rgb(0.245, 0.245, 0.268)
+                    theme::surface(0.245, 0.245, 0.268)
                 } else {
-                    Color::from_rgb(0.155, 0.155, 0.170)
+                    theme::surface(0.155, 0.155, 0.170)
                 };
                 frame.stroke(
                     &Path::line(Point::new(x, RULER_HEIGHT), Point::new(x, bounds.height)),
@@ -1362,37 +1362,37 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     frame.fill_text(Text {
                         content: format!("{bar_num}"),
                         position: Point::new(x + 5.0, 13.0),
-                        color: theme::TEXT_SECONDARY,
+                        color: theme::text_secondary(),
                         size: 12.5.into(),
                         font: theme::FONT,
                         ..Text::default()
                     });
                     frame.stroke(
                         &Path::line(Point::new(x, 12.0), Point::new(x, RULER_HEIGHT)),
-                        Stroke::default().with_color(theme::BORDER_LIGHT).with_width(1.0),
+                        Stroke::default().with_color(theme::border_light()).with_width(1.0),
                     );
                 } else {
                     frame.stroke(
                         &Path::line(Point::new(x, RULER_HEIGHT - 6.0), Point::new(x, RULER_HEIGHT)),
-                        Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+                        Stroke::default().with_color(theme::border_subtle()).with_width(1.0),
                     );
                 }
             }
 
             // Header / ruler corner block
-            frame.fill_rectangle(Point::ORIGIN, Size::new(HEADER_WIDTH, RULER_HEIGHT), Color::from_rgb(0.173, 0.173, 0.188));
+            frame.fill_rectangle(Point::ORIGIN, Size::new(HEADER_WIDTH, RULER_HEIGHT), theme::surface(0.173, 0.173, 0.188));
             frame.stroke(
                 &Path::line(Point::new(HEADER_WIDTH, 0.0), Point::new(HEADER_WIDTH, bounds.height)),
-                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.5),
+                Stroke::default().with_color(theme::border_dark()).with_width(1.5),
             );
             frame.stroke(
                 &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(HEADER_WIDTH, RULER_HEIGHT)),
-                Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+                Stroke::default().with_color(theme::border_dark()).with_width(1.0),
             );
             frame.fill_text(Text {
                 content: "Tracks".into(),
                 position: Point::new(12.0, 9.0),
-                color: theme::TEXT_MUTED,
+                color: theme::text_muted(),
                 size: 11.5.into(),
                 font: theme::FONT,
                 ..Text::default()
@@ -1400,7 +1400,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             frame.fill_text(Text {
                 content: format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1),
                 position: Point::new(HEADER_WIDTH - 34.0, 9.0),
-                color: theme::LCD_TEAL,
+                color: theme::lcd_teal(),
                 size: 11.5.into(),
                 font: theme::FONT,
                 ..Text::default()
@@ -1485,7 +1485,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             content: truncate_canvas_text(&label_owned, clipped_w - 12.0, 10.0),
                             position: Point::new(clipped_x + 6.0, y + 2.0),
                             color: if track.strip.muted {
-                                theme::TEXT_MUTED
+                                theme::text_muted()
                             } else {
                                 theme::contrast_fg_for(base_color)
                             },
@@ -1584,7 +1584,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                                     frame.stroke(
                                         &Path::line(Point::new(lx0, gy), Point::new(lx1, gy)),
                                         Stroke::default()
-                                            .with_color(Color { a: alpha, ..theme::ACCENT_YELLOW })
+                                            .with_color(Color { a: alpha, ..theme::accent_yellow() })
                                             .with_width(if selected { 1.6 } else { 1.1 }),
                                     );
                                 }
@@ -1730,7 +1730,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         &body,
                         Stroke::default()
                             .with_color(if self.tour_highlight_loop && selected {
-                                theme::LCD_TEAL
+                                theme::lcd_teal()
                             } else if selected {
                                 Color::WHITE
                             } else {
@@ -1830,7 +1830,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     );
                     frame.stroke(
                         &Path::line(Point::new(ox, y), Point::new(ox, y + h)),
-                        Stroke::default().with_color(theme::ACCENT_AMBER).with_width(2.0),
+                        Stroke::default().with_color(theme::accent_amber()).with_width(2.0),
                     );
                 }
             }
@@ -1842,21 +1842,21 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
         dyn_frame.fill_rectangle(
             Point::ORIGIN,
             Size::new(bounds.width, RULER_HEIGHT),
-            Color::from_rgb(0.145, 0.145, 0.157),
+            theme::surface(0.145, 0.145, 0.157),
         );
-        dyn_frame.fill_rectangle(Point::ORIGIN, Size::new(HEADER_WIDTH, RULER_HEIGHT), Color::from_rgb(0.173, 0.173, 0.188));
+        dyn_frame.fill_rectangle(Point::ORIGIN, Size::new(HEADER_WIDTH, RULER_HEIGHT), theme::surface(0.173, 0.173, 0.188));
         dyn_frame.stroke(
             &Path::line(Point::new(0.0, RULER_HEIGHT), Point::new(bounds.width, RULER_HEIGHT)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.0),
         );
         dyn_frame.stroke(
             &Path::line(Point::new(HEADER_WIDTH, 0.0), Point::new(HEADER_WIDTH, RULER_HEIGHT)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.5),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.5),
         );
         dyn_frame.fill_text(Text {
             content: "Tracks".into(),
             position: Point::new(12.0, 9.0),
-            color: theme::TEXT_MUTED,
+            color: theme::text_muted(),
             size: 11.5.into(),
             font: theme::FONT,
             ..Text::default()
@@ -1864,7 +1864,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
         dyn_frame.fill_text(Text {
             content: format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1),
             position: Point::new(HEADER_WIDTH - 34.0, 9.0),
-            color: theme::LCD_TEAL,
+            color: theme::lcd_teal(),
             size: 11.5.into(),
             font: theme::FONT,
             ..Text::default()
@@ -1878,19 +1878,19 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 dyn_frame.fill_text(Text {
                     content: format!("{}", b / bpb_q + 1),
                     position: Point::new(x + 5.0, 13.0),
-                    color: theme::TEXT_SECONDARY,
+                    color: theme::text_secondary(),
                     size: 12.5.into(),
                     font: theme::FONT,
                     ..Text::default()
                 });
                 dyn_frame.stroke(
                     &Path::line(Point::new(x, 12.0), Point::new(x, RULER_HEIGHT)),
-                    Stroke::default().with_color(theme::BORDER_LIGHT).with_width(1.0),
+                    Stroke::default().with_color(theme::border_light()).with_width(1.0),
                 );
             } else {
                 dyn_frame.stroke(
                     &Path::line(Point::new(x, RULER_HEIGHT - 6.0), Point::new(x, RULER_HEIGHT)),
-                    Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+                    Stroke::default().with_color(theme::border_subtle()).with_width(1.0),
                 );
             }
         }
@@ -1899,7 +1899,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             let le = self.tick_to_x(self.project.loop_end).min(bounds.width);
             if le > ls {
                 let cycle_bar = rounded_rect(ls, 1.0, le - ls, 12.0, 3.0);
-                dyn_frame.fill(&cycle_bar, theme::ACCENT_YELLOW);
+                dyn_frame.fill(&cycle_bar, theme::accent_yellow());
                 // Crisp resize edge handles (drag edges to resize, drag body to move, right-click to free)
                 if le - ls >= 16.0 {
                     let cap_col = Color::from_rgba(0.14, 0.10, 0.02, 0.55);
@@ -1926,7 +1926,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 dyn_frame.fill(&box_path, Color::from_rgba(0.88, 0.24, 0.27, 0.22));
                 dyn_frame.stroke(
                     &box_path,
-                    Stroke::default().with_color(theme::ACCENT_RED).with_width(1.2),
+                    Stroke::default().with_color(theme::accent_red()).with_width(1.2),
                 );
                 let n = prev.bins.len();
                 if n > 0 {
@@ -1957,7 +1957,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
         }
         let ph_x = self.tick_to_x(self.playhead_tick);
         if ph_x >= HEADER_WIDTH && ph_x <= bounds.width {
-            let ph_col = if self.recording { theme::ACCENT_RED } else { Color::from_rgb(0.92, 0.94, 0.96) };
+            let ph_col = if self.recording { theme::accent_red() } else { Color::from_rgb(0.92, 0.94, 0.96) };
             dyn_frame.stroke(
                 &Path::line(Point::new(ph_x, 12.0), Point::new(ph_x, bounds.height)),
                 Stroke::default().with_color(ph_col).with_width(1.6),
@@ -1974,7 +1974,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             dyn_frame.stroke(
                 &head,
                 Stroke::default()
-                    .with_color(theme::BORDER_DARK)
+                    .with_color(theme::border_dark())
                     .with_width(0.8)
                     .with_line_join(LineJoin::Round),
             );

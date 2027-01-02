@@ -34,12 +34,12 @@ pub(crate) fn render_settings<'a>(
     agent_error: Option<&'a str>,
 ) -> Element<'a, Message> {
     let header = row![
-        icon(IconKind::SmartControls, 15.0, theme::LCD_TEAL),
-        text("Settings").size(15.0).color(theme::TEXT_PRIMARY),
-        text(concat!("Anti-Logic ", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::TEXT_MUTED),
+        icon(IconKind::SmartControls, 15.0, theme::lcd_teal()),
+        text("Settings").size(15.0).color(theme::text_primary()),
+        text(concat!("Anti-Logic ", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::text_muted()),
         space::horizontal(),
         button(
-            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(12.5)]
+            row![icon(IconKind::Close, 12.0, theme::text_secondary()), text("Close").size(12.5)]
                 .spacing(4)
                 .align_y(Alignment::Center),
         )
@@ -102,7 +102,7 @@ pub(crate) fn render_settings<'a>(
             "ASIO\u{ae} drivers give the shortest delay when you play live."
         };
         row![
-            text("Sound Output:").size(12.5).color(theme::TEXT_SECONDARY),
+            text("Sound Output:").size(12.5).color(theme::text_secondary()),
             pick_list(outputs, Some(SoundOutput(cfg.asio_driver.clone())), Message::SetSoundOutput)
                 .style(theme::pick_list_style)
                 .menu_style(theme::menu_style)
@@ -110,8 +110,8 @@ pub(crate) fn render_settings<'a>(
                 .width(Length::Fixed(240.0)),
             iced::widget::image(asio_logo()).height(Length::Fixed(34.0)),
             column![
-                text(hint).size(11.0).color(theme::TEXT_MUTED),
-                text("ASIO is a registered trademark of Steinberg Media Technologies GmbH.").size(10.5).color(theme::TEXT_MUTED),
+                text(hint).size(11.0).color(theme::text_muted()),
+                text("ASIO is a registered trademark of Steinberg Media Technologies GmbH.").size(10.5).color(theme::text_muted()),
             ]
             .spacing(2),
         ]
@@ -122,19 +122,19 @@ pub(crate) fn render_settings<'a>(
 
     let audio_card = container(
         column![
-            text("Sound & Theme (restart to apply output, rate and buffer)").size(11.5).color(theme::LCD_TEAL),
+            text("Sound & Theme (restart to apply output, rate and buffer)").size(11.5).color(theme::lcd_teal()),
             sound_output,
             row![
-                text("Sample Rate (Hz):").size(12.5).color(theme::TEXT_SECONDARY),
+                text("Sample Rate (Hz):").size(12.5).color(theme::text_secondary()),
                 sr_pick,
                 space::horizontal().width(Length::Fixed(12.0)),
-                text("Buffer Size (larger = no crackles):").size(12.5).color(theme::TEXT_SECONDARY),
+                text("Buffer Size (larger = no crackles):").size(12.5).color(theme::text_secondary()),
                 buf_pick,
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             row![
-                text("Mic Input:").size(12.5).color(theme::TEXT_SECONDARY),
+                text("Mic Input:").size(12.5).color(theme::text_secondary()),
                 pick_list(mic_devices, Some(selected_mic), Message::SelectMicDevice)
                     .style(theme::pick_list_style)
                     .menu_style(theme::menu_style)
@@ -150,18 +150,18 @@ pub(crate) fn render_settings<'a>(
             row![
                 text(format!("Mic Latency Offset: {:+.1} ms", cfg.mic_latency_offset_ms))
                     .size(12.5)
-                    .color(theme::TEXT_SECONDARY)
+                    .color(theme::text_secondary())
                     .width(Length::Fixed(215.0)),
                 iced::widget::slider(-100.0..=100.0, cfg.mic_latency_offset_ms, Message::SetMicLatencyOffsetMs)
                     .step(1.0_f32)
                     .width(Length::Fixed(180.0))
-                    .style(theme::slider_style(theme::LCD_TEAL)),
-                text("(shifts recorded takes)").size(11.0).color(theme::TEXT_MUTED),
+                    .style(theme::slider_style(theme::lcd_teal())),
+                text("(shifts recorded takes)").size(11.0).color(theme::text_muted()),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             row![
-                text("MIDI Keyboards:").size(12.5).color(theme::TEXT_SECONDARY),
+                text("MIDI Keyboards:").size(12.5).color(theme::text_secondary()),
                 button(text(if cfg.midi_input { "On" } else { "Off" }).size(11.5))
                     .style(theme::btn_tab(cfg.midi_input))
                     .padding([3, 10])
@@ -174,13 +174,13 @@ pub(crate) fn render_settings<'a>(
                     format!("Connected: {}", midi_devices.join(", "))
                 })
                 .size(11.5)
-                .color(if cfg.midi_input && !midi_devices.is_empty() { theme::ACCENT_GREEN } else { theme::TEXT_MUTED })
+                .color(if cfg.midi_input && !midi_devices.is_empty() { theme::accent_green() } else { theme::text_muted() })
                 .width(Length::Fill),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             row![
-                text("Theme Preset:").size(12.5).color(theme::TEXT_SECONDARY),
+                text("Theme Preset:").size(12.5).color(theme::text_secondary()),
                 theme_pick,
                 button(text("Export Theme File").size(11.5))
                     .style(theme::btn_neutral)
@@ -190,12 +190,12 @@ pub(crate) fn render_settings<'a>(
             .spacing(8)
             .align_y(Alignment::Center),
             row![
-                text("Startup Project:").size(12.5).color(theme::TEXT_SECONDARY),
+                text("Startup Project:").size(12.5).color(theme::text_secondary()),
                 crate::widgets::with_tooltip(
                     startup_pick,
                     "Choose what opens on launch: demo song or a blank project (applies next launch)",
                 ),
-                text("(applies on next launch)").size(11.0).color(theme::TEXT_MUTED),
+                text("(applies on next launch)").size(11.0).color(theme::text_muted()),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -211,12 +211,29 @@ pub(crate) fn render_settings<'a>(
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Ask every time (default)".into());
+    let mut dirs: Vec<&std::path::PathBuf> =
+        cfg.custom_clap_paths.iter().chain(&cfg.custom_vst3_paths).chain(&cfg.custom_lv2_paths).collect();
+    dirs.sort();
+    dirs.dedup();
+    let plugin_dirs = dirs.into_iter().fold(column![].spacing(3), |list, dir| {
+        list.push(
+            row![
+                text(dir.display().to_string()).size(11.5).color(theme::text_secondary()).width(Length::Fill),
+                button(text("Remove").size(11.0))
+                    .style(theme::btn_neutral)
+                    .padding([2, 8])
+                    .on_press(Message::RemoveCustomPluginDir(dir.clone())),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+    });
     let paths_card = container(
         column![
-            text("Export & Plugin Folders").size(11.5).color(theme::LCD_TEAL),
+            text("Export & Plugin Folders").size(11.5).color(theme::lcd_teal()),
             row![
-                text("Default Export:").size(12.5).color(theme::TEXT_SECONDARY),
-                text(export_label).size(12.0).color(theme::TEXT_PRIMARY),
+                text("Default Export:").size(12.5).color(theme::text_secondary()),
+                text(export_label).size(12.0).color(theme::text_primary()),
                 space::horizontal(),
                 button(text("Choose...").size(12.0))
                     .style(theme::btn_control)
@@ -226,28 +243,21 @@ pub(crate) fn render_settings<'a>(
             .spacing(6)
             .align_y(Alignment::Center),
             row![
-                text_input("Add extra CLAP/VST3/LV2 folder path...", plugin_path_draft)
+                text_input("Another folder with plugins...", plugin_path_draft)
                     .style(theme::text_input_style)
                     .on_input(Message::PluginPathDraftChanged)
                     .on_submit(Message::AddCustomPluginDir)
                     .size(12.5)
                     .padding([4, 6])
                     .width(Length::Fill),
-                button(text("+ CLAP/VST3/LV2").size(12.0))
+                button(text("Add Folder").size(12.0))
                     .style(theme::btn_control)
                     .padding([4, 8])
                     .on_press(Message::AddCustomPluginDir),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            text(format!(
-                "Custom dirs: {} CLAP, {} VST3, {} LV2  (auto-saved to config.json)",
-                cfg.custom_clap_paths.len(),
-                cfg.custom_vst3_paths.len(),
-                cfg.custom_lv2_paths.len()
-            ))
-            .size(11.0)
-            .color(theme::TEXT_MUTED),
+            plugin_dirs,
         ]
         .spacing(6),
     )
@@ -256,7 +266,7 @@ pub(crate) fn render_settings<'a>(
     .style(theme::card_style);
 
     let mut layouts_col = column![
-        text("Saved Layouts").size(11.5).color(theme::LCD_TEAL),
+        text("Saved Layouts").size(11.5).color(theme::lcd_teal()),
         row![
             text_input("Layout name (e.g. Beatmaking)...", layout_name_draft)
                 .style(theme::text_input_style)
@@ -277,13 +287,13 @@ pub(crate) fn render_settings<'a>(
 
     if cfg.saved_layouts.is_empty() {
         layouts_col = layouts_col.push(
-            text("No saved layouts yet — resize panels/strips and click Save Layout.").size(11.5).color(theme::TEXT_MUTED),
+            text("No saved layouts yet — resize panels/strips and click Save Layout.").size(11.5).color(theme::text_muted()),
         );
     } else {
         for lay in &cfg.saved_layouts {
             layouts_col = layouts_col.push(
                 row![
-                    text(&lay.name).size(12.5).color(theme::TEXT_PRIMARY),
+                    text(&lay.name).size(12.5).color(theme::text_primary()),
                     space::horizontal(),
                     button(text("Load").size(11.5))
                         .style(theme::btn_control)
@@ -307,7 +317,7 @@ pub(crate) fn render_settings<'a>(
 
     let mut keymap_col = column![
         row![
-            text("Keyboard Shortcuts (click Rebind, then press the keys)").size(11.5).color(theme::LCD_TEAL),
+            text("Keyboard Shortcuts (click Rebind, then press the keys)").size(11.5).color(theme::lcd_teal()),
             space::horizontal(),
             button(text("Replay Tour").size(11.0))
                 .style(theme::btn_control)
@@ -327,7 +337,7 @@ pub(crate) fn render_settings<'a>(
             container(
                 text("Listening for shortcut… Press a key combo (e.g. Ctrl+Shift+L) or Esc to cancel.")
                     .size(11.0)
-                    .color(theme::ACCENT_YELLOW),
+                    .color(theme::accent_yellow()),
             )
             .padding([3, 7])
             .width(Length::Fill)
@@ -341,15 +351,15 @@ pub(crate) fn render_settings<'a>(
         let reserved = crate::keymap::reserved_typing_conflict(&cur);
         keymap_col = keymap_col.push(
             row![
-                text(act.label()).size(12.0).color(theme::TEXT_SECONDARY).width(Length::Fill),
+                text(act.label()).size(12.0).color(theme::text_secondary()).width(Length::Fill),
                 if let Some(other) = conflict {
                     text(format!("conflicts: {}", other.label()))
                         .size(11.5)
-                        .color(theme::ACCENT_RED)
+                        .color(theme::accent_red())
                 } else if let Some(what) = reserved {
                     text(format!("shadows {what}"))
                         .size(11.0)
-                        .color(theme::ACCENT_AMBER)
+                        .color(theme::accent_amber())
                 } else {
                     text("").size(11.0)
                 },
@@ -357,7 +367,7 @@ pub(crate) fn render_settings<'a>(
                     text(if is_listening { "Press key…".to_string() } else { cur })
                         .size(11.5)
                         .font(theme::FONT_NUMBERS)
-                        .color(if is_listening { theme::ACCENT_YELLOW } else { theme::LCD_TEAL }),
+                        .color(if is_listening { theme::accent_yellow() } else { theme::lcd_teal() }),
                 )
                 .padding([2, 8])
                 .width(Length::Fixed(110.0))
@@ -380,7 +390,7 @@ pub(crate) fn render_settings<'a>(
             row![
                 text("Split drum banks: Number row = Bank A, Numpad = Bank B (hold 0/Shift for pads 9–16)")
                     .size(11.0)
-                    .color(theme::TEXT_SECONDARY)
+                    .color(theme::text_secondary())
                     .width(Length::Fill),
                 button(text(if cfg.drum_split_numpad_banks { "On" } else { "Off" }).size(11.0))
                     .style(theme::btn_cycle(cfg.drum_split_numpad_banks))
@@ -404,7 +414,7 @@ pub(crate) fn render_settings<'a>(
     let separation_card = container(
         column![
             row![
-                text("Split Vocals & Instruments").size(11.5).color(theme::LCD_TEAL),
+                text("Split Vocals & Instruments").size(11.5).color(theme::lcd_teal()),
                 space::horizontal(),
                 button(text(if separation_ready { "Reinstall" } else { "Install" }).size(11.5))
                     .style(if separation_ready { theme::btn_neutral } else { theme::btn_blue })
@@ -418,9 +428,9 @@ pub(crate) fn render_settings<'a>(
                 "Splits a song into voice and music, or voice, drums, bass and other. One-time download of about 4 GB (7 GB on disk). Uses your graphics card if it can, otherwise the processor."
             })
             .size(11.5)
-            .color(if separation_ready { theme::ACCENT_GREEN } else { theme::TEXT_SECONDARY }),
+            .color(if separation_ready { theme::accent_green() } else { theme::text_secondary() }),
             row![
-                text("Voice model").size(11.5).color(theme::TEXT_SECONDARY),
+                text("Voice model").size(11.5).color(theme::text_secondary()),
                 pick_list(crate::config::VoiceModel::ALL, Some(cfg.voice_model), Message::SetVoiceModel)
                     .style(theme::pick_list_style)
                     .menu_style(theme::menu_style)
@@ -434,14 +444,14 @@ pub(crate) fn render_settings<'a>(
                     crate::config::VoiceModel::Fast => "Takes seconds, and works without a graphics card. Less clean.",
                 })
                 .size(11.0)
-                .color(theme::TEXT_MUTED)
+                .color(theme::text_muted())
                 .width(Length::Fill),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             text("The separated audio is saved inside your project, so anyone can play it without installing this.")
                 .size(11.0)
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
         ]
         .spacing(5),
     )
@@ -451,7 +461,7 @@ pub(crate) fn render_settings<'a>(
 
     let mut models_col = column![
         row![
-            text("Own AI Models (optional)").size(11.5).color(theme::LCD_TEAL),
+            text("Own AI Models (optional)").size(11.5).color(theme::lcd_teal()),
             space::horizontal(),
             button(text("Rescan").size(11.0))
                 .style(theme::btn_neutral)
@@ -466,14 +476,14 @@ pub(crate) fn render_settings<'a>(
         .align_y(Alignment::Center),
         text(format!("Folder: {models_dir_lbl}  ·  Found: {}", installed_models.len()))
             .size(11.0)
-            .color(theme::TEXT_SECONDARY),
+            .color(theme::text_secondary()),
         row![
             text(match crate::neural_worker::resolve_worker(cfg) {
                 Some(p) => format!("Separation program: ready ({})", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                 None => "Separation program: none chosen. You only need this to use your own instead of the one above.".into(),
             })
             .size(11.0)
-            .color(if crate::neural_worker::resolve_worker(cfg).is_some() { theme::ACCENT_GREEN } else { theme::TEXT_MUTED }),
+            .color(if crate::neural_worker::resolve_worker(cfg).is_some() { theme::accent_green() } else { theme::text_muted() }),
             space::horizontal(),
             button(text("Clear").size(11.0))
                 .style(theme::btn_neutral)
@@ -493,7 +503,7 @@ pub(crate) fn render_settings<'a>(
             models_col = models_col.push(
                 text(format!("{} ({:.1} MB)", m.manifest.name, m.size_bytes as f64 / 1e6))
                     .size(11.0)
-                    .color(theme::TEXT_SECONDARY),
+                    .color(theme::text_secondary()),
             );
         }
     }
@@ -509,7 +519,7 @@ pub(crate) fn render_settings<'a>(
     let agent_card = container(
         column![
             row![
-                text("AI Bridge (this computer only)").size(11.5).color(theme::LCD_TEAL),
+                text("AI Bridge (this computer only)").size(11.5).color(theme::lcd_teal()),
                 space::horizontal(),
                 button(text("Regenerate Token").size(11.0))
                     .style(theme::btn_neutral)
@@ -525,23 +535,27 @@ pub(crate) fn render_settings<'a>(
             text(agent_status)
                 .size(11.0)
                 .color(if agent_live.is_some() {
-                    theme::ACCENT_GREEN
+                    theme::accent_green()
                 } else if agent_error.is_some() {
-                    theme::ACCENT_RED
+                    theme::accent_red()
                 } else {
-                    theme::TEXT_SECONDARY
+                    theme::text_secondary()
                 }),
             row![
-                text("Bearer Token:").size(11.0).color(theme::TEXT_MUTED),
-                container(text(token_preview).size(11.0).font(theme::FONT_NUMBERS).color(theme::LCD_TEAL))
+                text("Bearer Token:").size(11.0).color(theme::text_muted()),
+                container(text(token_preview).size(11.0).font(theme::FONT_NUMBERS).color(theme::lcd_teal()))
                     .padding([2, 6])
                     .style(theme::lcd_style),
+                button(text("Copy").size(11.0))
+                    .style(theme::btn_control)
+                    .padding([2, 8])
+                    .on_press(Message::CopyBridgeToken),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
             text("Endpoints: /v1/health, /v1/state, /v1/plugins, /v1/kits, /v1/notes, /v1/transport, /v1/track/{mix,select,drum_kit,fx/*,load_fxp}, /v1/undo, /v1/redo, /v1/project/*, /v1/bounce")
                 .size(10.5)
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
         ]
         .spacing(5),
     )

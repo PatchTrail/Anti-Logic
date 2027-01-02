@@ -614,7 +614,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_well());
 
         let Clip::Midi { start: clip_start, length: clip_len, content_offset_ticks, notes, pitch_bend, .. } = self.clip else {
             return vec![frame.into_geometry()];
@@ -631,15 +631,15 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         let isolating = self.isolate_notes && !self.selected_notes.is_empty();
 
         // Top mini ruler (clickable/draggable to scrub playhead)
-        frame.fill_rectangle(Point::ORIGIN, Size::new(bounds.width, RULER_H), theme::BG_PANEL_ALT);
+        frame.fill_rectangle(Point::ORIGIN, Size::new(bounds.width, RULER_H), theme::bg_panel_alt());
         frame.stroke(
             &Path::line(Point::new(0.0, RULER_H), Point::new(bounds.width, RULER_H)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.0),
         );
         frame.fill_text(Text {
             content: if self.drum_pads.is_some() { "Drums".into() } else { "Pitch".into() },
             position: Point::new(8.0, 4.0),
-            color: theme::TEXT_MUTED,
+            color: theme::text_muted(),
             size: 11.0.into(),
             font: theme::FONT,
             ..Text::default()
@@ -666,14 +666,14 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 Color { a: 0.24, ..self.accent }
             } else if self.drum_pads.is_some() {
                 if p % 2 == 0 {
-                    Color::from_rgb(0.118, 0.118, 0.128)
+                    theme::surface(0.118, 0.118, 0.128)
                 } else {
-                    Color::from_rgb(0.100, 0.100, 0.110)
+                    theme::surface(0.100, 0.100, 0.110)
                 }
             } else if is_black {
-                Color::from_rgb(0.090, 0.090, 0.098)
+                theme::surface(0.090, 0.090, 0.098)
             } else {
-                Color::from_rgb(0.122, 0.122, 0.132)
+                theme::surface(0.122, 0.122, 0.132)
             };
             frame.fill_rectangle(Point::new(KEYS_W, y), Size::new((bounds.width - KEYS_W).max(0.0), rh), row_bg);
             frame.stroke(
@@ -692,14 +692,14 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 frame.fill_rectangle(
                     Point::new(0.0, y),
                     Size::new(KEYS_W, rh),
-                    if p % 2 == 0 { Color::from_rgb(0.185, 0.185, 0.202) } else { Color::from_rgb(0.160, 0.160, 0.175) },
+                    if p % 2 == 0 { theme::surface(0.185, 0.185, 0.202) } else { theme::surface(0.160, 0.160, 0.175) },
                 );
                 frame.fill_rectangle(Point::new(0.0, y + 1.0), Size::new(3.0, (rh - 2.0).max(1.0)), self.accent);
                 if named.contains(&p) {
                     frame.fill_text(Text {
                         content: crate::timeline::truncate_canvas_text(&lbl, KEYS_W - 9.0, 11.0),
                         position: Point::new(7.0, y + rh * 0.5),
-                        color: theme::TEXT_PRIMARY,
+                        color: theme::text_primary(),
                         size: 11.0.into(),
                         font: theme::FONT,
                         align_y: iced::alignment::Vertical::Center,
@@ -713,7 +713,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     if is_active {
                         self.accent
                     } else if is_black {
-                        Color::from_rgb(0.135, 0.135, 0.148)
+                        theme::surface(0.135, 0.135, 0.148)
                     } else {
                         Color::from_rgb(0.82, 0.82, 0.85)
                     },
@@ -723,7 +723,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     frame.fill_text(Text {
                         content: Self::note_name(p as u8),
                         position: Point::new(6.0, ly),
-                        color: Color::from_rgb(0.10, 0.10, 0.12),
+                        color: theme::surface(0.10, 0.10, 0.12),
                         size: 11.0.into(),
                         font: theme::FONT,
                         ..Text::default()
@@ -732,13 +732,13 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             }
             frame.stroke(
                 &Path::line(Point::new(0.0, y + rh), Point::new(KEYS_W, y + rh)),
-                Stroke::default().with_color(theme::BORDER_DARK).with_width(0.8),
+                Stroke::default().with_color(theme::border_dark()).with_width(0.8),
             );
         }
 
         frame.stroke(
             &Path::line(Point::new(KEYS_W, 0.0), Point::new(KEYS_W, bounds.height)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.2),
         );
 
         // Bar & beat gridlines (scrolled horizontally, clipped cleanly at KEYS_W)
@@ -763,9 +763,9 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 &Path::line(Point::new(x, RULER_H), Point::new(x, sb_top)),
                 Stroke::default()
                     .with_color(if is_bar {
-                        Color::from_rgb(0.275, 0.275, 0.300)
+                        theme::surface(0.275, 0.275, 0.300)
                     } else {
-                        Color::from_rgb(0.165, 0.165, 0.180)
+                        theme::surface(0.165, 0.165, 0.180)
                     })
                     .with_width(1.0),
             );
@@ -774,7 +774,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 frame.fill_text(Text {
                     content: format!("{bar_num}"),
                     position: Point::new(x + 4.0, 4.0),
-                    color: theme::TEXT_SECONDARY,
+                    color: theme::text_secondary(),
                     size: 11.5.into(),
                     font: theme::FONT,
                     ..Text::default()
@@ -851,7 +851,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 &pill,
                 Stroke::default()
                     .with_color(if sel {
-                        if self.isolate_notes { theme::ACCENT_YELLOW } else { Color::WHITE }
+                        if self.isolate_notes { theme::accent_yellow() } else { Color::WHITE }
                     } else {
                         Color::from_rgba(0.0, 0.0, 0.0, 0.55)
                     })
@@ -860,15 +860,15 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         }
 
         // Velocity lollipop lane
-        frame.fill_rectangle(Point::new(0.0, vel_top), Size::new(bounds.width, VEL_LANE_H), theme::BG_PANEL);
+        frame.fill_rectangle(Point::new(0.0, vel_top), Size::new(bounds.width, VEL_LANE_H), theme::bg_panel());
         frame.stroke(
             &Path::line(Point::new(0.0, vel_top), Point::new(bounds.width, vel_top)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.2),
         );
         frame.fill_text(Text {
             content: "Velocity".into(),
             position: Point::new(8.0, vel_top + 6.0),
-            color: theme::TEXT_MUTED,
+            color: theme::text_muted(),
             size: 11.0.into(),
             font: theme::FONT,
             ..Text::default()
@@ -882,13 +882,13 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             let bar_h = frac * (VEL_LANE_H - 10.0);
             let top_y = vel_top + VEL_LANE_H - bar_h - 3.0;
             let vc = if n.muted || (isolating && !self.selected_notes.contains(&n.id)) {
-                theme::TEXT_MUTED
+                theme::text_muted()
             } else if frac > 0.82 {
-                theme::ACCENT_RED
+                theme::accent_red()
             } else if frac > 0.55 {
-                theme::ACCENT_AMBER
+                theme::accent_amber()
             } else {
-                theme::ACCENT_GREEN
+                theme::accent_green()
             };
             frame.stroke(
                 &Path::line(Point::new(x, vel_top + VEL_LANE_H - 2.0), Point::new(x, top_y)),
@@ -898,20 +898,20 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         }
 
         // Pitch-bend lane
-        frame.fill_rectangle(Point::new(0.0, pb_top), Size::new(bounds.width, PB_LANE_H), theme::BG_WELL);
+        frame.fill_rectangle(Point::new(0.0, pb_top), Size::new(bounds.width, PB_LANE_H), theme::bg_well());
         frame.stroke(
             &Path::line(Point::new(0.0, pb_top), Point::new(bounds.width, pb_top)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.0),
         );
         let center_y = pb_top + PB_LANE_H * 0.5;
         frame.stroke(
             &Path::line(Point::new(KEYS_W, center_y), Point::new(bounds.width, center_y)),
-            Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
+            Stroke::default().with_color(theme::border_subtle()).with_width(1.0),
         );
         frame.fill_text(Text {
             content: "Pitch Bend".into(),
             position: Point::new(8.0, pb_top + 6.0),
-            color: theme::TEXT_MUTED,
+            color: theme::text_muted(),
             size: 11.0.into(),
             font: theme::FONT,
             ..Text::default()
@@ -945,7 +945,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 }
                 path.line_to(Point::new(bounds.width, prev.y));
             });
-            frame.stroke(&curve, Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(2.0));
+            frame.stroke(&curve, Stroke::default().with_color(theme::accent_yellow()).with_width(2.0));
         }
 
         // Active marquee overlay (Shift = blue select box, Alt = amber quick-mute sweep)
@@ -955,11 +955,11 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 frame.fill_rectangle(
                     r.position(),
                     r.size(),
-                    Color { a: 0.16, ..theme::ACCENT_BLUE },
+                    Color { a: 0.16, ..theme::accent_blue() },
                 );
                 frame.stroke(
                     &Path::rectangle(r.position(), r.size()),
-                    Stroke::default().with_color(theme::ACCENT_BLUE).with_width(1.4),
+                    Stroke::default().with_color(theme::accent_blue()).with_width(1.4),
                 );
             }
             DragMode::MarqueeMute { start, current } => {
@@ -967,21 +967,21 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                 frame.fill_rectangle(
                     r.position(),
                     r.size(),
-                    Color { a: 0.18, ..theme::ACCENT_AMBER },
+                    Color { a: 0.18, ..theme::accent_amber() },
                 );
                 frame.stroke(
                     &Path::rectangle(r.position(), r.size()),
-                    Stroke::default().with_color(theme::ACCENT_AMBER).with_width(1.6),
+                    Stroke::default().with_color(theme::accent_amber()).with_width(1.6),
                 );
             }
             _ => {}
         }
 
         // Horizontal scrollbar beneath Pitch Bend lane
-        frame.fill_rectangle(Point::new(0.0, sb_top), Size::new(bounds.width, SCROLLBAR_H), theme::BG_PANEL_ALT);
+        frame.fill_rectangle(Point::new(0.0, sb_top), Size::new(bounds.width, SCROLLBAR_H), theme::bg_panel_alt());
         frame.stroke(
             &Path::line(Point::new(0.0, sb_top), Point::new(bounds.width, sb_top)),
-            Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
+            Stroke::default().with_color(theme::border_dark()).with_width(1.0),
         );
         let sb_track_w = (bounds.width - KEYS_W).max(1.0);
         let vis_f = (sb_track_w / self.px_per_beat.max(1.0)).max(0.5);
@@ -1001,7 +1001,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         frame.fill_text(Text {
             content: "Scroll".into(),
             position: Point::new(8.0, sb_top + 1.0),
-            color: theme::TEXT_MUTED,
+            color: theme::text_muted(),
             size: 10.5.into(),
             font: theme::FONT,
             ..Text::default()
@@ -1013,7 +1013,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             let ph_x = self.tick_to_x(Tick(rel_ph));
             if ph_x >= KEYS_W && ph_x <= bounds.width {
                 let ph_col = if self.recording {
-                    theme::ACCENT_RED
+                    theme::accent_red()
                 } else {
                     Color::from_rgb(0.92, 0.94, 0.96)
                 };

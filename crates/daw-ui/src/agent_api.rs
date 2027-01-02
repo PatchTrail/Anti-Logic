@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 const MAX_AGENT_REQUESTS_PER_TICK: usize = 16;
 
 /// Upper bound for ticks accepted over the API (~1M bars), keeping tick and sample math far from overflow.
-const MAX_AGENT_TICK: i64 = 1 << 32;
+pub(crate) const MAX_AGENT_TICK: i64 = 1 << 32;
 
 impl TaktApp {
     /// Start or stop the localhost bridge to match `self.app_config` (or explicit CLI override).
@@ -472,6 +472,7 @@ impl TaktApp {
                 self.cancel_export();
                 (200, json!({ "ok": true, "was_running": self.export_job.is_some() }))
             }
+            ("POST", path) if let Some(answer) = self.agent_edit(path, &req.body) => answer,
             _ => (
                 404,
                 json!({ "error": format!("Unknown endpoint {} {}", req.method, req.path) }),
@@ -550,6 +551,10 @@ impl TaktApp {
                     "effects": effects,
                     "clips": clips,
                     "automation_lanes": t.automation.len(),
+                    "automation": t.automation.iter().map(|l| json!({
+                        "target": format!("{:?}", l.target), "relative": l.mode == daw_core::AutomationMode::Relative,
+                        "points": l.points.iter().map(|p| json!({ "tick": p.tick.0, "value": p.value })).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -1034,6 +1039,17 @@ impl TaktApp {
         }
         let op = body.get("op").and_then(Value::as_str).unwrap_or("add");
         let cid_opt = body.get("clip_id").and_then(Value::as_u64).map(ClipId);
+        // The first notes of an empty track get a clip that is long enough for them.
+        if op != "clear" && cid_opt.is_none() && self.project.tracks.iter().any(|t| t.id == tid && t.clips.is_empty()) {
+            let at = |n: &Value, key: &str, or| n.get(key).and_then(Value::as_i64).unwrap_or(or).clamp(0, MAX_AGENT_TICK);
+            let notes = body.get("notes").and_then(Value::as_array);
+            let end = notes.into_iter().flatten().map(|n| at(n, "start", 0) + at(n, "length", 480)).max().unwrap_or(0);
+            let bar = daw_core::ticks_per_bar(self.project.time_sig);
+            let length = ((end + bar - 1) / bar).max(1) * bar;
+            if let Err((code, error)) = self.agent_new_clip(&json!({ "track_id": tid.0, "length": length })) {
+                return (code, json!({ "error": error }));
+            }
+        }
         let before = self.project.clone();
         let Some(track) = self.project.tracks.iter_mut().find(|t| t.id == tid) else {
             return (404, json!({ "error": "Track not found" }));

@@ -165,6 +165,7 @@ impl CaptureRt {
     fn process<T: Copy>(&mut self, data: &[T], to_f32: impl Fn(T) -> f32) {
         let gain = f32::from_bits(self.gain_bits.load(Ordering::Relaxed)).clamp(0.0, 8.0);
         for frame in data.chunks(self.channels) {
+            let frame = &frame[..frame.len().min(2)];
             // Whole frames only: storing half a frame would swap left and right for the rest of the take.
             let room = self.tx.slots() >= frame.len();
             for (ch, &raw) in frame.iter().enumerate() {
@@ -258,9 +259,11 @@ impl AudioInputRecorder {
             .map_err(|e| format!("Failed to query input config for '{device_name}': {e}"))?;
 
         let sample_rate = default_cfg.sample_rate().max(8_000);
-        let channels = default_cfg.channels().clamp(1, 2);
+        // Windows only opens a device with all of its channels. The first two are recorded.
+        let device_channels = if cfg!(windows) { default_cfg.channels().max(1) } else { default_cfg.channels().clamp(1, 2) };
+        let channels = device_channels.min(2);
         let cfg = StreamConfig {
-            channels,
+            channels: device_channels,
             sample_rate,
             buffer_size: cpal::BufferSize::Default,
         };
@@ -276,7 +279,7 @@ impl AudioInputRecorder {
             dropped: dropped_samples.clone(),
             gain_bits: gain_bits.clone(),
             monitor: monitor_ring,
-            channels: channels as usize,
+            channels: device_channels as usize,
             sample_rate,
             mon_last: 0.0,
             mon_pos: 0.0,

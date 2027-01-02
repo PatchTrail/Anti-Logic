@@ -82,6 +82,7 @@ impl TaktApp {
         let sr = self.sample_rate;
         let tail = if from_agent { AGENT_TAIL_SECS } else { TAIL_SECS };
         let progress = Arc::new(ExportProgress::default());
+        let _ = progress.plugins.set(self.render_plugins.sender());
         let (tx, rx) = channel();
         let (out_bg, progress_bg) = (out.clone(), progress.clone());
         std::thread::Builder::new()

@@ -106,7 +106,7 @@ pub fn highlight_box<'a>(
         .style(|_| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.18, 0.85, 0.78, 0.14))),
             border: Border {
-                color: theme::LCD_TEAL,
+                color: theme::lcd_teal(),
                 width: 2.0,
                 radius: 6.0.into(),
             },
@@ -122,10 +122,10 @@ pub fn render_welcome_card<'a>(win_w: f32) -> Element<'a, Message> {
     let card = container(
         column![
             row![
-                icon(IconKind::Play, 14.0, theme::LCD_TEAL),
-                text("Welcome to Anti-Logic").size(14.0).color(theme::TEXT_PRIMARY),
+                icon(IconKind::Play, 14.0, theme::lcd_teal()),
+                text("Welcome to Anti-Logic").size(14.0).color(theme::text_primary()),
                 space::horizontal(),
-                button(icon(IconKind::Close, 11.0, theme::TEXT_MUTED))
+                button(icon(IconKind::Close, 11.0, theme::text_muted()))
                     .style(theme::btn_ghost)
                     .padding([2, 5])
                     .on_press(Message::DismissTourBanner),
@@ -134,7 +134,7 @@ pub fn render_welcome_card<'a>(win_w: f32) -> Element<'a, Message> {
             .align_y(Alignment::Center),
             text("Take a quick 2-minute interactive tour on a clean French-house starter track ('Robot Intro'), or skip straight to setting up your Plugins & Export folders.")
                 .size(12.5)
-                .color(theme::TEXT_SECONDARY),
+                .color(theme::text_secondary()),
             row![
                 button(text("Start Tour (Robot Intro)").size(12.5))
                     .style(theme::btn_blue)
@@ -158,7 +158,7 @@ pub fn render_welcome_card<'a>(win_w: f32) -> Element<'a, Message> {
     .style(|_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.11, 0.12, 0.14, 0.96))),
         border: Border {
-            color: theme::LCD_TEAL,
+            color: theme::lcd_teal(),
             width: 1.5,
             radius: 7.0.into(),
         },
@@ -177,7 +177,7 @@ pub fn render_coach_card<'a>(step_idx: usize, win_w: f32) -> Element<'a, Message
     let card = container(
         column![
             row![
-                text("Guided Tour").size(11.0).color(theme::LCD_TEAL),
+                text("Guided Tour").size(11.0).color(theme::lcd_teal()),
                 space::horizontal(),
                 button(text("Skip Tour").size(11.0))
                     .style(theme::btn_ghost)
@@ -185,9 +185,9 @@ pub fn render_coach_card<'a>(step_idx: usize, win_w: f32) -> Element<'a, Message
                     .on_press(Message::TourStop),
             ]
             .align_y(Alignment::Center),
-            text(step.title).size(14.0).color(theme::TEXT_PRIMARY),
-            text(step.body).size(12.0).color(theme::TEXT_SECONDARY),
-            container(text(step.action_hint).size(11.5).color(theme::ACCENT_YELLOW))
+            text(step.title).size(14.0).color(theme::text_primary()),
+            text(step.body).size(12.0).color(theme::text_secondary()),
+            container(text(step.action_hint).size(11.5).color(theme::accent_yellow()))
                 .padding([4, 7])
                 .width(Length::Fill)
                 .style(theme::well_style),
@@ -218,7 +218,7 @@ pub fn render_coach_card<'a>(step_idx: usize, win_w: f32) -> Element<'a, Message
     .style(|_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.11, 0.12, 0.14, 0.96))),
         border: Border {
-            color: theme::LCD_TEAL,
+            color: theme::lcd_teal(),
             width: 1.5,
             radius: 7.0.into(),
         },

@@ -241,7 +241,7 @@ impl TaktApp {
                                 }
                             }
                         } else {
-                            self.notice = "GeneralUser GS not found. Run scripts/fetch-assets.sh.".into();
+                            self.notice = "The built-in sounds are missing. Add a SoundFont track with your own .sf2 file instead.".into();
                             return Ok(iced::Task::none());
                         }
                     }
@@ -250,7 +250,7 @@ impl TaktApp {
                         let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == c.id).cloned() else {
                             return Ok(iced::Task::none());
                         };
-                        match load_external_plugin(&meta, true, self.sample_rate, &[], &[]) {
+                        match load_external_plugin(&meta, true, self.sample_rate, &[], &[], false) {
                             Ok((hosted, params, proc)) => {
                                 let dev_id = self.ids.device();
                                 self.device_latencies.insert(dev_id, proc.latency_samples());
@@ -483,7 +483,7 @@ impl TaktApp {
                         Err(e) => self.notice = format!("SoundFont load failed: {e}"),
                     }
                 } else {
-                    self.notice = "GeneralUser GS not found. Run scripts/fetch-assets.sh or load a custom .sf2.".into();
+                    self.notice = "The built-in sounds are missing. You can still load your own .sf2 file.".into();
                 }
             }
             Message::LoadCustomSoundFont => {
@@ -1238,7 +1238,7 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return Ok(iced::Task::none());
                 };
-                match load_external_plugin(&meta, false, self.sample_rate, &[], &[]) {
+                match load_external_plugin(&meta, false, self.sample_rate, &[], &[], false) {
                     Ok((hosted, params, proc)) => {
                         let before = self.project.clone();
                         let dev_id = self.ids.device();
@@ -1288,7 +1288,7 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return Ok(iced::Task::none());
                 };
-                match load_external_plugin(&meta, true, self.sample_rate, &[], &[]) {
+                match load_external_plugin(&meta, true, self.sample_rate, &[], &[], false) {
                     Ok((hosted, params, proc)) => {
                         let before = self.project.clone();
                         let tid = self.ids.track();
@@ -1344,7 +1344,7 @@ impl TaktApp {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {
                     return Ok(iced::Task::none());
                 };
-                match load_external_plugin(&meta, false, self.sample_rate, &[], &[]) {
+                match load_external_plugin(&meta, false, self.sample_rate, &[], &[], false) {
                     Ok((hosted, params, proc)) => {
                         let before = self.project.clone();
                         let dev_id = self.ids.device();

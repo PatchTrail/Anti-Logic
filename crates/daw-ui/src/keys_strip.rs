@@ -115,13 +115,13 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_LCD);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::bg_lcd());
 
         // Left legend block showing live mapping hints
         frame.fill_text(Text {
             content: "Musical Typing".into(),
             position: Point::new(8.0, 5.0),
-            color: theme::LCD_TEAL,
+            color: theme::lcd_teal(),
             size: 11.0.into(),
             font: theme::FONT,
             ..Text::default()
@@ -129,7 +129,7 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
         frame.fill_text(Text {
             content: format!("Oct {}  ·  Vel {}", self.octave, self.velocity),
             position: Point::new(8.0, 19.0),
-            color: theme::LCD_TEXT,
+            color: theme::lcd_text(),
             size: 11.5.into(),
             font: theme::FONT,
             ..Text::default()
@@ -141,7 +141,7 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
                 "Z/X Oct · C/V Vel".into()
             },
             position: Point::new(8.0, 34.0),
-            color: theme::LCD_MUTED,
+            color: theme::lcd_muted(),
             size: 11.0.into(),
             font: theme::FONT,
             ..Text::default()
@@ -170,7 +170,7 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
             frame.fill_rectangle(Point::new(r.x, r.y), Size::new(r.width, r.height), bg);
             frame.stroke(
                 &Path::rectangle(Point::new(r.x, r.y), Size::new(r.width, r.height)),
-                Stroke::default().with_color(theme::BORDER_DARK).with_width(0.8),
+                Stroke::default().with_color(theme::border_dark()).with_width(0.8),
             );
             frame.fill_text(Text {
                 content: cap.into(),
@@ -199,7 +199,7 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
                     (self.accent.b * 0.85 + 0.15).min(1.0),
                 )
             } else {
-                Color::from_rgb(0.14, 0.14, 0.16)
+                theme::surface(0.14, 0.14, 0.16)
             };
             frame.fill_rectangle(Point::new(r.x, r.y), Size::new(r.width, r.height), bg);
             frame.stroke(
@@ -214,7 +214,7 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
             frame.fill_text(Text {
                 content: crate::timeline::truncate_canvas_text(&blbl, (r.width - 6.0).max(8.0), 8.5),
                 position: Point::new(r.x + 4.0, r.y + r.height - 14.0),
-                color: if active { Color::WHITE } else { theme::TEXT_SECONDARY },
+                color: if active { Color::WHITE } else { theme::text_secondary() },
                 size: 10.5.into(),
                 font: theme::FONT,
                 ..Text::default()

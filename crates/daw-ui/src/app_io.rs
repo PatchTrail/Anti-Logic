@@ -34,6 +34,7 @@ impl TaktApp {
         self.scroll_y_px = 0.0;
         self.piano_scroll_x_beats = 0.0;
         self.clap_instances.clear();
+        self.restarting.clear();
         self.clap_params.clear();
         self.device_latencies.clear();
         self.plugin_errors.clear();
@@ -453,7 +454,7 @@ impl TaktApp {
                 if path.exists() {
                     self.load_folder(&path);
                 } else {
-                    self.notice = format!("Project not found: {}", path.display());
+                    self.notice = format!("This song is not there any more: {}", path.file_name().unwrap_or_default().to_string_lossy());
                 }
                 iced::Task::none()
             }
@@ -468,7 +469,11 @@ impl TaktApp {
 
     pub(crate) fn export_theme_json_action(&mut self) {
         match theme::export_theme_json(self.app_config.theme_preset) {
-            Ok(path) => self.notice = format!("Exported {}", path.display()),
+            Ok(path) => {
+                self.app_config.theme_preset = config::ThemePreset::Custom;
+                let _ = config::save_config(&self.app_config);
+                self.notice = format!("Your colours are in {}. Change them there, then choose My Own again.", path.display());
+            }
             Err(e) => self.notice = format!("Theme export failed: {e}"),
         }
     }

@@ -25,7 +25,7 @@ Anti-Logic is a music-making app (DAW) for Linux, written in Rust. This guide us
 - **Left Inspector & Selected Track:** Lists your tracks. Use `+ Add Track...`, rename tracks, swap instruments, **Duplicate**, **Lock**, delete, Mute (**`M`**, blue), Solo (**`S`**, yellow), **Mic** arm, Volume, Pan, and the Master output meter.
 - **Timeline & Overview Minimap:** Click or drag the minimap above the timeline to jump to any part of your song (right-click to seek). Click **`Fit`** to see the whole song.
 - **Scrolling & Zooming:** Mouse wheel scrolls up and down through tracks. Hold **`Shift + Wheel`** (or swipe horizontally) to scroll left and right. Hold **`Ctrl + Wheel`** to zoom in or out. Turn on **`Follow`** to keep the view moving with the playhead.
-- **Panels & Themes:** Drag panel dividers to resize, **Undock** panels to float them, or **Minimize** them to give the timeline more room. Save named layouts in **`Prefs` > `Layouts`**. Switch between **`Logic Graphite`**, **`Midnight OLED`**, and **`Warm Analog`** in **`Prefs` > `Audio & Theme`** (you can also export a theme file).
+- **Panels & Themes:** Drag panel dividers to resize, **Undock** panels to float them, or **Minimize** them to give the timeline more room. Save named layouts in **`Prefs` > `Layouts`**. Switch between **`Logic Graphite`**, **`Midnight OLED`**, and **`Warm Analog`** in **`Prefs` > `Audio & Theme`** (or make your own colours: export a theme file, change it, and choose **`My Own`**).
 
 ---
 
@@ -97,13 +97,13 @@ Anti-Logic includes noise removal powered by DeepFilterNet. It runs on your proc
 Turn on **Cycle** over the part you want to sing or play, arm the mic and press record. Every round of the loop becomes its own **take**. Recording again over an earlier recording does the same.
 
 1. Click the clip and open **`Instrument & FX`**. The **Take** buttons **1, 2, 3…** switch between the takes.
-2. To mix them, put the playhead where you want to change, press **`S`** to cut, click a piece and choose its take. The joins are smoothed by themselves.
+2. To mix them, put the playhead where you want to change, right-click the clip and choose **`Split at Playhead`**, then click a piece and choose its take. The joins are smoothed by themselves.
 
 All takes stay in the project, so you can change your mind later.
 
 ### Crackling Sound
 
-Crackles and short gaps usually mean that the computer could not calculate the sound in time. The level meters do not show this, so Anti-Logic tells you when it happens. The number after the **CPU** percentage counts these dropouts.
+Crackles and short gaps usually mean that the computer could not calculate the sound in time. The level meters do not show this, so Anti-Logic tells you when it happens. In a wide window, the number after the **CPU** percentage counts these dropouts.
 
 - **On Windows with an audio interface:** choose its driver under **`Sound Output`**, as described below.
 - Choose a larger **Buffer Size** in **`Prefs` > `Audio & Theme`** and restart the app. 512 is a good start; smaller values are only useful for playing live.
@@ -258,7 +258,7 @@ Fixed studio keys:
 - `anti-logic --open /path/to/MySong.alo` (or pass `MySong.alo` directly)
 - `anti-logic --bounce /path/to/MySong.alo /path/to/output.wav`
 - `anti-logic --headless-soak 5`
-- `anti-logic --agent-port 47890` (starts the local AI Bridge; optional token in `config.json`)
+- `anti-logic --agent-port 47890` (starts the local AI Bridge; set its token with the environment variable `ANTI_LOGIC_AGENT_TOKEN`)
 - `daw-scan --all`
 
 ---
@@ -269,7 +269,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 
 - Turn it on in **`Prefs` > `Advanced / AI`**, or pass `--agent-port <port>`.
 - It listens only on **`127.0.0.1`** (default port **`47890`**), never on your network.
-- Every request needs `Authorization: Bearer <token>` or `X-Agent-Token: <token>`. Copy or regenerate the token in **`Prefs` > `Advanced / AI`**.
+- Every request needs `Authorization: Bearer <token>` or `X-Agent-Token: <token>`. Copy the token in **`Prefs` > `Advanced / AI`**.
 - Edits respect **Track Lock** (`423`), refuse to throw away unsaved work without `"discard_changes": true` (`409`), and record **Undo** history so **`Ctrl+Z`** undoes them.
 - Max request body size is **2 MiB**. Error codes: `400` bad input, `401` missing/wrong token, `404` not found, `409` conflict/busy/unsaved changes, `413` body too large, `423` track locked, `500` I/O or export failure, `503` timeout or shutdown.
 
@@ -306,7 +306,15 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) or `window` (`"file_menu"`, `"clip_menu"`, `"recent"`, `"plugins"`, `"free_plugins"`, `"manual"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences, a menu or a window. |
 | `POST /v1/track/freeze` | `track_id` (required) | Task JSON (same as `GET /v1/task`) | Freezes the track, or unfreezes it if it is frozen. Returns `409` if the track is empty or a task is running. |
 | `POST /v1/project/share_copy` | `path` (required) | Task JSON (same as `GET /v1/task`) | Saves a copy with recordings of all plugin tracks. |
-| `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]`, `pitch_bend`: `[{tick, value}]` (`-8192` to `8191`; replaces the clip's pitch bend) | `ok`, `note_count` | Edits MIDI notes in a clip. `"clear"` removes notes and pitch bend. Respects Track Lock. |
+| `POST /v1/track/add` | `instrument` (`"synth"`, `"acoustic_drums"`, `"electronic_drums"`, `"soundfont"`, `"audio"`) | `ok`, `track_id` | Adds a track. Plugin instruments: `/v1/plugins/add`. |
+| `POST /v1/track/duplicate`, `POST /v1/track/delete` | `track_id` (required) | `ok`; `track_id` of the copy | Copies or removes a track. |
+| `POST /v1/track/instrument` | `track_id`, `instrument` (as in `/v1/track/add`, without `"audio"`) | `ok`, `track_id`, `message` | Gives a track another instrument. |
+| `POST /v1/track/synth` | `track_id`, `param_id`, `value` (all required) | `ok` | Turns a knob of the built-in synth. |
+| `POST /v1/track/fx/remove` | `device_id` (required) | `ok` | Removes an effect from a track or Master. |
+| `POST /v1/clip/new` | `track_id` (required); opt: `start`, `length` (ticks; default: one bar at the beginning) | `ok`, `track_id`, `clip_id` | Adds an empty clip for notes. |
+| `POST /v1/clip/edit` | `track_id`, `clip_id` (required); opt: `start`, `end`, `fade_in`, `fade_out` (ticks), `gain_db`, `loop`, `reverse` (bool), `action` (`"delete"`, `"duplicate"`, `"quantize"`, `"normalize"`, `"melody_to_notes"`) | `ok`, `selected_clip`, `message` | Moves, trims, fades or changes a clip. |
+| `POST /v1/automation` | `track_id`, `target` (`"volume"`, `"pan"`, or `"device"` with `device_id` and `param_id`), `points`: `[{tick, value, curve}]` (`curve`: `"linear"` default, `"step"`, `"ease_in"`, `"ease_out"`); opt: `clip_id`, `relative` (bool) | `ok`, `points` | Replaces an automation line. An empty list removes it. |
+| `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]`, `pitch_bend`: `[{tick, value}]` (`-8192` to `8191`; replaces the clip's pitch bend) | `ok`, `note_count` | Edits MIDI notes in a clip. `"clear"` removes notes and pitch bend. An empty track gets a clip by itself. Respects Track Lock. |
 | `POST /v1/import_audio` | `path` (required) | `ok`, `track_id`, `clip_id` | Imports an audio file onto a new track at the playhead. |
 | `POST /v1/clip/clean` | `track_id`, `clip_id` (required); opt: `strength` (`"light"`, `"normal"` default, `"strong"`) | Task JSON (same as `GET /v1/task`) | Starts background noise removal. Returns `409` if locked or busy. |
 | `POST /v1/clip/split` | `track_id`, `clip_id` (required); opt: `tick` (default: playhead) | `ok`, `left_clip_id`, `right_clip_id` | Cuts a clip in two. |

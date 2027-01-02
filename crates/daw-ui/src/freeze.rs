@@ -280,7 +280,9 @@ impl TaktApp {
         let scanned = self.scanned_plugins.clone();
         let sr = self.sample_rate;
         let target = TaskTarget::Freeze { session_dir: session_dir.clone(), job_dir: job_dir.clone() };
+        let plugins = self.render_plugins.sender();
         self.start_ai_task(title, target, move |state| {
+            let _ = state.render.plugins.set(plugins);
             std::fs::create_dir_all(&job_dir).map_err(|e| format!("Could not create a folder: {e}"))?;
             let sharing = matches!(then, AfterFreeze::SaveCopy(_));
             let with_mix = sharing && project.master.effects.iter().any(is_plugin);
