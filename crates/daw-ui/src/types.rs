@@ -282,6 +282,8 @@ pub(crate) enum Message {
     KeysStrip(KeysStripMsg),
     // CLAP plugins & browser
     ScanClapPlugins,
+    ToggleFreePlugins,
+    InstallFreePlugin(&'static str),
     ToggleClapBrowser,
     AddClapInstrument(ClapChoice),
     AddClapEffect(ClapChoice),

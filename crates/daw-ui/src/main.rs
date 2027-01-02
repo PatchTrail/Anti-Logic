@@ -4,6 +4,7 @@
 
 mod agent_api;
 mod ai_task;
+mod free_plugins;
 mod agent_bridge;
 mod app_canvas;
 mod arm;
@@ -223,6 +224,7 @@ struct TaktApp {
     prev_melodic_oct: Option<i8>,
     last_note_label: String,
     clap_browser_open: bool,
+    free_plugins_open: bool,
     clap_browser_search: String,
     clap_browser_format: Option<PluginFormat>,
     clap_param_filter: String,
@@ -459,6 +461,7 @@ impl TaktApp {
             clap_browser_open: false,
             clap_browser_search: String::new(),
             clap_browser_format: None,
+            free_plugins_open: false,
             clap_param_filter: String::new(),
             clap_show_all_params: false,
             fx_scope_master: false,
@@ -2385,7 +2388,7 @@ impl TaktApp {
                 self.auto_frame_piano_roll();
                 self.sync_drafts();
                 self.heal_selection();
-                self.commit_edit("Convert Melody to MIDI", before);
+                self.commit_edit("Turn Melody into Notes", before);
                 self.invalidate_timeline();
                 self.notice = format!("Extracted {note_count} note(s) into new Synth track '{cname} MIDI'");
             }            other => match self.handle_track_msg(other) {
@@ -2499,6 +2502,9 @@ fn main() -> iced::Result {
     })
     .subscription(TaktApp::subscription)
     .window(win)
+    .font(theme::FONT_FILES[0])
+    .font(theme::FONT_FILES[1])
+    .default_font(theme::FONT)
     .theme(|app: &TaktApp| theme::takt_theme_for(app.app_config.theme_preset))
     .run()
 }

@@ -142,6 +142,22 @@ impl TaktApp {
                 let _ = self.update(Message::ScanClapPlugins);
                 (200, json!({ "ok": true, "count": self.scanned_plugins.len(), "message": self.notice }))
             }
+            ("GET", "/v1/plugins/free") => {
+                let list: Vec<Value> = free_plugins::FREE_PLUGINS
+                    .iter()
+                    .map(|p| json!({
+                        "id": p.id, "name": p.name, "about": p.about, "megabytes": p.megabytes,
+                        "installed": p.is_installed(&self.scanned_plugins),
+                    }))
+                    .collect();
+                (200, json!({ "plugins": list }))
+            }
+            ("POST", "/v1/plugins/install") => {
+                match self.install_free_plugin(req.body.get("id").and_then(Value::as_str).unwrap_or_default()) {
+                    Ok(()) => (200, self.ai_task_json()),
+                    Err(e) => (400, json!({ "error": e })),
+                }
+            }
             ("POST", "/v1/plugins/add") => self.agent_add_plugin(&req.body),
             ("POST", "/v1/plugins/window") => {
                 let Some(dev) = req.body.get("device_id").and_then(Value::as_u64).map(DeviceId) else {
@@ -348,6 +364,21 @@ impl TaktApp {
                     };
                     self.settings_open = true;
                     self.kb.enabled = false;
+                    return (200, json!({ "ok": true }));
+                }
+                if let Some(window) = req.body.get("window").and_then(Value::as_str) {
+                    if !["file_menu", "clip_menu", "recent", "plugins", "free_plugins", "manual", "close"].contains(&window) {
+                        return (400, json!({ "error": "'window' must be file_menu, clip_menu, recent, plugins, free_plugins, manual or close" }));
+                    }
+                    self.file_menu_open = window == "file_menu";
+                    self.clip_menu = match (self.selected_track, self.selected_clip) {
+                        (Some(t), Some(c)) if window == "clip_menu" => Some((t, c, 600.0, 200.0)),
+                        _ => None,
+                    };
+                    self.recent_menu_open = window == "recent";
+                    self.clap_browser_open = window.ends_with("plugins");
+                    self.free_plugins_open = window == "free_plugins";
+                    self.manual_open = window == "manual";
                     return (200, json!({ "ok": true }));
                 }
                 let tab = match req.body.get("tab").and_then(Value::as_str) {

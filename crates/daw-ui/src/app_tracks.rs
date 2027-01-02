@@ -1107,6 +1107,12 @@ impl TaktApp {
             Message::ScanClapPlugins => {
                 self.start_plugin_scan();
             }
+            Message::ToggleFreePlugins => self.free_plugins_open = !self.free_plugins_open,
+            Message::InstallFreePlugin(id) => {
+                if let Err(e) = self.install_free_plugin(id) {
+                    self.notice = e;
+                }
+            }
             Message::ToggleClapBrowser => {
                 if self.clap_browser_open {
                     self.clap_browser_open = false;

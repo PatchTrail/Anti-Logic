@@ -193,17 +193,17 @@ impl TaktApp {
             Some(d) if d.clip == cid => (d.speed, d.semitones),
             _ => (now_speed, now_semitones),
         };
-        let label = |t: String| text(t).size(10.5).color(theme::LCD_TEAL).width(Length::Fixed(38.0));
+        let label = |t: String| text(t).size(12.0).color(theme::LCD_TEAL).width(Length::Fixed(38.0));
         let draft = move |speed, semitones| Message::DraftClipSpeed(SpeedDraft { clip: cid, speed, semitones });
-        let small = |t, msg| button(text(t).size(10.5)).style(theme::btn_control).padding([5, 10]).on_press(msg);
+        let small = |t, msg| button(text(t).size(12.0)).style(theme::btn_control).padding([5, 10]).on_press(msg);
         let mut line = row![
-            text("Speed").size(11.5).color(theme::TEXT_PRIMARY),
+            text("Speed").size(13.0).color(theme::TEXT_PRIMARY),
             slider(50.0..=200.0, (speed * 100.0) as f32, move |v: f32| draft(f64::from(v.round()) / 100.0, semitones))
                 .style(theme::slider_style(theme::LCD_TEAL))
                 .on_release(Message::ApplyClipSpeed(tid, cid))
                 .width(Length::Fixed(110.0)),
             label(format!("{:.0}%", speed * 100.0)),
-            text("Pitch").size(11.5).color(theme::TEXT_PRIMARY),
+            text("Pitch").size(13.0).color(theme::TEXT_PRIMARY),
             slider(-12.0..=12.0, semitones, move |v: f32| draft(speed, v.round()))
                 .style(theme::slider_style(theme::LCD_TEAL))
                 .on_release(Message::ApplyClipSpeed(tid, cid))

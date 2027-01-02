@@ -167,7 +167,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineOverviewCanvas<'a> {
                     content: format!("{}", b + 1),
                     position: Point::new(x + 2.0, 1.0),
                     color: Color::from_rgba(0.65, 0.72, 0.78, 0.45),
-                    size: 8.5.into(),
+                    size: 10.5.into(),
+                    font: theme::FONT,
                     ..Text::default()
                 });
             }
@@ -1160,7 +1161,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: truncate_canvas_text(&track.name, title_max, 11.5),
                         position: Point::new(42.0, y + 10.0),
                         color: if is_sel { Color::WHITE } else { theme::TEXT_PRIMARY },
-                        size: 11.5.into(),
+                        size: 13.0.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                     if has_looped_clip {
@@ -1183,7 +1185,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: truncate_canvas_text(&inst_lbl, subtitle_max, 9.5),
                         position: Point::new(42.0, y + 26.0),
                         color: theme::TEXT_MUTED,
-                        size: 9.5.into(),
+                        size: 11.0.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                 }
@@ -1206,7 +1209,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: "M".into(),
                         position: Point::new(mr.x + 5.5, mr.y + 3.0),
                         color: if track.strip.muted { Color::WHITE } else { theme::TEXT_SECONDARY },
-                        size: 10.0.into(),
+                        size: 11.5.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                 }
@@ -1228,7 +1232,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: "S".into(),
                         position: Point::new(sr.x + 6.5, sr.y + 3.0),
                         color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::TEXT_SECONDARY },
-                        size: 10.0.into(),
+                        size: 11.5.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                 }
@@ -1297,7 +1302,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: gain_lbl,
                         position: Point::new(HEADER_WIDTH - 48.0, y + 46.0),
                         color: theme::TEXT_MUTED,
-                        size: 9.5.into(),
+                        size: 11.0.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                 }
@@ -1350,7 +1356,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: format!("{bar_num}"),
                         position: Point::new(x + 5.0, 13.0),
                         color: theme::TEXT_SECONDARY,
-                        size: 11.0.into(),
+                        size: 12.5.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                     frame.stroke(
@@ -1376,17 +1383,19 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
             );
             frame.fill_text(Text {
-                content: "TRACKS".into(),
+                content: "Tracks".into(),
                 position: Point::new(12.0, 9.0),
                 color: theme::TEXT_MUTED,
-                size: 10.0.into(),
+                size: 11.5.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
             frame.fill_text(Text {
                 content: format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1),
                 position: Point::new(HEADER_WIDTH - 34.0, 9.0),
                 color: theme::LCD_TEAL,
-                size: 10.0.into(),
+                size: 11.5.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         });
@@ -1473,7 +1482,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             } else {
                                 theme::contrast_fg_for(base_color)
                             },
-                            size: 10.0.into(),
+                            size: 11.5.into(),
+                            font: theme::FONT,
                             ..Text::default()
                         });
                     }
@@ -1837,17 +1847,19 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
             Stroke::default().with_color(theme::BORDER_DARK).with_width(1.5),
         );
         dyn_frame.fill_text(Text {
-            content: "TRACKS".into(),
+            content: "Tracks".into(),
             position: Point::new(12.0, 9.0),
             color: theme::TEXT_MUTED,
-            size: 10.0.into(),
+            size: 11.5.into(),
+            font: theme::FONT,
             ..Text::default()
         });
         dyn_frame.fill_text(Text {
             content: format!("{}/{}", self.project.time_sig.0, self.project.time_sig.1),
             position: Point::new(HEADER_WIDTH - 34.0, 9.0),
             color: theme::LCD_TEAL,
-            size: 10.0.into(),
+            size: 11.5.into(),
+            font: theme::FONT,
             ..Text::default()
         });
         let first_r = vis_start.floor() as i32;
@@ -1860,7 +1872,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     content: format!("{}", b / bpb_q + 1),
                     position: Point::new(x + 5.0, 13.0),
                     color: theme::TEXT_SECONDARY,
-                    size: 11.0.into(),
+                    size: 12.5.into(),
+                    font: theme::FONT,
                     ..Text::default()
                 });
                 dyn_frame.stroke(
@@ -1928,7 +1941,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         content: truncate_canvas_text("REC · LIVE", rw - 10.0, 9.5),
                         position: Point::new(rx + 6.0, ry + 3.0),
                         color: Color::WHITE,
-                        size: 9.5.into(),
+                        size: 11.0.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                 }

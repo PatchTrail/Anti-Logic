@@ -621,12 +621,25 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             Stroke::default().with_color(theme::BORDER_DARK).with_width(1.0),
         );
         frame.fill_text(Text {
-            content: if self.drum_pads.is_some() { "DRUMS".into() } else { "PITCH".into() },
+            content: if self.drum_pads.is_some() { "Drums".into() } else { "Pitch".into() },
             position: Point::new(8.0, 4.0),
             color: theme::TEXT_MUTED,
-            size: 9.5.into(),
+            size: 11.0.into(),
+            font: theme::FONT,
             ..Text::default()
         });
+
+        // Low rows have no room for every name: drums that are played come first.
+        let mut named: Vec<i32> = Vec::new();
+        if self.drum_pads.is_some() {
+            let played = |p: i32| notes.iter().any(|n| i32::from(n.pitch) == p);
+            let rows = self.low_pitch..=self.high_pitch;
+            for p in rows.clone().filter(|p| played(*p)).chain(rows.filter(|p| !played(*p))) {
+                if named.iter().all(|q| (p - q).abs() as f32 * rh >= 11.5) {
+                    named.push(p);
+                }
+            }
+        }
 
         // Pitch rows + piano keys / drum pad labels
         for p in self.low_pitch..=self.high_pitch {
@@ -666,14 +679,17 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     if p % 2 == 0 { Color::from_rgb(0.185, 0.185, 0.202) } else { Color::from_rgb(0.160, 0.160, 0.175) },
                 );
                 frame.fill_rectangle(Point::new(0.0, y + 1.0), Size::new(3.0, (rh - 2.0).max(1.0)), self.accent);
-                let sz = (rh.min(10.5) - 0.5).max(8.5);
-                frame.fill_text(Text {
-                    content: crate::timeline::truncate_canvas_text(&lbl, KEYS_W - 12.0, sz),
-                    position: Point::new(7.0, y + (rh * 0.5 - 5.5).max(0.0)),
-                    color: theme::TEXT_PRIMARY,
-                    size: sz.into(),
-                    ..Text::default()
-                });
+                if named.contains(&p) {
+                    frame.fill_text(Text {
+                        content: crate::timeline::truncate_canvas_text(&lbl, KEYS_W - 9.0, 11.0),
+                        position: Point::new(7.0, y + rh * 0.5),
+                        color: theme::TEXT_PRIMARY,
+                        size: 11.0.into(),
+                        font: theme::FONT,
+                        align_y: iced::alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                }
             } else {
                 frame.fill_rectangle(
                     Point::new(0.0, y),
@@ -692,7 +708,8 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                         content: Self::note_name(p as u8),
                         position: Point::new(6.0, ly),
                         color: Color::from_rgb(0.10, 0.10, 0.12),
-                        size: 9.0.into(),
+                        size: 11.0.into(),
+                        font: theme::FONT,
                         ..Text::default()
                     });
                 }
@@ -741,7 +758,8 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     content: format!("{bar_num}"),
                     position: Point::new(x + 4.0, 4.0),
                     color: theme::TEXT_SECONDARY,
-                    size: 10.0.into(),
+                    size: 11.5.into(),
+                    font: theme::FONT,
                     ..Text::default()
                 });
             }
@@ -831,10 +849,11 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
         );
         frame.fill_text(Text {
-            content: "VELOCITY".into(),
+            content: "Velocity".into(),
             position: Point::new(8.0, vel_top + 6.0),
             color: theme::TEXT_MUTED,
-            size: 9.5.into(),
+            size: 11.0.into(),
+            font: theme::FONT,
             ..Text::default()
         });
         for n in notes {
@@ -873,10 +892,11 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             Stroke::default().with_color(theme::BORDER_SUBTLE).with_width(1.0),
         );
         frame.fill_text(Text {
-            content: "PITCH BEND".into(),
+            content: "Pitch Bend".into(),
             position: Point::new(8.0, pb_top + 6.0),
             color: theme::TEXT_MUTED,
-            size: 9.0.into(),
+            size: 11.0.into(),
+            font: theme::FONT,
             ..Text::default()
         });
         if !pitch_bend.is_empty() {
@@ -945,10 +965,11 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             Color::from_rgba(0.75, 0.78, 0.85, if max_sx > 0.001 { 0.45 } else { 0.18 }),
         );
         frame.fill_text(Text {
-            content: "SCROLL".into(),
+            content: "Scroll".into(),
             position: Point::new(8.0, sb_top + 1.0),
             color: theme::TEXT_MUTED,
-            size: 8.5.into(),
+            size: 10.5.into(),
+            font: theme::FONT,
             ..Text::default()
         });
 

@@ -54,7 +54,7 @@ pub const TOUR_STEPS: &[TourStep] = &[
     TourStep {
         title: "3/6 · Duplicate Track & Swap Instruments",
         body: "Clone any track with its instrument, preset, clips, FX, and automation intact — then swap the copy from Electric Piano to Organ, Synth, or anything else. Shared SoundFonts reuse RAM automatically.",
-        action_hint: "Click the highlighted Copy icon next to the Lock icon in the Channel Strip (or Ctrl+D).",
+        action_hint: "Click the highlighted Copy icon next to the Lock icon under Selected Track (or Ctrl+D).",
         highlight: TourHighlight::DuplicateTrack,
     },
     TourStep {
@@ -123,7 +123,7 @@ pub fn render_welcome_card<'a>(win_w: f32) -> Element<'a, Message> {
         column![
             row![
                 icon(IconKind::Play, 14.0, theme::LCD_TEAL),
-                text("WELCOME TO ANTI-LOGIC").size(12.5).color(theme::TEXT_PRIMARY),
+                text("Welcome to Anti-Logic").size(14.0).color(theme::TEXT_PRIMARY),
                 space::horizontal(),
                 button(icon(IconKind::Close, 11.0, theme::TEXT_MUTED))
                     .style(theme::btn_ghost)
@@ -133,18 +133,18 @@ pub fn render_welcome_card<'a>(win_w: f32) -> Element<'a, Message> {
             .spacing(6)
             .align_y(Alignment::Center),
             text("Take a quick 2-minute interactive tour on a clean French-house starter track ('Robot Intro'), or skip straight to setting up your Plugins & Export folders.")
-                .size(11.0)
+                .size(12.5)
                 .color(theme::TEXT_SECONDARY),
             row![
-                button(text("Start Tour (Robot Intro)").size(11.0))
+                button(text("Start Tour (Robot Intro)").size(12.5))
                     .style(theme::btn_blue)
                     .padding([5, 11])
                     .on_press(Message::StartGuidedTour),
-                button(text("Skip · Setup Folders").size(10.5))
+                button(text("Skip · Setup Folders").size(12.0))
                     .style(theme::btn_control)
                     .padding([5, 10])
                     .on_press(Message::SkipGuidedTourToPrefs),
-                button(text("Not Now").size(10.5))
+                button(text("Not Now").size(12.0))
                     .style(theme::btn_neutral)
                     .padding([5, 9])
                     .on_press(Message::DismissTourBanner),
@@ -177,33 +177,33 @@ pub fn render_coach_card<'a>(step_idx: usize, win_w: f32) -> Element<'a, Message
     let card = container(
         column![
             row![
-                text("GUIDED TOUR").size(9.0).color(theme::LCD_TEAL),
+                text("Guided Tour").size(11.0).color(theme::LCD_TEAL),
                 space::horizontal(),
-                button(text("Skip Tour").size(9.5))
+                button(text("Skip Tour").size(11.0))
                     .style(theme::btn_ghost)
                     .padding([2, 6])
                     .on_press(Message::TourStop),
             ]
             .align_y(Alignment::Center),
-            text(step.title).size(12.5).color(theme::TEXT_PRIMARY),
-            text(step.body).size(10.5).color(theme::TEXT_SECONDARY),
-            container(text(step.action_hint).size(10.0).color(theme::ACCENT_YELLOW))
+            text(step.title).size(14.0).color(theme::TEXT_PRIMARY),
+            text(step.body).size(12.0).color(theme::TEXT_SECONDARY),
+            container(text(step.action_hint).size(11.5).color(theme::ACCENT_YELLOW))
                 .padding([4, 7])
                 .width(Length::Fill)
                 .style(theme::well_style),
             row![
                 if idx > 0 {
-                    button(text("Back").size(10.0))
+                    button(text("Back").size(11.5))
                         .style(theme::btn_neutral)
                         .padding([4, 9])
                         .on_press(Message::TourBack)
                 } else {
-                    button(text("Back").size(10.0))
+                    button(text("Back").size(11.5))
                         .style(theme::btn_neutral)
                         .padding([4, 9])
                 },
                 space::horizontal(),
-                button(text(if is_last { "Finish Tour" } else { "Next →" }).size(10.5))
+                button(text(if is_last { "Finish Tour" } else { "Next →" }).size(12.0))
                     .style(theme::btn_blue)
                     .padding([4, 11])
                     .on_press(if is_last { Message::TourStop } else { Message::TourNext }),

@@ -141,7 +141,7 @@ pub(crate) fn render_looper_bar<'a>(
             button(
                 row![
                     icon(IconKind::Record, 11.0, if recording { iced::Color::WHITE } else { theme::ACCENT_RED }),
-                    text(rec_label).size(10.5),
+                    text(rec_label).size(12.0),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -151,7 +151,7 @@ pub(crate) fn render_looper_bar<'a>(
             .on_press(Message::ToggleLoopRecord),
             "Overdub live MIDI inside Cycle range (R)",
         ),
-        text("BARS:").size(9.5).color(theme::TEXT_MUTED),
+        text("Bars:").size(11.0).color(theme::TEXT_MUTED),
     ]
     .spacing(3)
     .align_y(Alignment::Center);
@@ -159,7 +159,7 @@ pub(crate) fn render_looper_bar<'a>(
     for &b in LOOPER_BAR_CHOICES {
         let active = loop_bars == b;
         left = left.push(
-            button(text(format!("{b}")).size(10))
+            button(text(format!("{b}")).size(11.5))
                 .style(if active { theme::btn_blue } else { theme::btn_control })
                 .padding([3, 6])
                 .on_press(Message::SetLooperBars(b)),
@@ -178,35 +178,35 @@ pub(crate) fn render_looper_bar<'a>(
             .height(Length::Fixed(20.0)),
         )
         .push(crate::widgets::with_tooltip(
-            button(text(format!("Quantize {q_label}")).size(10))
+            button(text(format!("Quantize {q_label}")).size(11.5))
                 .style(theme::btn_control)
                 .padding([3, 7])
                 .on_press(Message::QuantizeActiveClip),
             "Snap notes in active clip to grid (Q)",
         ))
         .push(crate::widgets::with_tooltip(
-            button(text("Grid").size(9.5))
+            button(text("Grid").size(11.0))
                 .style(theme::btn_control)
                 .padding([3, 5])
                 .on_press(Message::CycleQuantizeGrid),
             "Cycle quantize grid division",
         ))
         .push(crate::widgets::with_tooltip(
-            button(text("Clear Notes").size(10))
+            button(text("Clear Notes").size(11.5))
                 .style(theme::btn_control)
                 .padding([3, 7])
                 .on_press(Message::ClearActiveLoopClip),
             "Erase notes in active loop clip (Shift+R)",
         ))
         .push(crate::widgets::with_tooltip(
-            button(text("Clear Cycle").size(10))
+            button(text("Clear Cycle").size(11.5))
                 .style(theme::btn_control)
                 .padding([3, 7])
                 .on_press(Message::ClearLoop),
             "Turn off yellow global Cycle region",
         ));
 
-    let mut pads = row![text("MUTE:").size(9.5).color(theme::TEXT_MUTED)]
+    let mut pads = row![text("Mute:").size(11.0).color(theme::TEXT_MUTED)]
         .spacing(3)
         .align_y(Alignment::Center);
     for (idx, t) in tracks.iter().take(9).enumerate() {
@@ -235,7 +235,7 @@ pub(crate) fn render_looper_bar<'a>(
                             border: iced::Border { radius: 2.5.into(), ..Default::default() },
                             ..Default::default()
                         }),
-                    text(label).size(9.5),
+                    text(label).size(11.0),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),

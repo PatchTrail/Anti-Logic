@@ -243,7 +243,8 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 content: format!("{val:.1}"),
                 position: Point::new(6.0, y - 6.0),
                 color: theme::TEXT_MUTED,
-                size: 10.0.into(),
+                size: 11.5.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         }
@@ -261,7 +262,8 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 content: "0.0".into(),
                 position: Point::new(6.0, y0 - 6.0),
                 color: Color::from_rgba(0.68, 0.78, 0.92, 0.7),
-                size: 9.5.into(),
+                size: 11.0.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         }
@@ -295,7 +297,8 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                     content: format!("{}", b / bpb + 1),
                     position: Point::new(x + 4.0, 2.0),
                     color: theme::TEXT_MUTED,
-                    size: 9.5.into(),
+                    size: 11.0.into(),
+                    font: theme::FONT,
                     ..Text::default()
                 });
             }
@@ -336,7 +339,8 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 content: "Track".into(),
                 position: Point::new(PAD_LEFT + 6.0, PAD_V + 2.0),
                 color: Color::from_rgba(0.55, 0.78, 0.98, 0.72),
-                size: 9.5.into(),
+                size: 11.0.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         } else if let Some(fv) = self.ghost_flat_value {
@@ -436,7 +440,8 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 content: hint,
                 position: Point::new(PAD_LEFT + 14.0, bounds.height * 0.5 - 6.0),
                 color: theme::TEXT_MUTED,
-                size: 11.5.into(),
+                size: 13.0.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         }
@@ -482,7 +487,8 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 content: label,
                 position: Point::new(rx + 6.0, 6.0),
                 color: if state.dragging.is_some() { theme::ACCENT_YELLOW } else { theme::TEXT_PRIMARY },
-                size: 10.0.into(),
+                size: 11.5.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         }

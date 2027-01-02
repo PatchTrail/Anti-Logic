@@ -514,7 +514,7 @@ pub(crate) fn render_mic_bar<'a>(
     let dev_pick = pick_list(mic_devices, Some(selected_device), Message::SelectMicDevice)
         .style(theme::pick_list_style)
         .menu_style(theme::menu_style)
-        .text_size(10.0)
+        .text_size(11.5)
         .width(Length::Fixed(185.0));
 
     let meter_color = if mic_peak_hold > 0.95 {
@@ -537,7 +537,7 @@ pub(crate) fn render_mic_bar<'a>(
                         theme::ACCENT_RED
                     }
                 ),
-                text(arm_label).size(10.0),
+                text(arm_label).size(11.5),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -549,22 +549,22 @@ pub(crate) fn render_mic_bar<'a>(
         })
         .padding([4, 9])
         .on_press(Message::ToggleMicArm),
-        text("IN:").size(9.5).color(theme::TEXT_MUTED),
+        text("IN:").size(11.0).color(theme::TEXT_MUTED),
         dev_pick,
-        button(text("↻").size(10.0))
+        button(text("↻").size(11.5))
             .style(theme::btn_neutral)
             .padding([3, 6])
             .on_press(Message::RefreshMicDevices),
         text(format!("GAIN {mic_gain_db:+.0}dB"))
-            .size(9.0)
-            .font(iced::Font::MONOSPACE)
+            .size(11.0)
+            .font(theme::FONT_NUMBERS)
             .color(theme::TEXT_SECONDARY)
             .width(Length::Fixed(64.0)),
         slider(-12.0..=18.0, mic_gain_db, Message::SetMicGainDb)
             .step(0.5_f32)
             .width(Length::Fixed(72.0))
             .style(theme::slider_style(theme::LCD_TEAL)),
-        button(text(if mic_monitor_on { "Monitor ON" } else { "Monitor" }).size(9.5))
+        button(text(if mic_monitor_on { "Monitor ON" } else { "Monitor" }).size(11.0))
             .style(move |th, st| {
                 if mic_monitor_on {
                     theme::btn_cycle(true)(th, st)
@@ -581,8 +581,8 @@ pub(crate) fn render_mic_bar<'a>(
         .width(Length::Fixed(88.0))
         .height(Length::Fixed(16.0)),
         text(peak_db_label(mic_peak_hold))
-            .size(9.5)
-            .font(iced::Font::MONOSPACE)
+            .size(11.0)
+            .font(theme::FONT_NUMBERS)
             .color(meter_color)
             .width(Length::Fixed(54.0)),
     ]
@@ -594,7 +594,7 @@ pub(crate) fn render_mic_bar<'a>(
     } else {
         "Use headphones for Mon · Stop writes WAV"
     })
-    .size(9.0)
+    .size(11.0)
     .color(if mic_monitor_on {
         theme::ACCENT_YELLOW
     } else {

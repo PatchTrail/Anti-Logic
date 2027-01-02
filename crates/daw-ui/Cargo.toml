@@ -31,6 +31,7 @@ rubato.workspace = true
 hound.workspace = true
 rustysynth.workspace = true
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha2 = "0.10"
 midly.workspace = true
 midir.workspace = true
 png.workspace = true

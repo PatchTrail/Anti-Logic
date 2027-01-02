@@ -22,7 +22,7 @@ Anti-Logic is a music-making app (DAW) for Linux, written in Rust. This guide us
 ## 2. Studio Layout & Moving Around
 
 - **Top Bar & LCD:** Shows your song position (`Bar.Beat.Tick`), tempo (`BPM`), time signature (`4/4`, `3/4`, `6/8`, `5/4`, `7/8`, `2/4`), CPU/audio-glitch (`xrun`) readout, and the last played **`NOTE`**. Open **`File ▾`** to create, open, save, import, or export.
-- **Left Inspector & Channel Strip:** Lists your tracks. Use `+ Add Track...`, rename tracks, swap instruments, **Duplicate**, **Lock**, delete, Mute (**`M`**, blue), Solo (**`S`**, yellow), **Mic** arm, Volume, Pan, and the Master output meter.
+- **Left Inspector & Selected Track:** Lists your tracks. Use `+ Add Track...`, rename tracks, swap instruments, **Duplicate**, **Lock**, delete, Mute (**`M`**, blue), Solo (**`S`**, yellow), **Mic** arm, Volume, Pan, and the Master output meter.
 - **Timeline & Overview Minimap:** Click or drag the minimap above the timeline to jump to any part of your song (right-click to seek). Click **`Fit`** to see the whole song.
 - **Scrolling & Zooming:** Mouse wheel scrolls up and down through tracks. Hold **`Shift + Wheel`** (or swipe horizontally) to scroll left and right. Hold **`Ctrl + Wheel`** to zoom in or out. Turn on **`Follow`** to keep the view moving with the playhead.
 - **Panels & Themes:** Drag panel dividers to resize, **Undock** panels to float them, or **Minimize** them to give the timeline more room. Save named layouts in **`Prefs` > `Layouts`**. Switch between **`Logic Graphite`**, **`Midnight OLED`**, and **`Warm Analog`** in **`Prefs` > `Audio & Theme`** (you can also export a theme file).
@@ -73,7 +73,7 @@ Each drum track keeps **Bank A (`MIDI 36–51`)** and **Bank B (`MIDI 52–67`)*
 - **Zoom and scroll:** Use `-` / `+` / **`Fit`**, **`Ctrl + Wheel`** (horizontal zoom), **`Alt + Wheel`** (row height/span), **`Shift + Wheel`** or the bottom scrollbar (pan), and the independent **`Follow`** toggle.
 - **Automation:** Switch between **Track** and **Clip** scope. Use `Linear`, `Step`, `EaseIn`, or `EaseOut` curves, plus one-click **`Fade In`**, **`Fade Out`**, **`Swell`**, and **`Clear`** presets. Track lanes use exact values by default or **`+Fader`** offset mode. Clip lanes move, copy, and split with the clip.
 - **Audio Waveform Editor:** Select an audio clip to trim its edges, slip the audio inside (or `Alt + Drag` on the timeline), drag the yellow line for **Clip Gain**, click **Reverse** (non-destructive), or **Normalize** to `-1.0 dBFS`. Click **`Preview Clip`** to hear just that clip without track volume, pan, automation, or effects.
-- **Right-click any clip:** **`Loop Clip (Ctrl+L)`**, **`Edit in Piano Roll`** (MIDI), **`Duplicate`**, **`Split at Playhead`**, **`Quantize`**, fades, **`Normalize`**, **`Reset Gain (0.0 dB)`**, **`Convert Melody to MIDI`** (built-in CPU pitch tracker that creates a new Synth track), **`Clean Vocal (remove noise)`**, **`Split Vocals / Music`**, **`Split Vocals / Drums / Bass / Other`**, optional **`Audio → MIDI (Basic Pitch)`**, or **`Delete Clip`**.
+- **Right-click any clip:** **`Loop Clip (Ctrl+L)`**, **`Edit in Piano Roll`** (MIDI), **`Duplicate`**, **`Split at Playhead`**, **`Quantize`**, fades, **`Normalize (as loud as possible)`**, **`Reset Gain (0.0 dB)`**, **`Turn Melody into Notes`** (built-in CPU pitch tracker that creates a new Synth track), **`Clean Vocal (remove noise)`**, **`Split Vocals / Music`**, **`Split Vocals / Drums / Bass / Other`**, optional **`Turn into Notes (several at once)`**, or **`Delete Clip`**.
 
 ---
 
@@ -178,6 +178,10 @@ Both **Clean Vocal** and **Split** run in the background with a progress card an
 ---
 
 ## 9. Plugins (CLAP, VST3 & LV2)
+
+### Free Plugins
+
+Open **`Plugins`** and click **`Get Free Plugins`** to install **Dexed** (80s electric pianos and bells), **Dragonfly Reverb** (rooms and halls) or **Surge XT** (a big synthesizer) with one click. Anti-Logic downloads them from their makers' own release pages, checks the download and puts them into your own plugin folder (`~/.clap`, on Windows `%LOCALAPPDATA%\Programs\Common\CLAP`). Other music programs can use them too. They are separate programs with their own licenses.
 
 - Click **`Plugins`** to scan for plugins in the background without freezing the window. Add extra folders in **`Prefs` > `Folders & Plugins`**.
 - Filter by **`All`**, **`CLAP`**, **`VST3`**, or **`LV2`**, or search by name, vendor, or URI. Scanned plugins are cached so projects reopen with live plugins right away.
@@ -288,8 +292,10 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `GET /v1/audio`, `POST /v1/audio` | opt: `asio_driver` (name, or `null` for Windows sound), `buffer_size`, `sample_rate` | `ok`, `restart_needed`, `asio_driver`, `asio_drivers`, `buffer_size`, `sample_rate`, `in_use` | Shows and saves the sound settings. Changes apply after a restart. |
 | `POST /v1/plugins/scan` | — | `ok`, `count`, `message` | Looks for plugins in the background. |
 | `POST /v1/plugins/add` | `id` (from `/v1/plugins`, required); opt: `track_id` (effects; Master without it) | `ok`, `device_id`, `track_id` | Instruments get a new track. |
+| `GET /v1/plugins/free` | — | `plugins`: `id`, `name`, `about`, `megabytes`, `installed` | Lists the free plugins that can be installed. |
+| `POST /v1/plugins/install` | `id` (from `/v1/plugins/free`) | `running`, `title`, `percent` | Downloads and installs a free plugin. Follow it with `/v1/task`. |
 | `POST /v1/plugins/window` | `device_id` (required); opt: `open` (default `true`) | `ok`, `open` | Opens or closes the plugin's own window. |
-| `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences. |
+| `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) or `window` (`"file_menu"`, `"clip_menu"`, `"recent"`, `"plugins"`, `"free_plugins"`, `"manual"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences, a menu or a window. |
 | `POST /v1/track/freeze` | `track_id` (required) | Task JSON (same as `GET /v1/task`) | Freezes the track, or unfreezes it if it is frozen. Returns `409` if the track is empty or a task is running. |
 | `POST /v1/project/share_copy` | `path` (required) | Task JSON (same as `GET /v1/task`) | Saves a copy with recordings of all plugin tracks. |
 | `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]` | `ok`, `note_count` | Edits MIDI notes in a clip. Respects Track Lock. |

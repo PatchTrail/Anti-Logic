@@ -24,6 +24,19 @@ pub const BORDER_SUBTLE: Color = Color::from_rgb(0.235, 0.235, 0.258);  // #3C3C
 pub const BORDER_LIGHT: Color = Color::from_rgb(0.305, 0.305, 0.333);   // #4E4E55
 
 // --- Typography ---
+/// The app brings its own fonts, so it looks the same on every computer.
+pub const FONT_FILES: [&[u8]; 2] = [
+    include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Medium.ttf"),
+];
+pub const FONT: iced::Font = medium("Inter");
+/// Every digit is equally wide, so running numbers do not jump.
+pub const FONT_NUMBERS: iced::Font = medium("JetBrains Mono");
+
+const fn medium(name: &'static str) -> iced::Font {
+    iced::Font { weight: iced::font::Weight::Medium, ..iced::Font::with_name(name) }
+}
+
 pub const TEXT_PRIMARY: Color = Color::from_rgb(0.910, 0.910, 0.925);   // #E8E8EC
 pub const TEXT_SECONDARY: Color = Color::from_rgb(0.745, 0.745, 0.780); // #BEBEC7
 pub const TEXT_MUTED: Color = Color::from_rgb(0.625, 0.625, 0.670);     // #A0A0AB (WCAG AA >= 4.5:1 on panel/headers)

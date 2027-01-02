@@ -47,11 +47,11 @@ impl ManualSection {
 }
 
 fn heading<'a, M: 'a>(title: &'a str) -> Element<'a, M> {
-    text(title).size(13.5).color(theme::LCD_TEAL).into()
+    text(title).size(15.0).color(theme::LCD_TEAL).into()
 }
 
 fn kbd<'a, M: 'a>(label: String) -> Element<'a, M> {
-    container(text(label).size(9.5).font(iced::Font::MONOSPACE).color(theme::LCD_TEAL))
+    container(text(label).size(11.0).font(theme::FONT_NUMBERS).color(theme::LCD_TEAL))
         .padding([2, 6])
         .style(|_| container::Style {
             background: Some(Background::Color(Color::from_rgb(0.08, 0.10, 0.12))),
@@ -66,7 +66,7 @@ fn kbd<'a, M: 'a>(label: String) -> Element<'a, M> {
 }
 
 fn card<'a, M: 'a>(title: &'a str, items: Vec<Element<'a, M>>) -> Element<'a, M> {
-    let mut col = column![text(title).size(10.5).color(theme::ACCENT_YELLOW)].spacing(6);
+    let mut col = column![text(title).size(12.0).color(theme::ACCENT_YELLOW)].spacing(6);
     for it in items {
         col = col.push(it);
     }
@@ -79,10 +79,10 @@ fn card<'a, M: 'a>(title: &'a str, items: Vec<Element<'a, M>>) -> Element<'a, M>
 
 fn tip<'a, M: 'a>(lead: &'a str, body: &'a str) -> Element<'a, M> {
     row![
-        text("•").size(11.0).color(theme::ACCENT_BLUE),
+        text("•").size(12.5).color(theme::ACCENT_BLUE),
         column![
-            text(lead).size(11.0).color(theme::TEXT_PRIMARY),
-            text(body).size(10.5).color(theme::TEXT_SECONDARY),
+            text(lead).size(12.5).color(theme::TEXT_PRIMARY),
+            text(body).size(12.0).color(theme::TEXT_SECONDARY),
         ]
         .spacing(1)
         .width(Length::Fill),
@@ -94,7 +94,7 @@ fn tip<'a, M: 'a>(lead: &'a str, body: &'a str) -> Element<'a, M> {
 
 fn shortcut_row<'a, M: 'a>(action_label: &'a str, keys: String) -> Element<'a, M> {
     row![
-        text(action_label).size(10.5).color(theme::TEXT_SECONDARY).width(Length::Fill),
+        text(action_label).size(12.0).color(theme::TEXT_SECONDARY).width(Length::Fill),
         kbd(keys),
     ]
     .spacing(8)
@@ -115,7 +115,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
     for sec in ManualSection::ALL {
         let is_on = sec == active;
         tabs = tabs.push(
-            button(text(sec.label()).size(11.0))
+            button(text(sec.label()).size(12.5))
                 .style(theme::btn_tab(is_on))
                 .padding([6, 10])
                 .width(Length::Fill)
@@ -128,7 +128,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             heading("Studio Workspace & Navigation"),
             card("4-Zone Logic-Inspired Layout", vec![
                 tip("Top Control Bar & LCD", "Live Bar.Beat.Tick position, editable BPM tempo, Time Signature (4/4, 3/4, 6/8, 5/4, 7/8, 2/4), CPU/xrun meter, and fixed-height single-line NOTE readout."),
-                tip("Left Inspector & Channel Strip", "Manage tracks, add or duplicate tracks, swap instruments in place, lock/unlock tracks, toggle Mute/Solo/Mic, and tune track Volume & Pan."),
+                tip("Left Inspector & Selected Track", "Manage tracks, add or duplicate tracks, swap instruments in place, lock/unlock tracks, toggle Mute/Solo/Mic, and tune track Volume & Pan."),
                 tip("Record Dot (next to M and S)", "Arms a track: it gets everything you play on a MIDI keyboard or the letter keys, whichever track is selected. Without an armed track, the selected one is used. On an audio track it turns the microphone on and records it there."),
                 tip("Timeline & Overview Minimap", "Click/drag the top minimap to jump anywhere across long songs (right-click to seek). Click 'Fit' to frame the whole song edge-to-edge."),
                 tip("Timeline Scrolling", "Plain mouse wheel scrolls strictly vertically through tracks. Hold Shift + Wheel (or use horizontal trackpad scroll) to pan left/right. Hiding the editor clamps scroll cleanly."),
@@ -151,7 +151,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
                 tip("Shared SoundFont RAM Reuse", "Adding multiple GeneralUser GS tracks reuses the already-loaded 32 MB .sf2 asset in memory instead of loading it twice."),
             ]),
             card("Track Lock (Padlock Button)", vec![
-                tip("Protect Finished Tracks", "Toggle the padlock on any track header or Channel Strip (or press Alt+L). Locked tracks glow amber and block deletes, clip move/trim/split/fade/loop edits, Piano Roll edits, and quantize/clear."),
+                tip("Protect Finished Tracks", "Toggle the padlock on any track header or under Selected Track (or press Alt+L). Locked tracks glow amber and block deletes, clip move/trim/split/fade/loop edits, Piano Roll edits, and quantize/clear."),
                 tip("Still Playable", "Locked tracks keep playing, and you can still Mute, Solo, select, or unlock them anytime."),
             ]),
         ]
@@ -201,7 +201,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
                 tip("Automation Curves (Track & Clip)", "Switch between Track and Clip scope. Track lanes default to Abs (exact fader value, legacy-safe) or toggle 'Mode: +Fader' to add onto the track fader. Clip lanes move, duplicate, and split with the clip (audio pre-FX; MIDI velocity), show a faint 'Track' line behind them, and display live (seconds, dB) readouts."),
                 tip("Preview Clip (No Track Edit)", "In Clip automation scope or Waveform Editor, click 'Preview Clip' to hear only the selected clip with its own edits — track volume, pan, automation, and insert FX are bypassed non-destructively. Click 'Stop Preview' anytime to restore the full mix."),
                 tip("Audio Waveform Editing", "Select any Audio clip to open the zoomed Waveform Editor: drag edges to trim, drag the interior (or Alt+Drag on the Timeline) to slip the audio window, drag the yellow horizontal line for Clip Gain, click Reverse (non-destructive), or Normalize to -1.0 dBFS."),
-                tip("Right-Click Any Clip", "Loop Clip (Ctrl+L), Edit in Piano Roll, Duplicate, Split at Playhead, Quantize, independent Fade In / Fade Out curves, Convert Melody to MIDI (CPU), optional Demucs Stems / Basic Pitch MIDI, or Delete Clip."),
+                tip("Right-Click Any Clip", "Loop Clip (Ctrl+L), Edit in Piano Roll, Duplicate, Split at Playhead, Quantize, independent Fade In / Fade Out curves, Turn Melody into Notes, Split Vocals / Music, or Delete Clip."),
             ]),
         ]
         .spacing(8)
@@ -209,7 +209,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
 
         ManualSection::MixerAndMic => column![
             heading("Mixer, Built-in FX & Live Mic Recording"),
-            card("Channel Strip & Master Bus", vec![
+            card("Selected Track & Master Bus", vec![
                 tip("Built-in Effects", "Filter, 3-Band EQ, Compressor, Delay, Reverb, Drive, and Vocal Tune (+Tune: pick the key and scale, then go from natural to robot). Small-range controls display 2 decimal precision."),
                 tip("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to insert mastering EQ, compression, limiting, or third-party plugins."),
                 tip("Panic Button (!)", "Immediately releases all stuck MIDI notes across built-in synths and CLAP/VST3/LV2 plugins. Losing window focus also triggers All-Notes-Off."),
@@ -269,18 +269,18 @@ pub fn render_manual<'a, M: Clone + 'a>(
 
     let header = row![
         icon(IconKind::Help, 16.0, theme::LCD_TEAL),
-        text("ANTI-LOGIC USER MANUAL").size(13).color(theme::TEXT_PRIMARY),
+        text("User Manual").size(15.0).color(theme::TEXT_PRIMARY),
         space::horizontal(),
-        button(text("Replay Tour").size(10.5))
+        button(text("Replay Tour").size(12.0))
             .style(theme::btn_control)
             .padding([4, 9])
             .on_press(on_start_tour),
-        button(text("Remap Hotkeys").size(10.5))
+        button(text("Remap Hotkeys").size(12.0))
             .style(theme::btn_blue)
             .padding([4, 9])
             .on_press(on_open_settings),
         button(
-            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
+            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(12.5)]
                 .spacing(4)
                 .align_y(Alignment::Center),
         )

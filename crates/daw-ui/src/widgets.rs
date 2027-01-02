@@ -114,7 +114,7 @@ pub(crate) fn icon_label_btn<'a>(
     style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
 ) -> Element<'a, Message> {
     button(
-        row![icon(kind, 12.0, color), text(label).size(11)]
+        row![icon(kind, 12.0, color), text(label).size(12.5)]
             .spacing(4)
             .align_y(iced::Alignment::Center),
     )
@@ -132,7 +132,7 @@ pub(crate) fn with_tooltip<'a>(
 ) -> Element<'a, Message> {
     tooltip(
         el,
-        text(tip).size(10.5).color(theme::TEXT_PRIMARY),
+        text(tip).size(12.0).color(theme::TEXT_PRIMARY),
         tooltip::Position::Bottom,
     )
     .delay(Duration::from_millis(550))

@@ -283,17 +283,17 @@ impl TaktApp {
     pub(crate) fn takes_row(&self, tid: TrackId, cid: ClipId) -> Option<Element<'_, Message>> {
         let clip = self.project.tracks.iter().find(|t| t.id == tid)?.clips.iter().find(|c| c.id() == cid)?;
         let (count, now) = self.clip_takes(clip)?;
-        let mut line = row![text("Take").size(11.5).color(theme::TEXT_PRIMARY)].spacing(4).align_y(iced::Alignment::Center);
+        let mut line = row![text("Take").size(13.0).color(theme::TEXT_PRIMARY)].spacing(4).align_y(iced::Alignment::Center);
         for n in 0..count {
             line = line.push(
-                button(text((n + 1).to_string()).size(10.5))
+                button(text((n + 1).to_string()).size(12.0))
                     .style(theme::btn_tab(n == now))
                     .padding([5, 10])
                     .on_press(Message::PickTake(tid, cid, n)),
             );
         }
         let hint = text("Cut the clip at the playhead, then pick the best take for each part")
-            .size(9.5)
+            .size(11.0)
             .color(theme::TEXT_MUTED);
         Some(iced::widget::column![line.wrap(), hint].spacing(4).into())
     }

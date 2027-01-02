@@ -119,17 +119,19 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
 
         // Left legend block showing live mapping hints
         frame.fill_text(Text {
-            content: "MUSICAL TYPING".into(),
+            content: "Musical Typing".into(),
             position: Point::new(8.0, 5.0),
             color: theme::LCD_TEAL,
-            size: 9.0.into(),
+            size: 11.0.into(),
+            font: theme::FONT,
             ..Text::default()
         });
         frame.fill_text(Text {
             content: format!("Oct {}  ·  Vel {}", self.octave, self.velocity),
             position: Point::new(8.0, 19.0),
             color: theme::LCD_TEXT,
-            size: 10.0.into(),
+            size: 11.5.into(),
+            font: theme::FONT,
             ..Text::default()
         });
         frame.fill_text(Text {
@@ -140,7 +142,8 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
             },
             position: Point::new(8.0, 34.0),
             color: theme::LCD_MUTED,
-            size: 9.0.into(),
+            size: 11.0.into(),
+            font: theme::FONT,
             ..Text::default()
         });
 
@@ -173,14 +176,16 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
                 content: cap.into(),
                 position: Point::new(r.x + 5.0, r.y + r.height - 25.0),
                 color: if active { Color::WHITE } else { Color::from_rgb(0.14, 0.14, 0.17) },
-                size: 10.5.into(),
+                size: 12.0.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
             frame.fill_text(Text {
                 content: crate::timeline::truncate_canvas_text(&note_lbl(pitch), (r.width - 8.0).max(8.0), 8.5),
                 position: Point::new(r.x + 5.0, r.y + r.height - 12.0),
                 color: if active { Color::from_rgba(1.0, 1.0, 1.0, 0.90) } else { Color::from_rgb(0.36, 0.37, 0.42) },
-                size: 8.5.into(),
+                size: 10.5.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         }
@@ -210,7 +215,8 @@ impl canvas::Program<KeysStripMsg> for KeysStripCanvas {
                 content: crate::timeline::truncate_canvas_text(&blbl, (r.width - 6.0).max(8.0), 8.5),
                 position: Point::new(r.x + 4.0, r.y + r.height - 14.0),
                 color: if active { Color::WHITE } else { theme::TEXT_SECONDARY },
-                size: 8.5.into(),
+                size: 10.5.into(),
+                font: theme::FONT,
                 ..Text::default()
             });
         }

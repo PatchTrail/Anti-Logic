@@ -359,7 +359,8 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
             content: gain_tag,
             position: Point::new((rx0 + 8.0).min((rx1 - 52.0).max(PAD_H + 4.0)), (gy - 14.0).max(y_top + 2.0)),
             color: theme::ACCENT_YELLOW,
-            size: 10.0.into(),
+            size: 11.5.into(),
+            font: theme::FONT,
             ..Text::default()
         });
 
@@ -388,7 +389,8 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
             content: status,
             position: Point::new(PAD_H, bounds.height - 15.0),
             color: theme::TEXT_MUTED,
-            size: 10.0.into(),
+            size: 11.5.into(),
+            font: theme::FONT,
             ..Text::default()
         });
 

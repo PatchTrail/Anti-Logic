@@ -64,7 +64,7 @@ fn meter<'a>(peak: f32) -> Element<'a, Message> {
 }
 
 fn knob_row<'a>(label: &'a str, slider: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    row![text(label).size(8.5).color(theme::TEXT_MUTED).width(Length::Fixed(34.0)), slider.into()]
+    row![text(label).size(10.5).color(theme::TEXT_MUTED).width(Length::Fixed(34.0)), slider.into()]
         .spacing(3)
         .align_y(iced::Alignment::Center)
         .into()
@@ -81,7 +81,7 @@ fn fader<'a>(gain_db: f32, peak: Option<f32>, on_change: impl Fn(f32) -> Message
     }
     column![
         container(r).center_x(Length::Fill).height(Length::Fill),
-        text(format!("{gain_db:+.1} dB")).size(9.5).color(theme::LCD_TEAL),
+        text(format!("{gain_db:+.1} dB")).size(11.0).color(theme::LCD_TEAL),
     ]
     .spacing(2)
     .align_x(iced::Alignment::Center)
@@ -119,7 +119,7 @@ impl TaktApp {
         let master = &self.project.master;
         let master_strip = strip(
             column![
-                text("Master").size(11).color(theme::TEXT_PRIMARY),
+                text("Master").size(12.5).color(theme::TEXT_PRIMARY),
                 fader(master.gain_db, Some(self.peak_l.max(self.peak_r)), Message::MasterGainChanged),
             ],
             false,
@@ -158,7 +158,7 @@ impl TaktApp {
         };
         strip(
             column![
-                button(text(crate::timeline::truncate_canvas_text(&t.name, STRIP_WIDTH - 18.0, 11.0)).size(11))
+                button(text(crate::timeline::truncate_canvas_text(&t.name, STRIP_WIDTH - 18.0, 11.0)).size(12.5))
                     .padding([1, 2])
                     .style(theme::btn_ghost)
                     .on_press(Message::SelectTrack(tid)),
@@ -175,14 +175,14 @@ impl TaktApp {
                 send("Reverb", 0),
                 send("Delay", 1),
                 row![
-                    button(text("M").size(10)).style(theme::btn_mute(t.strip.muted)).padding([2, 8]).on_press(Message::ToggleMute(tid)),
-                    button(text("S").size(10)).style(theme::btn_solo(t.solo)).padding([2, 8]).on_press(Message::ToggleSolo(tid)),
+                    button(text("M").size(11.5)).style(theme::btn_mute(t.strip.muted)).padding([2, 8]).on_press(Message::ToggleMute(tid)),
+                    button(text("S").size(11.5)).style(theme::btn_solo(t.solo)).padding([2, 8]).on_press(Message::ToggleSolo(tid)),
                 ]
                 .spacing(4),
                 pick_list(groups, Some(current), move |g| Message::Mixer(MixerMsg::Group(tid, g)))
                     .style(theme::pick_list_style)
                     .menu_style(theme::menu_style)
-                    .text_size(9.5)
+                    .text_size(11.0)
                     .padding([2, 5])
                     .width(Length::Fill),
             ],
@@ -195,13 +195,13 @@ impl TaktApp {
         strip(
             column![
                 text_input("Group", &g.name)
-                    .size(10.5)
+                    .size(12.0)
                     .padding([2, 4])
                     .style(theme::text_input_style)
                     .on_input(move |s| Message::Mixer(MixerMsg::GroupName(id, s))),
                 fader(g.gain_db, None, move |v| Message::Mixer(MixerMsg::GroupGain(id, v))),
                 row![
-                    button(text("M").size(10))
+                    button(text("M").size(11.5))
                         .style(theme::btn_mute(g.muted))
                         .padding([2, 8])
                         .on_press(Message::Mixer(MixerMsg::GroupMute(id))),
@@ -344,14 +344,14 @@ impl TaktApp {
 
 fn shared_fx_card<'a>(fx: &'a Device, name: &'a str) -> Element<'a, Message> {
     let id = fx.id;
-    let mut col = column![text(name).size(11).color(theme::TEXT_PRIMARY)].spacing(6);
+    let mut col = column![text(name).size(12.5).color(theme::TEXT_PRIMARY)].spacing(6);
     if let DeviceKind::BuiltinEffect(params) = &fx.kind {
         // Always fully wet: how much each track gets is set on the track.
         for d in params.descriptors().iter().filter(|d| d.name != "Mix") {
             let (pid, value) = (d.id, params.get(d.id).unwrap_or(d.default));
             col = col.push(
                 column![
-                    text(format!("{} {}", d.name, views::format_fx_param(value, d))).size(9).color(theme::TEXT_MUTED),
+                    text(format!("{} {}", d.name, views::format_fx_param(value, d))).size(11.0).color(theme::TEXT_MUTED),
                     slider(d.min..=d.max, value, move |v| Message::MasterEffectParamChanged(id, pid, v))
                         .step((d.max - d.min) / 200.0)
                         .style(theme::slider_style(theme::ACCENT_BLUE)),

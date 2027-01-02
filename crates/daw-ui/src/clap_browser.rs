@@ -27,6 +27,10 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     on_format: impl Fn(Option<PluginFormat>) -> M + 'a,
     on_rescan: M,
     on_close: M,
+    free_open: bool,
+    busy: bool,
+    on_free: M,
+    on_install: impl Fn(&'static str) -> M + 'a,
     on_add_inst_track: impl Fn(String, String) -> M + 'a,
     on_use_inst_on_track: impl Fn(String, String) -> M + 'a,
     on_add_track_fx: impl Fn(String, String) -> M + 'a,
@@ -47,19 +51,23 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     let header = row![
         icon(IconKind::ClapPlug, 16.0, theme::LCD_TEAL),
         text(format!(
-            "PLUGIN BROWSER — CLAP, VST3 & LV2 ({}/{})",
+            "Plugins ({} of {})",
             filtered.len(),
             plugins.len()
         ))
-        .size(13)
+        .size(15.0)
         .color(theme::TEXT_PRIMARY),
         space::horizontal(),
-        button(text(if scanning { "Scanning..." } else { "Rescan" }).size(11))
+        button(text("Get Free Plugins").size(12.5))
+            .style(if free_open { theme::btn_blue } else { theme::btn_green })
+            .padding([4, 10])
+            .on_press(on_free),
+        button(text(if scanning { "Scanning..." } else { "Rescan" }).size(12.5))
             .style(theme::btn_control)
             .padding([4, 10])
             .on_press_maybe((!scanning).then_some(on_rescan)),
         button(
-            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
+            row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(12.5)]
                 .spacing(4)
                 .align_y(Alignment::Center),
         )
@@ -78,7 +86,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         ("LV2", Some(PluginFormat::Lv2)),
     ] {
         fmt_row = fmt_row.push(
-            button(text(label).size(10))
+            button(text(label).size(11.5))
                 .style(if format_filter == val {
                     theme::btn_blue
                 } else {
@@ -89,12 +97,12 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         );
     }
     let mut filter_bar = row![
-        text_input("Search plugins (name, vendor, URI)...", search)
+        text_input("Search by name or maker...", search)
             .id(iced::widget::Id::new(crate::types::TEXT_INPUT_IDS[3]))
             .style(theme::text_input_style)
             .on_input(on_search)
             .on_submit(on_search_submit)
-            .size(11)
+            .size(12.5)
             .padding([4, 8])
             .width(Length::Fill),
     ]
@@ -102,7 +110,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     .align_y(Alignment::Center);
     if !search.is_empty() {
         filter_bar = filter_bar.push(
-            button(text("Clear").size(10))
+            button(text("Clear").size(11.5))
                 .style(theme::btn_neutral)
                 .padding([3, 7])
                 .on_press(on_clear_search),
@@ -114,7 +122,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     let fxs: Vec<&ScannedPlugin> = filtered.iter().copied().filter(|p| !p.is_instrument).collect();
 
     let mut inst_col = column![
-        text(format!("INSTRUMENTS ({})", insts.len())).size(10).color(theme::LCD_TEAL),
+        text(format!("Instruments ({})", insts.len())).size(11.5).color(theme::LCD_TEAL),
     ]
     .spacing(5);
 
@@ -123,15 +131,15 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
             text(if scanning && plugins.is_empty() {
                 "Scanning installed CLAP, VST3 & LV2 plugins..."
             } else {
-                "No CLAP, VST3, or LV2 instruments found in /usr/lib/{clap,vst3,lv2}/ or ~/.{clap,vst3,lv2}/."
+                "No instruments found. Get Free Plugins has some to start with."
             })
-            .size(11)
+            .size(12.5)
             .color(theme::TEXT_MUTED),
         );
     } else {
         for p in insts {
             let mut acts = row![
-                button(text("+ New Track").size(10.5))
+                button(text("+ New Track").size(12.0))
                     .style(theme::btn_blue)
                     .padding([4, 9])
                     .on_press(on_add_inst_track(p.id.clone(), p.name.clone())),
@@ -139,7 +147,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
             .spacing(4);
             if has_track {
                 acts = acts.push(
-                    button(text("Use on Track").size(10.5))
+                    button(text("Use on Track").size(12.0))
                         .style(theme::btn_neutral)
                         .padding([4, 8])
                         .on_press(on_use_inst_on_track(p.id.clone(), p.name.clone())),
@@ -150,19 +158,15 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                     row![
                         column![
                             row![
-                                container(text(p.format.label()).size(8.5).color(theme::LCD_TEAL))
+                                container(text(p.format.label()).size(10.5).color(theme::LCD_TEAL))
                                     .padding([1, 4])
                                     .style(theme::lcd_style),
-                                text(&p.name).size(12).color(theme::TEXT_PRIMARY),
+                                text(&p.name).size(13.5).color(theme::TEXT_PRIMARY),
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
-                            text(match p.format {
-                                PluginFormat::Clap => "CLAP · recommended cross-platform",
-                                PluginFormat::Vst3 => "VST3 · audio & dark controls view",
-                                PluginFormat::Lv2 => "LV2 · native Linux plugin",
-                            })
-                            .size(9.5)
+                            text(if p.vendor.is_empty() { "Unknown maker" } else { p.vendor.as_str() })
+                            .size(11.0)
                             .color(theme::TEXT_MUTED),
                         ]
                         .spacing(1),
@@ -179,7 +183,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     }
 
     let mut fx_col = column![
-        text(format!("EFFECTS ({})", fxs.len())).size(10).color(theme::LCD_TEAL),
+        text(format!("Effects ({})", fxs.len())).size(11.5).color(theme::LCD_TEAL),
     ]
     .spacing(5);
 
@@ -188,9 +192,9 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
             text(if scanning && plugins.is_empty() {
                 "Scanning installed CLAP, VST3 & LV2 plugins..."
             } else {
-                "No CLAP, VST3, or LV2 effects found in /usr/lib/{clap,vst3,lv2}/ or ~/.{clap,vst3,lv2}/."
+                "No effects found. Get Free Plugins has some to start with."
             })
-            .size(11)
+            .size(12.5)
             .color(theme::TEXT_MUTED),
         );
     } else {
@@ -198,14 +202,14 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
             let mut acts = row![].spacing(4);
             if has_track {
                 acts = acts.push(
-                    button(text("+ Track FX").size(10.5))
+                    button(text("+ Track FX").size(12.0))
                         .style(theme::btn_green)
                         .padding([4, 9])
                         .on_press(on_add_track_fx(p.id.clone(), p.name.clone())),
                 );
             }
             acts = acts.push(
-                button(text("+ Master FX").size(10.5))
+                button(text("+ Master FX").size(12.0))
                     .style(theme::btn_neutral)
                     .padding([4, 8])
                     .on_press(on_add_master_fx(p.id.clone(), p.name.clone())),
@@ -215,19 +219,15 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                     row![
                         column![
                             row![
-                                container(text(p.format.label()).size(8.5).color(theme::LCD_TEAL))
+                                container(text(p.format.label()).size(10.5).color(theme::LCD_TEAL))
                                     .padding([1, 4])
                                     .style(theme::lcd_style),
-                                text(&p.name).size(12).color(theme::TEXT_PRIMARY),
+                                text(&p.name).size(13.5).color(theme::TEXT_PRIMARY),
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
-                            text(match p.format {
-                                PluginFormat::Clap => "CLAP · recommended cross-platform",
-                                PluginFormat::Vst3 => "VST3 · audio & dark controls view",
-                                PluginFormat::Lv2 => "LV2 · native Linux plugin",
-                            })
-                            .size(9.5)
+                            text(if p.vendor.is_empty() { "Unknown maker" } else { p.vendor.as_str() })
+                            .size(11.0)
                             .color(theme::TEXT_MUTED),
                         ]
                         .spacing(1),
@@ -243,10 +243,48 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
         }
     }
 
+    let free = (free_open || (plugins.is_empty() && !scanning)).then(|| {
+        let mut list = column![text("Free plugins").size(11.5).color(theme::LCD_TEAL)].spacing(5);
+        for p in crate::free_plugins::FREE_PLUGINS {
+            let action: Element<'a, M> = if p.is_installed(plugins) {
+                text("Installed").size(12.0).color(theme::ACCENT_GREEN).into()
+            } else {
+                button(text(format!("Install ({} MB)", p.megabytes)).size(12.0))
+                    .style(theme::btn_blue)
+                    .padding([4, 9])
+                    .on_press_maybe((!busy).then(|| on_install(p.id)))
+                    .into()
+            };
+            list = list.push(
+                container(
+                    row![
+                        column![
+                            text(p.name).size(13.5).color(theme::TEXT_PRIMARY),
+                            text(p.about).size(11.0).color(theme::TEXT_MUTED),
+                        ]
+                        .spacing(1),
+                        space::horizontal(),
+                        action,
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding(8)
+                .width(Length::Fill)
+                .style(theme::card_style),
+            );
+        }
+        list.push(
+            text("Downloaded from their makers' own pages. They are separate programs with their own licenses.")
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        )
+        .push(space::vertical().height(Length::Fixed(8.0)))
+    });
+
     let hint = text(
-        "Tip: After adding a plugin, tune all of its parameters inside Instrument & FX using Anti-Logic's dark Controls view, or click Pop-out UI for the plugin's own window.",
+        "Add a plugin, then adjust it under Instrument & FX. Pop-out UI opens the plugin's own window.",
     )
-    .size(10)
+    .size(11.5)
     .color(theme::TEXT_MUTED);
 
     container(
@@ -260,6 +298,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
                 .style(theme::divider_v_style),
             scrollable(
                 column![
+                    free,
                     inst_col,
                     space::vertical().height(Length::Fixed(8.0)),
                     fx_col,
