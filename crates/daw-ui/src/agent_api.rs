@@ -190,6 +190,21 @@ impl TaktApp {
             ("POST", "/v1/trigger_pad") => self.agent_trigger_pad(&req.body),
             ("POST", "/v1/track/fx/add") => self.agent_track_fx_add(&req.body),
             ("POST", "/v1/track/fx/bypass") => self.agent_track_fx_bypass(&req.body),
+            ("GET", "/v1/plugin/params") => {
+                let Some(id) = req.query.get("device_id").and_then(|s| s.parse::<u64>().ok()) else {
+                    return (400, json!({ "error": "Missing numeric query param 'device_id'" }));
+                };
+                let Some(list) = self.clap_params.get(&DeviceId(id)) else {
+                    return (404, json!({ "error": "No loaded plugin has this device_id" }));
+                };
+                let wanted = req.query.get("search").map(|s| s.to_lowercase()).unwrap_or_default();
+                let params: Vec<Value> = list
+                    .iter()
+                    .filter(|p| p.name.to_lowercase().contains(&wanted))
+                    .map(|p| json!({ "id": p.id, "name": p.name, "min": p.min, "max": p.max, "value": p.current }))
+                    .collect();
+                (200, json!({ "device_id": id, "params": params }))
+            }
             ("POST", "/v1/track/fx/param") => self.agent_track_fx_param(&req.body),
             ("POST", "/v1/track/load_fxp") => self.agent_track_load_fxp(&req.body),
             ("POST", "/v1/notes") => self.agent_edit_notes(&req.body),
@@ -942,7 +957,9 @@ impl TaktApp {
             .project
             .devices()
             .any(|d| d.id == did && matches!(d.kind, DeviceKind::Clap { .. }));
-        self.undo.begin_group("Agent FX Param", &self.project);
+        if !is_plugin {
+            self.undo.begin_group("Agent FX Param", &self.project);
+        }
         let msg = if is_plugin {
             Message::ClapParamChanged(did, pid, val as f32)
         } else if on_master {

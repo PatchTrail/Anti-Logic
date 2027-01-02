@@ -1409,32 +1409,27 @@ impl TaktApp {
                 if self.track_of_device(dev_id).is_some_and(|tid| self.is_track_locked(tid)) {
                     return Ok(iced::Task::none());
                 }
-                if let Some(list) = self.clap_params.get_mut(&dev_id)
-                    && let Some(p) = list.iter_mut().find(|p| p.id == pid)
-                {
-                    p.current = val as f64;
-                }
-                let set_param = |dev: &mut Device| {
-                    if dev.id == dev_id
-                        && let DeviceKind::Clap { ref mut param_values, .. } = dev.kind
-                    {
-                        if let Some(e) = param_values.iter_mut().find(|(id, _)| *id == pid) {
-                            e.1 = val as f64;
-                        } else {
-                            param_values.push((pid, val as f64));
-                        }
-                    }
+                let Some(dev) = self.project.devices_mut().find(|d| d.id == dev_id) else {
+                    return Ok(iced::Task::none());
                 };
-                for t in &mut self.project.tracks {
-                    if let Some(inst) = &mut t.instrument {
-                        set_param(inst);
-                    }
-                    for fx in &mut t.strip.effects {
-                        set_param(fx);
-                    }
+                let DeviceKind::Clap { param_values, .. } = &mut dev.kind else {
+                    return Ok(iced::Task::none());
+                };
+                let shown = self.clap_params.get_mut(&dev_id).and_then(|list| list.iter_mut().find(|p| p.id == pid));
+                let at = param_values.iter().position(|p| p.0 == pid).unwrap_or_else(|| {
+                    // Undo needs to know where the knob was.
+                    param_values.push((pid, shown.as_ref().map_or(f64::from(val), |p| p.current)));
+                    param_values.len() - 1
+                });
+                if let Some(p) = shown {
+                    param_values[at].1 = p.current; // it may have been moved by loading a preset
+                    p.current = f64::from(val);
                 }
-                for fx in &mut self.project.master.effects {
-                    set_param(fx);
+                self.undo.begin_group("Adjust Plugin", &self.project);
+                if let Some(DeviceKind::Clap { param_values, .. }) =
+                    self.project.devices_mut().find(|d| d.id == dev_id).map(|d| &mut d.kind)
+                {
+                    param_values[at].1 = f64::from(val);
                 }
                 if let Some(a) = &mut self.audio {
                     a.send_param(ParamId::Device { device: dev_id, param: pid }, val);

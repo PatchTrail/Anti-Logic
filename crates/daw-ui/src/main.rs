@@ -1587,8 +1587,10 @@ impl TaktApp {
             },
             Message::Undo => {
                 let prev = Self::project_device_kinds(&self.project);
+                let knobs = Self::plugin_knobs(&self.project);
                 if let Some(lbl) = self.undo.undo(&mut self.project) {
                     self.hydrate_missing_devices(&prev);
+                    self.move_plugin_knobs(&knobs);
                     self.heal_selection();
                     self.sync_drafts();
                     self.push_snapshot();
@@ -1598,8 +1600,10 @@ impl TaktApp {
             }
             Message::Redo => {
                 let prev = Self::project_device_kinds(&self.project);
+                let knobs = Self::plugin_knobs(&self.project);
                 if let Some(lbl) = self.undo.redo(&mut self.project) {
                     self.hydrate_missing_devices(&prev);
+                    self.move_plugin_knobs(&knobs);
                     self.heal_selection();
                     self.sync_drafts();
                     self.push_snapshot();

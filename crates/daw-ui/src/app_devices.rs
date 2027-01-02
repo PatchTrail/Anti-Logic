@@ -287,6 +287,31 @@ impl TaktApp {
         }
     }
 
+    pub(crate) fn plugin_knobs(project: &Project) -> HashMap<(DeviceId, u32), f64> {
+        let mut knobs = HashMap::new();
+        for dev in project.devices() {
+            if let DeviceKind::Clap { param_values, .. } = &dev.kind {
+                knobs.extend(param_values.iter().map(|&(pid, value)| ((dev.id, pid), value)));
+            }
+        }
+        knobs
+    }
+
+    /// After Undo/Redo: tell the running plugins about knobs that are now somewhere else.
+    pub(crate) fn move_plugin_knobs(&mut self, before: &HashMap<(DeviceId, u32), f64>) {
+        for ((device, param), value) in Self::plugin_knobs(&self.project) {
+            if before.get(&(device, param)) == Some(&value) {
+                continue;
+            }
+            if let Some(p) = self.clap_params.get_mut(&device).and_then(|l| l.iter_mut().find(|p| p.id == param)) {
+                p.current = value;
+            }
+            if let Some(a) = &mut self.audio {
+                a.send_param(ParamId::Device { device, param }, value as f32);
+            }
+        }
+    }
+
     pub(crate) fn automation_choices(&self) -> Vec<AutoTargetChoice> {
         let Some(track) = self
             .selected_track

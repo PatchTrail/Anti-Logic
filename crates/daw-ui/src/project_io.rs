@@ -482,29 +482,9 @@ fn zip_options_for(rel_path: &str) -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(method)
 }
 
-fn collect_files_recursive(root: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-    let dir = root.join(prefix);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if path.is_dir() {
-            collect_files_recursive(root, &rel, out);
-        } else if path.is_file() && is_safe_rel_path(&rel) {
-            out.push((rel, path));
-        }
-    }
-}
-
 /// Save a project atomically as a **single self-contained `.alo` v2 ZIP archive** holding
-/// `manifest.json`, `project.json`, all referenced `assets/`, and any `neural_cache/` files.
+/// `manifest.json`, `project.json`, and all audio the project refers to, in `assets/` and `neural_cache/`.
+/// Results that were undone stay in the working folder (for Redo) but are not saved.
 /// Never creates stray folders or sidecar files next to the `.alo`.
 pub fn save_alo_file(
     target_path: &Path,
@@ -529,7 +509,7 @@ pub fn save_alo_file(
     }
     let project_sum = fnv64_hex(&strip_json_ws(&project_bytes));
 
-    // Gather referenced project-local assets + any neural_cache/ renders from source_folder.
+    // Gather referenced project-local assets from source_folder.
     let mut to_embed: BTreeMap<String, PathBuf> = BTreeMap::new();
     if let Some(src_dir) = source_folder {
         for asset in &project.assets {
@@ -539,11 +519,6 @@ pub fn save_alo_file(
                     to_embed.insert(path.clone(), full);
                 }
             }
-        }
-        let mut cache_files = Vec::new();
-        collect_files_recursive(src_dir, NEURAL_CACHE_DIR, &mut cache_files);
-        for (rel, full) in cache_files {
-            to_embed.insert(rel, full);
         }
     }
 
@@ -1314,6 +1289,7 @@ mod tests {
         fs::create_dir_all(src_dir.path().join("neural_cache")).unwrap();
         fs::write(src_dir.path().join("assets/vocal.wav"), b"FAKE_WAV_BYTES_123").unwrap();
         fs::write(src_dir.path().join("neural_cache/tuned_vox.flac"), b"FAKE_FLAC_CACHE").unwrap();
+        fs::write(src_dir.path().join("neural_cache/undone.wav"), b"NOT_IN_THE_PROJECT").unwrap();
 
         let mut proj = Project::new_starter();
         proj.name = "Portable Song".into();
@@ -1337,6 +1313,12 @@ mod tests {
             },
         });
 
+        proj.assets.push(Asset {
+            id: AssetId(78),
+            location: AssetLocation::Project { path: "neural_cache/tuned_vox.flac".into() },
+            kind: AssetKind::Audio { sample_rate: 48_000, frames: 4 },
+        });
+
         let saved_path = save_alo_file(&out_dir.path().join("Portable"), &proj, Some(src_dir.path())).unwrap();
         assert_eq!(saved_path.extension().and_then(|e| e.to_str()), Some("alo"));
         // Verify ZERO stray sidecar folders or files exist next to the `.alo`.
@@ -1355,6 +1337,7 @@ mod tests {
             fs::read(loaded.folder.join("neural_cache/tuned_vox.flac")).unwrap(),
             b"FAKE_FLAC_CACHE"
         );
+        assert!(!loaded.folder.join("neural_cache/undone.wav").exists());
         let _ = fs::remove_dir_all(&loaded.folder);
     }
 

@@ -7,7 +7,6 @@ use daw_core::{FROZEN_HEADROOM_DB, FrozenTrack, ParamId};
 
 /// Room for reverb and delay to ring out after the last note.
 const TAIL_SECS: f32 = 4.0;
-/// Not in `neural_cache/`, whose files go into every save: these are saved only while in use.
 const FROZEN_DIR: &str = "frozen";
 
 pub(crate) struct FrozenRender {

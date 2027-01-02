@@ -113,8 +113,9 @@ impl UndoStack {
 }
 
 /// Plugin settings change outside the undo history (in the plugin's own window, captured on save).
-/// Unless the entry itself changed a plugin, keep its current settings instead of the older copy
-/// stored with an unrelated edit. `other` is the far side of the entry being undone/redone.
+/// Unless the entry itself loaded other settings, keep the current ones instead of the older copy
+/// stored with the entry, and only move the knobs that the entry moved. `other` is the far side of
+/// the entry being undone/redone.
 fn keep_live_plugin_state(target: &mut Project, current: &Project, other: &Project) {
     fn plugin(p: &Project, id: crate::ids::DeviceId) -> Option<(&String, &Vec<u8>, &Vec<(u32, f64)>)> {
         p.devices().find(|d| d.id == id).and_then(|d| match &d.kind {
@@ -125,12 +126,19 @@ fn keep_live_plugin_state(target: &mut Project, current: &Project, other: &Proje
     for dev in target.devices_mut() {
         let id = dev.id;
         if let DeviceKind::Clap { plugin_id, state, param_values, .. } = &mut dev.kind
-            && plugin(other, id) == Some((&*plugin_id, &*state, &*param_values))
+            && let Some((other_id, other_state, other_params)) = plugin(other, id)
+            && (other_id, other_state) == (&*plugin_id, &*state)
             && let Some((cur_id, cur_state, cur_params)) = plugin(current, id)
             && cur_id == plugin_id
         {
             state.clone_from(cur_state);
-            param_values.clone_from(cur_params);
+            let entry_params = std::mem::replace(param_values, cur_params.clone());
+            for moved in entry_params.into_iter().filter(|p| !other_params.contains(p)) {
+                match param_values.iter_mut().find(|p| p.0 == moved.0) {
+                    Some(p) => p.1 = moved.1,
+                    None => param_values.push(moved),
+                }
+            }
         }
     }
 }
@@ -175,6 +183,23 @@ mod tests {
         stack.push("Load patch", before, proj.clone());
         stack.undo(&mut proj);
         assert_eq!(*state(&mut proj), vec![2]);
+        // Undoing a knob moves only that knob, whatever was changed and saved in between.
+        fn knobs(p: &mut Project) -> &mut Vec<(u32, f64)> {
+            match &mut p.tracks[0].instrument.as_mut().unwrap().kind {
+                DeviceKind::Clap { param_values, .. } => param_values,
+                _ => unreachable!(),
+            }
+        }
+        *knobs(&mut proj) = vec![(7, 0.2)];
+        let before = proj.clone();
+        *knobs(&mut proj) = vec![(7, 0.8)];
+        stack.push("Knob", before, proj.clone());
+        *state(&mut proj) = vec![4];
+        *knobs(&mut proj) = vec![(9, 0.5)];
+        stack.undo(&mut proj);
+        assert_eq!((state(&mut proj).clone(), knobs(&mut proj).clone()), (vec![4], vec![(9, 0.5), (7, 0.2)]));
+        stack.redo(&mut proj);
+        assert_eq!((state(&mut proj).clone(), knobs(&mut proj).clone()), (vec![4], vec![(9, 0.5), (7, 0.8)]));
     }
 
     #[test]
