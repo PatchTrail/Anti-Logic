@@ -130,13 +130,19 @@ jobs:
           generate_release_notes: true
           body: |
             ## What's new
-            - **ASIO® on Windows:** Choose your audio interface's own driver in **Prefs > Audio & Theme > Sound Output** for a shorter delay when you play live. If a driver does not start, Windows sound is used instead.
-            - **Record arming:** The red dot on a track makes it record and play from your MIDI keyboard, even when another track is selected.
-            - **Typing can be switched off:** With **Typing** off, the computer keyboard no longer plays or records notes.
-            - **Windows plugins:** Fixes for VST3 plugins that did not load because of their path, for plugin windows, and for VST3 files that contain several plugins.
-            - **Windows sound:** The sound thread now asks Windows for priority, which should reduce crackling.
-            - **Windows download:** There is now only the installer, no portable ZIP.
-            - **New license:** Anti-Logic is now under the GNU GPL, version 3 or later. Versions up to 3.0.0 stay available under MIT.
+            - **Cleaner sound:** VST3 plugins crackled because they were given work in the wrong sizes; that is fixed. Stopping, jumping, looping and muting no longer click, notes no longer hang, and quiet reverb tails no longer use extra power.
+            - **Everything in time:** Tracks with plugins or Vocal Tune, the metronome, automation and new recordings now line up with what you hear. Loops have no gap.
+            - **Plugins work better:** All plugin settings are saved with the song. Plugin knobs can be undone. Synced delays follow tempo changes. If a plugin is missing or does not start, Anti-Logic names it and says why.
+            - **Free plugins with one click:** **Plugins > Get Free Plugins** installs Dexed, Dragonfly Reverb or Surge XT for you.
+            - **Chords into notes:** **Turn into Notes (several at once)** writes down the notes of a recording, chords included, without extra software.
+            - **Recording keeps everything:** Closing or opening a song while recording keeps the take. Notes recorded with Cycle on land where you played them. The pitch wheel is recorded too, and kept in MIDI files.
+            - **Complete exports:** Exports wait for the reverb to fade out, include every repeat, and start at bar 1. Missing plugins or sounds are named, not left out quietly.
+            - **Safer songs:** Every open window has its own recovery copy. Songs with extra or your own drum kits play on other computers.
+            - **Easier to read:** Larger text and plain words everywhere. Themes now change every colour, and you can make your own.
+            - **Windows:** No more black windows when scanning or exporting, support for audio devices with many channels, and recording goes on when the window is minimised.
+            - **AI Bridge:** It can now add, copy and remove tracks, clips and effects, edit clips, and draw automation.
+
+            Your older songs still open.
 
             <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/assets/branding/asio/asio-compatible-white.png"><img src="https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/assets/branding/asio/asio-compatible.png" alt="ASIO Compatible" height="70"></picture>
 
@@ -151,12 +157,12 @@ jobs:
             > **Windows Warning:** The Windows installer is **EXPERIMENTAL** — built automatically by GitHub Actions (static CRT, no extra runtime download required). Please report issues if you try them!
 
             ## Screenshots
-            ![Timeline & Dual-Bank Drums](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/timeline-and-drums.png)
-            ![CLAP, VST3 & LV2 Plugin Browser](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/plugins-browser.png)
-            ![Audio, Paths & Neural Settings](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/settings-modal.png)
+            ![Timeline and drum editor](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/docs/images/timeline-and-drums.png)
+            ![Mixer](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/docs/images/mixer.png)
+            ![Plugin browser](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/docs/images/plugins-browser.png)
 
             ## Recommended Free Plugins *(Optional — Not Bundled)*
-            Third-party plugins are separate software installed on your PC and scanned automatically via **`Plugins`**:
+            Third-party plugins are separate software. **`Plugins > Get Free Plugins`** installs the first three for you:
             - **[Surge XT](https://surge-synthesizer.github.io/)** — hybrid synthesizer & FX (`CLAP` / `VST3` / `LV2`)
             - **[Dexed](https://asb2m10.github.io/dexed/)** — classic DX7 FM synthesizer (`CLAP` / `VST3`)
             - **[Dragonfly Reverb](https://michaelwillis.github.io/dragonfly-reverb/)** — hall, plate, room & early reflections reverbs (`CLAP` / `VST3` / `LV2`)

@@ -2235,6 +2235,11 @@ pub use linux::{Lv2AudioProc, Lv2HostedInstance, scan_lv2_bundle_in_process};
 pub struct Lv2AudioProc;
 
 #[cfg(not(target_os = "linux"))]
+impl Lv2AudioProc {
+    pub fn learn_latency(&mut self) {}
+}
+
+#[cfg(not(target_os = "linux"))]
 impl ExternalAudioProcessor for Lv2AudioProc {
     fn note_on(&mut self, _pitch: u8, _velocity: u8) {}
     fn note_off(&mut self, _pitch: u8) {}

@@ -6,7 +6,23 @@
 
 A free music-making app (DAW) for Linux, written in Rust — **formerly Takt DAW**. It gives you a dark, single-window studio inspired by Logic Pro. Open it and press **Space** to hear the demo song right away.
 
-## What's new (v3.0.1)
+## What's new (v3.1.0)
+
+- **Cleaner sound:** VST3 plugins crackled because they were given work in the wrong sizes; that is fixed. Stopping, jumping, looping and muting no longer click, notes no longer hang, and quiet reverb tails no longer use extra power.
+- **Everything in time:** Tracks with plugins or Vocal Tune, the metronome, automation and new recordings now line up with what you hear. Loops have no gap.
+- **Plugins work better:** All plugin settings are saved with the song. Plugin knobs can be undone. Synced delays follow tempo changes. If a plugin is missing or does not start, Anti-Logic names it and says why.
+- **Free plugins with one click:** **Plugins > Get Free Plugins** installs Dexed, Dragonfly Reverb or Surge XT for you.
+- **Chords into notes:** **Turn into Notes (several at once)** writes down the notes of a recording, chords included, without extra software.
+- **Recording keeps everything:** Closing or opening a song while recording keeps the take. Notes recorded with Cycle on land where you played them. The pitch wheel is recorded too, and kept in MIDI files.
+- **Complete exports:** Exports wait for the reverb to fade out, include every repeat, and start at bar 1. Missing plugins or sounds are named, not left out quietly.
+- **Safer songs:** Every open window has its own recovery copy. Songs with extra or your own drum kits play on other computers.
+- **Easier to read:** Larger text and plain words everywhere. Themes now change every colour, and you can make your own.
+- **Windows:** No more black windows when scanning or exporting, support for audio devices with many channels, and recording goes on when the window is minimised.
+- **AI Bridge:** It can now add, copy and remove tracks, clips and effects, edit clips, and draw automation.
+
+Your older songs still open.
+
+### New in v3.0.1
 
 - **ASIO® on Windows:** Choose your audio interface's own driver in **Prefs > Audio & Theme > Sound Output** for a shorter delay when you play live. If a driver does not start, Windows sound is used instead.
 - **Record arming:** The red dot on a track makes it record and play from your MIDI keyboard, even when another track is selected.
