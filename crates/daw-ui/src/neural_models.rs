@@ -132,6 +132,9 @@ pub fn scan_models_dir(dir: &Path) -> Vec<InstalledModel> {
                 && let Ok(raw) = std::fs::read_to_string(&mf_path)
                 && let Ok(mf) = serde_json::from_str::<ModelManifest>(&raw)
             {
+                if !daw_core::is_safe_bundled_key(&mf.file) {
+                    continue; // must stay inside the model's own folder
+                }
                 let weight_path = path.join(&mf.file);
                 if weight_path.is_file() {
                     let meta = std::fs::metadata(&weight_path).ok();

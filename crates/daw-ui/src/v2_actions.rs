@@ -29,6 +29,7 @@ impl TaktApp {
             return;
         };
         let before = self.project.clone();
+        let prev = Self::project_device_kinds(&self.project);
         match midi_io::import_mid_into_project(&mut self.project, &mut self.ids, &path) {
             Ok((tracks, notes)) => {
                 self.selected_track = self.project.tracks.last().map(|t| t.id);
@@ -38,7 +39,7 @@ impl TaktApp {
                     .last()
                     .and_then(|t| t.clips.first())
                     .map(|c| c.id());
-                self.hydrate_all_devices();
+                self.hydrate_missing_devices(&prev); // only the new tracks: keep live plugins untouched
                 self.auto_frame_piano_roll();
                 self.sync_drafts();
                 self.commit_edit("Import MIDI", before);

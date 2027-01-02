@@ -6,7 +6,7 @@ use crate::*;
 impl TaktApp {
     /// Stop active transport/recording, rewind scroll & playhead, and drop stale plugin handles
     /// before replacing the loaded project (prevents past-end minimap panics and lingering audio).
-    fn reset_transport_and_views_for_project_load(&mut self) {
+    pub(crate) fn reset_transport_and_views_for_project_load(&mut self) {
         self.playing = false;
         self.recording = false;
         self.recording_notes.clear();
@@ -19,7 +19,12 @@ impl TaktApp {
             a.send_transport(TransportCmd::Stop);
             a.send_transport(TransportCmd::Seek(0));
             a.all_notes_off();
+            // Track ids repeat between projects: never feed a live mic into the next one unasked.
+            let ring = a.monitor_ring();
+            ring.set_enabled(false);
+            ring.set_target_track(None);
         }
+        self.mic_monitor_on = false;
         self.scroll_x_beats = 0.0;
         self.scroll_y_px = 0.0;
         self.piano_scroll_x_beats = 0.0;
@@ -28,7 +33,8 @@ impl TaktApp {
         self.device_latencies.clear();
     }
 
-    pub(crate) fn load_folder(&mut self, dir: &std::path::Path) {
+    /// Open a project. Returns `false` (leaving the current project untouched) when it cannot be read.
+    pub(crate) fn load_folder(&mut self, dir: &std::path::Path) -> bool {
         match project_io::load_project_any(dir) {
             Ok(loaded) => {
                 self.reset_transport_and_views_for_project_load();
@@ -69,8 +75,12 @@ impl TaktApp {
                 } else {
                     format!("Missing assets: {}", load_warnings.join(", "))
                 };
+                true
             }
-            Err(e) => self.notice = format!("Open error: {e}"),
+            Err(e) => {
+                self.notice = format!("Open error: {e}");
+                false
+            }
         }
     }
 
@@ -93,6 +103,8 @@ impl TaktApp {
                     AssetKind::Audio { .. } => {
                         match audio_files::decode_audio_file(&path, self.sample_rate) {
                             Ok(dec) => {
+                                // `dec` is resampled to the device rate: move clip positions along with it.
+                                self.project.conform_audio_asset(asset.id, self.sample_rate, dec.buffer.len() as u64);
                                 self.peaks.insert(asset.id, dec.peaks);
                                 self.audio_assets.insert(asset.id, dec.buffer);
                             }

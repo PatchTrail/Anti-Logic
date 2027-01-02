@@ -487,6 +487,7 @@ pub fn bounce_project_to_wav(
     writer
         .finalize()
         .map_err(|e| format!("WAV finalize error: {e}"))?;
+    drop(engine); // audio processors must go before the plugin instances that own them
     drop(hosted_plugins);
 
     let rms = (sum_sq / (rendered.max(1) * 2) as f64).sqrt() as f32;
@@ -589,11 +590,10 @@ pub fn bounce_project_to_path(
         &tmp_wav,
         sample_rate,
         tail_seconds,
-    )?;
-    let enc_res = transcode_wav_for_export(&tmp_wav, out_path);
+    )
+    .and_then(|rep| transcode_wav_for_export(&tmp_wav, out_path).map(|_| rep));
     let _ = std::fs::remove_file(&tmp_wav);
-    enc_res?;
-    Ok(rep)
+    rep
 }
 
 /// Bounce each audible track individually into numbered stem files (`01-track-name.<ext>`).

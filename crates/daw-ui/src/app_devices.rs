@@ -81,6 +81,9 @@ fn hydrate_clap_device(
         audio.install_processor(dev.id, LiveProcessorPayload::External(proc));
         clap_params.insert(dev.id, params);
         clap_instances.insert(dev.id, hosted);
+    } else if !clap_instances.contains_key(&dev.id) {
+        device_latencies.remove(&dev.id);
+        clap_params.remove(&dev.id);
     }
 }
 
@@ -88,6 +91,8 @@ fn hydrate_clap_device(
 pub(crate) struct DeviceFingerprint {
     pub(crate) kind_tag: u8,
     pub(crate) clap_sig: Option<(String, daw_core::PluginFormat, usize, u64)>,
+    /// Samples loaded on each drum pad (both banks), so undoing a kit swap also reloads its audio.
+    pub(crate) drum_sig: Vec<(u8, Option<daw_core::AssetId>)>,
 }
 
 fn fnv64_bytes(data: &[u8]) -> u64 {
@@ -117,9 +122,16 @@ impl TaktApp {
             }
             _ => None,
         };
+        let drum_sig = match kind {
+            DeviceKind::DrumSampler { pads, pads_b, .. } => {
+                pads.iter().chain(pads_b).map(|p| (p.index, p.asset)).collect()
+            }
+            _ => Vec::new(),
+        };
         DeviceFingerprint {
             kind_tag: Self::device_kind_tag(kind),
             clap_sig,
+            drum_sig,
         }
     }
 
@@ -611,24 +623,32 @@ impl TaktApp {
     }
 
     pub(crate) fn capture_all_clap_states(&mut self) {
-        let capture_dev = |dev: &mut Device, instances: &mut HashMap<DeviceId, HostedPlugin>| {
-            if let DeviceKind::Clap { ref mut state, .. } = dev.kind
+        Self::capture_states_into(&mut self.project, &mut self.clap_instances);
+    }
+
+    /// Store the live state of every loaded plugin in `project`.
+    pub(crate) fn capture_states_into(project: &mut Project, instances: &mut HashMap<DeviceId, HostedPlugin>) {
+        for dev in project.devices_mut() {
+            if let DeviceKind::Clap { ref mut state, ref mut param_values, .. } = dev.kind
                 && let Some(host) = instances.get_mut(&dev.id)
                 && let Ok(bytes) = host.save_state()
+                && !bytes.is_empty()
             {
                 *state = bytes;
-            }
-        };
-        for t in &mut self.project.tracks {
-            if let Some(inst) = &mut t.instrument {
-                capture_dev(inst, &mut self.clap_instances);
-            }
-            for fx in &mut t.strip.effects {
-                capture_dev(fx, &mut self.clap_instances);
+                param_values.clear(); // now part of `state`; only later knob moves get replayed
             }
         }
-        for fx in &mut self.project.master.effects {
-            capture_dev(fx, &mut self.clap_instances);
+    }
+
+    /// Call before a device is removed: remembers its latest settings for Undo and closes its window.
+    pub(crate) fn prepare_device_removal(&mut self, removed: &[DeviceId]) {
+        self.capture_all_clap_states();
+        for id in removed {
+            if let Some(host) = self.clap_instances.get_mut(id)
+                && host.is_editor_open()
+            {
+                host.close_editor();
+            }
         }
     }
 
@@ -698,7 +718,7 @@ impl TaktApp {
             }
         }
         if restored > 0 {
-            self.push_snapshot();
+            self.compile_and_send_snapshot(); // loading a plugin is not an edit: leave `dirty` alone
         }
         restored
     }

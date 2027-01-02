@@ -598,6 +598,9 @@ impl TaktApp {
                 self.trigger_drum_pad(idx, bank_b, self.kb.velocity);
             }
             Message::DrumPadParamChanged(pad_idx, param_id, val) => {
+                if self.selected_track.is_some_and(|t| !self.is_track_locked(t)) {
+                    self.undo.begin_group("Adjust Drum Pad", &self.project);
+                }
                 let bank_b = self.effective_drum_bank_b();
                 if let Some(tid) = self.selected_track
                     && !self.is_track_locked(tid)
@@ -660,6 +663,9 @@ impl TaktApp {
                 self.commit_edit("Change SF2 Program", before);
             }
             Message::SoundFontParamChanged(param_id, val) => {
+                if self.selected_track.is_some_and(|t| !self.is_track_locked(t)) {
+                    self.undo.begin_group("Adjust Instrument", &self.project);
+                }
                 if let Some(tid) = self.selected_track
                     && !self.is_track_locked(tid)
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
@@ -736,6 +742,7 @@ impl TaktApp {
                     self.notice = "Track is locked — unlock it to remove effects".into();
                     return Ok(iced::Task::none());
                 }
+                self.prepare_device_removal(&[fx_id]);
                 let before = self.project.clone();
                 for t in &mut self.project.tracks {
                     t.strip.effects.retain(|d| d.id != fx_id);
@@ -746,6 +753,7 @@ impl TaktApp {
                 if self.track_of_device(fx_id).is_some_and(|tid| self.is_track_locked(tid)) {
                     return Ok(iced::Task::none());
                 }
+                self.undo.begin_group("Adjust Effect", &self.project);
                 for t in &mut self.project.tracks {
                     if let Some(fx) = t.strip.effects.iter_mut().find(|d| d.id == fx_id)
                         && let DeviceKind::BuiltinEffect(ref mut p) = fx.kind
@@ -798,6 +806,7 @@ impl TaktApp {
                 let Some(src_idx) = self.project.tracks.iter().position(|t| t.id == tid) else {
                     return Ok(iced::Task::none());
                 };
+                self.capture_all_clap_states(); // copy the plugin as it sounds now
                 let orig = self.project.tracks[src_idx].clone();
                 let prev_kinds = Self::project_device_kinds(&self.project);
                 let before = self.project.clone();
@@ -946,6 +955,7 @@ impl TaktApp {
                 self.hydrate_missing_devices(&prev_kinds);
                 self.selected_track = Some(new_tid);
                 self.selected_clip = first_clip;
+                self.heal_selection();
                 self.sync_drafts();
                 self.commit_edit("Duplicate Track", before);
                 self.invalidate_timeline();
@@ -976,6 +986,14 @@ impl TaktApp {
                     return Ok(iced::Task::none());
                 }
                 if self.project.tracks.len() > 1 {
+                    let doomed: Vec<DeviceId> = self
+                        .project
+                        .tracks
+                        .iter()
+                        .filter(|t| t.id == tid)
+                        .flat_map(|t| t.instrument.iter().chain(&t.strip.effects).map(|d| d.id))
+                        .collect();
+                    self.prepare_device_removal(&doomed);
                     let before = self.project.clone();
                     self.project.tracks.retain(|t| t.id != tid);
                     self.selected_track = self.project.tracks.first().map(|t| t.id);
@@ -985,6 +1003,7 @@ impl TaktApp {
                         .first()
                         .and_then(|t| t.clips.first())
                         .map(|c| c.id());
+                    self.heal_selection();
                     self.sync_drafts();
                     self.commit_edit("Delete Track", before);
                     self.invalidate_timeline();
@@ -1031,6 +1050,7 @@ impl TaktApp {
                         self.notice = "Track is locked — unlock it to adjust volume".into();
                         return Ok(iced::Task::none());
                     }
+                    self.undo.begin_group("Track Volume", &self.project);
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
                         t.strip.gain_db = v;
                     }
@@ -1047,6 +1067,7 @@ impl TaktApp {
                         self.notice = "Track is locked — unlock it to adjust pan".into();
                         return Ok(iced::Task::none());
                     }
+                    self.undo.begin_group("Track Pan", &self.project);
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
                         t.strip.pan = v;
                     }
@@ -1073,6 +1094,9 @@ impl TaktApp {
                 self.invalidate_timeline();
             }
             Message::SynthParamChanged(param_id, val) => {
+                if self.selected_track.is_some_and(|t| !self.is_track_locked(t)) {
+                    self.undo.begin_group("Adjust Synth", &self.project);
+                }
                 if let Some(tid) = self.selected_track
                     && !self.is_track_locked(tid)
                     && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
@@ -1166,18 +1190,12 @@ impl TaktApp {
                 self.fx_scope_master = is_master;
             }
             Message::MasterGainChanged(v) => {
+                self.undo.begin_group("Master Volume", &self.project);
                 self.project.master.gain_db = v;
-                if let Some(a) = &mut self.audio {
-                    a.send_snapshot(Arc::new(ArrangementSnapshot::compile(
-                        &self.project,
-                        self.sample_rate,
-                        &self.audio_assets,
-                        &self.device_latencies,
-                    )));
-                }
-                self.dirty = true;
+                self.push_snapshot();
             }
             Message::MasterPanChanged(v) => {
+                self.undo.begin_group("Master Pan", &self.project);
                 self.project.master.pan = v;
                 self.push_snapshot();
             }
@@ -1211,11 +1229,13 @@ impl TaktApp {
                 self.commit_edit("Toggle Master Effect Bypass", before);
             }
             Message::RemoveMasterEffect(fx_id) => {
+                self.prepare_device_removal(&[fx_id]);
                 let before = self.project.clone();
                 self.project.master.effects.retain(|d| d.id != fx_id);
                 self.commit_edit("Remove Master Effect", before);
             }
             Message::MasterEffectParamChanged(fx_id, param_id, val) => {
+                self.undo.begin_group("Adjust Master Effect", &self.project);
                 if let Some(fx) = self.project.master.effects.iter_mut().find(|d| d.id == fx_id)
                     && let DeviceKind::BuiltinEffect(ref mut p) = fx.kind
                 {

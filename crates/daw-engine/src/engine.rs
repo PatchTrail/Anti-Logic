@@ -43,11 +43,29 @@ pub struct MonitorRing {
     enabled: AtomicBool,
     gain_bits: std::sync::atomic::AtomicU32,
     target_track: std::sync::atomic::AtomicU64,
+    /// Rate the audio thread reads at (0 = unknown, samples are passed through unchanged).
+    sample_rate: std::sync::atomic::AtomicU32,
 }
 
 impl Default for MonitorRing {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Final output clamp that also turns NaN/Inf into silence (`f32::clamp` lets NaN through).
+#[inline]
+fn safety_clamp(x: f32) -> f32 {
+    if x.is_finite() { x.clamp(-1.5, 1.5) } else { 0.0 }
+}
+
+/// Keep a misbehaving plugin's NaN/Inf from latching inside the effects after it.
+#[inline]
+fn silence_non_finite(l: &mut [f32], r: &mut [f32]) {
+    for x in l.iter_mut().chain(r.iter_mut()) {
+        if !x.is_finite() {
+            *x = 0.0;
+        }
     }
 }
 
@@ -64,7 +82,16 @@ impl MonitorRing {
             enabled: AtomicBool::new(false),
             gain_bits: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
             target_track: std::sync::atomic::AtomicU64::new(NO_MONITOR_TRACK),
+            sample_rate: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    pub fn set_sample_rate(&self, sample_rate: u32) {
+        self.sample_rate.store(sample_rate, Ordering::Relaxed);
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate.load(Ordering::Relaxed)
     }
 
     pub fn set_target_track(&self, track: Option<TrackId>) {
@@ -478,11 +505,11 @@ impl AudioEngine {
     }
 
     fn drain_commands(&mut self) {
-        if self.all_notes_off_flag.swap(false, Ordering::AcqRel) {
-            self.panic_all_notes();
-        }
         // Take cmd_rx temporarily to avoid overlapping mutable borrows.
         let Some(mut rx) = self.cmd_rx.take() else {
+            if self.all_notes_off_flag.swap(false, Ordering::AcqRel) {
+                self.panic_all_notes();
+            }
             return;
         };
         while let Ok(cmd) = rx.pop() {
@@ -521,6 +548,10 @@ impl AudioEngine {
             }
         }
         self.cmd_rx = Some(rx);
+        // Set when a NoteOff did not fit in the queue: handle it after the queued NoteOns it belongs to.
+        if self.all_notes_off_flag.swap(false, Ordering::AcqRel) {
+            self.panic_all_notes();
+        }
     }
 
     fn install_snapshot_rt(&mut self, new_snap: Arc<ArrangementSnapshot>) {
@@ -665,35 +696,17 @@ impl AudioEngine {
     }
 
     fn apply_processor_payload(&mut self, device_id: DeviceId, payload: LiveProcessorPayload) {
-        let mut old_retired: Option<RetiredItem> = None;
-        match payload {
-            LiveProcessorPayload::Synth(s) => {
-                if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Synth(s))
-                {
-                    old_retired = Self::dsp_to_retired(prev);
-                }
-            }
-            LiveProcessorPayload::Drums(d) => {
-                if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Drums(d))
-                {
-                    old_retired = Self::dsp_to_retired(prev);
-                }
-            }
-            LiveProcessorPayload::Effect(e) => {
-                if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::Effect(e))
-                {
-                    old_retired = Self::dsp_to_retired(prev);
-                }
-            }
+        let dsp = match payload {
+            LiveProcessorPayload::Synth(s) => DeviceDsp::Synth(s),
+            LiveProcessorPayload::Drums(d) => DeviceDsp::Drums(d),
+            LiveProcessorPayload::Effect(e) => DeviceDsp::Effect(e),
+            LiveProcessorPayload::External(ext) => DeviceDsp::External(ext),
             LiveProcessorPayload::SoundFont(mut synth) => {
                 // Initialize default CCs gently
                 synth.process_midi_message(0, 0xB0, 7, 100);
                 synth.process_midi_message(0, 0xB0, 10, 64);
                 synth.process_midi_message(0, 0xB0, 11, 127);
-                let live = SoundFontLive {
+                DeviceDsp::SoundFont(SoundFontLive {
                     synth,
                     bank: 0,
                     program: 0,
@@ -703,30 +716,29 @@ impl AudioEngine {
                     reverb_send: 40,
                     chorus_send: 10,
                     gain_smooth: SmoothedParam::new(db_to_linear(-6.0), 15.0, self.sample_rate_f),
-                };
-                if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::SoundFont(live))
-                {
-                    old_retired = Self::dsp_to_retired(prev);
-                }
+                })
             }
             LiveProcessorPayload::DrumPad { pad_index, buffer } => {
-                if let Some(slot) = self.find_device_slot_mut(device_id)
+                // The buffer that is not (or no longer) in use is freed by the UI thread, never here.
+                let unused = if let Some(slot) = self.find_device_slot_mut(device_id)
                     && let Some(DeviceDsp::Drums(drums)) = &mut slot.dsp
-                    && let Some(old_buf) = drums.swap_pad_buffer(pad_index, buffer)
                 {
-                    old_retired = Some(RetiredItem::PadBuffer(old_buf));
+                    drums.swap_pad_buffer(pad_index, buffer)
+                } else {
+                    buffer
+                };
+                if let Some(buf) = unused {
+                    self.retire(RetiredItem::PadBuffer(buf));
                 }
+                return;
             }
-            LiveProcessorPayload::External(proc_box) => {
-                if let Some(slot) = self.alloc_device_slot_mut(device_id)
-                    && let Some(prev) = slot.dsp.replace(DeviceDsp::External(proc_box))
-                {
-                    old_retired = Self::dsp_to_retired(prev);
-                }
-            }
-        }
-        if let Some(r) = old_retired {
+        };
+        // Replaced processor, or the new one itself when every slot is taken: freed by the UI thread.
+        let unused = match self.alloc_device_slot_mut(device_id) {
+            Some(slot) => slot.dsp.replace(dsp),
+            None => Some(dsp),
+        };
+        if let Some(r) = unused.and_then(Self::dsp_to_retired) {
             self.retire(r);
         }
     }
@@ -823,6 +835,9 @@ impl AudioEngine {
     }
 
     fn apply_param_rt(&mut self, target: ParamId, value: f32) {
+        if !value.is_finite() {
+            return; // NaN passes through every `.clamp()` and would latch inside the DSP state
+        }
         match target {
             ParamId::TrackGain(tid) => {
                 if let Some(rt) = self.track_rt.iter_mut().find(|r| r.track_id == Some(tid)) {
@@ -1252,6 +1267,7 @@ impl AudioEngine {
                                     cur_pos,
                                     tempo_bpm,
                                 );
+                                silence_non_finite(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
                             }
                             DeviceDsp::Effect(_) => {}
                         }
@@ -1438,6 +1454,7 @@ impl AudioEngine {
                                         cur_pos,
                                         tempo_bpm,
                                     );
+                                    silence_non_finite(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
                                 }
                                 _ => {}
                             }
@@ -1521,6 +1538,7 @@ impl AudioEngine {
                                     cur_pos,
                                     tempo_bpm,
                                 );
+                                silence_non_finite(&mut self.mix_buf_l[..frames], &mut self.mix_buf_r[..frames]);
                             }
                             _ => {}
                         }
@@ -1533,7 +1551,9 @@ impl AudioEngine {
             if self.metronome_enabled && self.is_playing {
                 if let Some(snap) = &self.snapshot {
                     let tick_now = snap.tempo_map.samples_to_tick(cur_pos, self.sample_rate).0;
-                    let beat_idx = tick_now.div_euclid(daw_core::TICKS_PER_QUARTER);
+                    // One click per beat of the time signature (eighths in 6/8 and 7/8).
+                    let beat_ticks = (daw_core::TICKS_PER_QUARTER * 4 / (snap.time_sig_den as i64).max(1)).max(1);
+                    let beat_idx = tick_now.div_euclid(beat_ticks);
                     let sig_num = (snap.time_sig_num as i64).max(1);
                     if beat_idx != self.metronome_last_beat {
                         self.metronome_last_beat = beat_idx;
@@ -1589,8 +1609,8 @@ impl AudioEngine {
             for i in 0..frames {
                 let mg = self.master_gain.next();
                 let (mpl, mpr) = pan_gains(self.master_pan.next());
-                let l = (self.mix_buf_l[i] * mg * mpl * std::f32::consts::SQRT_2).clamp(-1.5, 1.5);
-                let r = (self.mix_buf_r[i] * mg * mpr * std::f32::consts::SQRT_2).clamp(-1.5, 1.5);
+                let l = safety_clamp(self.mix_buf_l[i] * mg * mpl * std::f32::consts::SQRT_2);
+                let r = safety_clamp(self.mix_buf_r[i] * mg * mpr * std::f32::consts::SQRT_2);
                 self.mix_buf_l[i] = l;
                 self.mix_buf_r[i] = r;
                 peak_l = peak_l.max(l.abs());
@@ -2026,6 +2046,31 @@ mod tests {
         let mut rr = vec![0.0f32; 1024];
         eng.process_planar(&mut rl, &mut rr);
         assert!(rl[16] > rl[900], "reversed clip must read high ramp end before start (got {} vs {})", rl[16], rl[900]);
+
+        // A looped reversed clip cut short on its last pass must restart from the same source end every pass.
+        if let Clip::Audio { loop_enabled, .. } = &mut rev_proj.tracks[0].clips[0] {
+            *loop_enabled = true;
+        }
+        let mut stopper = rev_proj.tracks[0].clips[0].clone();
+        if let Clip::Audio { id, start, loop_enabled, .. } = &mut stopper {
+            *id = ClipId(43);
+            *start = Tick(60); // sample 1500 at 120 BPM: cuts pass 2 to 476 of 1024 frames
+            *loop_enabled = false;
+        }
+        rev_proj.tracks[0].clips.push(stopper);
+        let snap = ArrangementSnapshot::compile(&rev_proj, sr, &r_assets, &HashMap::new());
+        let passes: Vec<_> = snap.tracks[0].audio_clips.iter().filter(|c| c.clip_id == cid).collect();
+        assert_eq!(passes.len(), 2);
+        assert_eq!(passes[1].end_sample, 1500);
+        let mut eng = AudioEngine::new(sr, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(Arc::new(snap));
+        eng.set_playing(true);
+        let (mut ll, mut lr) = (vec![0.0f32; 1500], vec![0.0f32; 1500]);
+        eng.process_planar(&mut ll, &mut lr);
+        assert!(
+            (ll[1024 + 400] - ll[400]).abs() < 0.01,
+            "truncated reversed pass must match pass 1 (got {} vs {})", ll[1024 + 400], ll[400]
+        );
     }
 
     #[test]

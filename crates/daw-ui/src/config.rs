@@ -12,7 +12,9 @@ pub struct SavedLayout {
     pub drawer_open: bool,
     pub inspector_w: f32,
     pub drawer_ratio: f32,
+    #[serde(default)]
     pub keys_strip_open: bool,
+    #[serde(default)]
     pub looper_open: bool,
 }
 
@@ -185,7 +187,20 @@ pub fn load_config() -> AppConfig {
 
 pub fn load_config_from(path: &Path) -> Result<AppConfig, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read config failed: {e}"))?;
-    serde_json::from_str(&raw).map_err(|e| format!("parse config failed: {e}"))
+    if let Ok(cfg) = serde_json::from_str(&raw) {
+        return Ok(cfg);
+    }
+    // One setting this version cannot read (e.g. written by a newer one) must not reset all others.
+    let saved: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&raw).map_err(|e| format!("parse config failed: {e}"))?;
+    let readable = saved
+        .into_iter()
+        .filter(|(k, v)| {
+            let single = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+            serde_json::from_value::<AppConfig>(single.into()).is_ok()
+        })
+        .collect::<serde_json::Map<_, _>>();
+    serde_json::from_value(readable.into()).map_err(|e| format!("parse config failed: {e}"))
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<PathBuf, String> {
@@ -195,13 +210,8 @@ pub fn save_config(cfg: &AppConfig) -> Result<PathBuf, String> {
 }
 
 pub fn save_config_to(cfg: &AppConfig, path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir config dir failed: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config failed: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("write config tmp failed: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename config failed: {e}"))
+    crate::project_io::write_file_atomic(path, json.as_bytes())
 }
 
 /// Path for the cached CLAP/VST3/LV2 plugin registry so startup can immediately hydrate
@@ -232,18 +242,23 @@ pub fn save_plugin_cache(plugins: &[daw_plugins::ScannedPlugin]) -> Result<PathB
 }
 
 pub fn save_plugin_cache_to(plugins: &[daw_plugins::ScannedPlugin], path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir plugin cache dir failed: {e}"))?;
-    }
     let json = serde_json::to_string(plugins).map_err(|e| format!("serialize plugin cache failed: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("write plugin cache tmp failed: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename plugin cache failed: {e}"))
+    crate::project_io::write_file_atomic(path, json.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_unreadable_setting_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"sample_rate":96000,"theme_preset":"FromTheFuture","buffer_size":256}"#).unwrap();
+        let cfg = load_config_from(&path).unwrap();
+        assert_eq!((cfg.sample_rate, cfg.buffer_size), (96_000, 256));
+        assert_eq!(cfg.theme_preset, ThemePreset::default());
+    }
 
     #[test]
     fn config_roundtrips_and_tolerates_missing_fields() {

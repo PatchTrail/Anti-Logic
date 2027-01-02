@@ -51,8 +51,8 @@ pub fn build_fade_preset(
     total_ticks: i64,
     bar_ticks: i64,
 ) -> Vec<AutomationPoint> {
-    let end = total_ticks.max(bar_ticks.max(960));
-    let fade = (bar_ticks * 4).min(end / 2).max(960);
+    let end = total_ticks.max(240);
+    let fade = (bar_ticks * 4).max(960).min(end / 2);
     match preset {
         AutoPreset::FadeIn => vec![
             AutomationPoint { tick: Tick::ZERO, value: min_val, curve: AutomationCurve::EaseOut },
@@ -121,6 +121,9 @@ impl<'a> AutomationCanvas<'a> {
     fn hit_point(&self, pos: Point, bounds: Rectangle) -> Option<usize> {
         let lane = self.lane?;
         for (i, pt) in lane.points.iter().enumerate() {
+            if pt.tick < Tick::ZERO {
+                continue; // hidden by a left trim
+            }
             let px = self.tick_to_x(pt.tick);
             let py = self.val_to_y(pt.value, bounds);
             if (pos.x - px).hypot(pos.y - py) <= 9.0 {
@@ -356,10 +359,12 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
         {
             let pts: &[AutomationPoint] = &lane.points;
             let mut curve_pts: Vec<Point> = Vec::with_capacity(pts.len() * 16 + 4);
-            let first_x = self.tick_to_x(pts[0].tick);
-            let first_y = self.val_to_y(pts[0].value, bounds);
-            curve_pts.push(Point::new(PAD_LEFT, first_y));
-            curve_pts.push(Point::new(first_x, first_y));
+            // Points hidden by a left trim sit before tick 0: start from the curve's value at the edge.
+            let edge_val = lane.evaluate(Tick::ZERO).unwrap_or(pts[0].value);
+            curve_pts.push(Point::new(PAD_LEFT, self.val_to_y(edge_val, bounds)));
+            if pts[0].tick >= Tick::ZERO {
+                curve_pts.push(Point::new(self.tick_to_x(pts[0].tick), self.val_to_y(pts[0].value, bounds)));
+            }
 
             for i in 0..pts.len().saturating_sub(1) {
                 let a = pts[i];
@@ -376,6 +381,9 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                         AutomationCurve::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
                     };
                     let px = ax + (bx - ax) * t;
+                    if px < PAD_LEFT {
+                        continue;
+                    }
                     let py = self.val_to_y(a.value + (b.value - a.value) * shaped, bounds);
                     curve_pts.push(Point::new(px, py));
                 }
@@ -402,7 +410,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             });
             frame.stroke(&line, Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(2.0));
 
-            for pt in pts {
+            for pt in pts.iter().filter(|p| p.tick >= Tick::ZERO) {
                 let px = self.tick_to_x(pt.tick);
                 let py = self.val_to_y(pt.value, bounds);
                 frame.fill(&Path::circle(Point::new(px, py), 5.0), theme::ACCENT_YELLOW);
@@ -507,6 +515,11 @@ mod tests {
         let sw = build_fade_preset(AutoPreset::Swell, -48.0, -6.0, total, bar);
         assert_eq!(sw[1].tick, Tick(26 * bar));
         assert_eq!(sw[1].value, -6.0);
+        // Short clips: fades stay inside the clip and never stack points on one tick.
+        for p in [AutoPreset::FadeIn, AutoPreset::FadeOut, AutoPreset::Swell] {
+            let pts = build_fade_preset(p, -48.0, 0.0, 480, 240);
+            assert!(pts.windows(2).all(|w| w[0].tick < w[1].tick) && pts.last().unwrap().tick <= Tick(480));
+        }
         assert!(build_fade_preset(AutoPreset::Clear, -48.0, -6.0, total, bar).is_empty());
     }
 }

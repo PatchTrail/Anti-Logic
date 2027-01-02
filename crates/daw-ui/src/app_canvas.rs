@@ -76,7 +76,11 @@ impl TaktApp {
                         t.strip.muted = false;
                         t.strip.gain_db = 0.0;
                         t.strip.pan = 0.0;
-                        t.strip.effects.clear();
+                        // Bypass rather than remove: the engine discards processors missing from a
+                        // snapshot, which would leave the effects dead after the preview.
+                        for fx in &mut t.strip.effects {
+                            fx.bypassed = true;
+                        }
                         t.automation.clear();
                         t.clips.retain(|c| c.id() == cid);
                     } else {
@@ -119,6 +123,41 @@ impl TaktApp {
         self.piano_isolate_notes = false;
         if was_iso {
             self.compile_and_send_snapshot();
+        }
+    }
+
+    /// Remove this session's recovery file. An earlier crashed session's file that the user has not
+    /// answered for yet is left alone.
+    pub(crate) fn clear_own_recovery(&self) {
+        if self.pending_recovery.is_none()
+            && let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir())
+        {
+            project_io::clear_recovery(&rec);
+        }
+    }
+
+    /// Re-validate everything that points into the project after it was replaced or the selection
+    /// jumped to a new clip, and end note isolation / raw preview so nothing stays silenced.
+    pub(crate) fn heal_selection(&mut self) {
+        self.clip_menu = None;
+        self.clip_preview_raw = false;
+        self.piano_isolate_notes = false;
+        let track = self
+            .selected_track
+            .and_then(|tid| self.project.tracks.iter().find(|t| t.id == tid))
+            .or_else(|| self.project.tracks.first());
+        self.selected_track = track.map(|t| t.id);
+        let clip = track.and_then(|t| {
+            self.selected_clip
+                .and_then(|cid| t.clips.iter().find(|c| c.id() == cid))
+                .or_else(|| t.clips.first())
+        });
+        self.selected_clip = clip.map(|c| c.id());
+        match clip {
+            Some(Clip::Midi { notes, .. }) => {
+                self.selected_notes.retain(|id| notes.iter().any(|n| n.id == *id));
+            }
+            _ => self.selected_notes.clear(),
         }
     }
 
@@ -191,6 +230,7 @@ impl TaktApp {
             let cid = self.ids.clip();
             let bar_ticks = ticks_per_bar(self.project.time_sig);
             let clip_start = Tick((tick.0 / bar_ticks) * bar_ticks);
+            let before = self.project.clone();
             if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
                 t.clips.push(Clip::Midi {
                     id: cid,
@@ -210,6 +250,9 @@ impl TaktApp {
                 });
             }
             self.selected_clip = Some(cid);
+            self.heal_selection();
+            self.commit_edit("Record MIDI Clip", before);
+            self.invalidate_timeline();
             cid
         };
         self.recording_notes.insert(pitch, (clip_id, tick, velocity));
@@ -219,7 +262,9 @@ impl TaktApp {
         let Some((cid, start_abs, velocity)) = self.recording_notes.remove(&pitch) else {
             return;
         };
-        let Some(tid) = self.selected_track else {
+        // The clip decides the track: another one may have been selected while the key was held.
+        let owner = self.project.tracks.iter().find(|t| t.clips.iter().any(|c| c.id() == cid));
+        let Some(tid) = owner.filter(|t| !t.locked).map(|t| t.id) else {
             return;
         };
         let end_abs = self.current_tick();
@@ -381,6 +426,7 @@ impl TaktApp {
                             _ => None,
                         });
                     if let Some(c) = self.find_clip_mut(track, clip) {
+                        let old_start = c.start();
                         match c {
                             Clip::Midi {
                                 start,
@@ -411,6 +457,7 @@ impl TaktApp {
                                 start,
                                 source_offset,
                                 source_length,
+                                reversed,
                                 ..
                             } => {
                                 if let Some(total) = total_frames_opt {
@@ -423,6 +470,7 @@ impl TaktApp {
                                         &tm,
                                         sr,
                                         true,
+                                        *reversed,
                                     );
                                     *start = ns;
                                     *source_offset = no;
@@ -435,6 +483,7 @@ impl TaktApp {
                                 }
                             }
                         }
+                        c.shift_automation(old_start.0 - c.start().0);
                     }
                     self.push_snapshot();
                     self.invalidate_timeline();
@@ -489,6 +538,7 @@ impl TaktApp {
                                 start,
                                 source_offset,
                                 source_length,
+                                reversed,
                                 ..
                             } => {
                                 if let Some(total) = total_frames_opt {
@@ -501,6 +551,7 @@ impl TaktApp {
                                         &tm,
                                         sr,
                                         false,
+                                        *reversed,
                                     );
                                     *start = ns;
                                     *source_offset = no;
@@ -670,16 +721,24 @@ impl TaktApp {
                         start,
                         source_offset,
                         source_length,
+                        reversed,
                         ..
                     } = c
                 {
-                    *source_offset = new_off;
+                    let old_off = std::mem::replace(source_offset, new_off);
+                    let reversed = *reversed;
                     *source_length = new_len;
                     let s0 = tm.tick_to_samples(*start, sr);
                     let len_t = Tick((tm.samples_to_tick(s0 + new_len, sr).0 - start.0).max(240));
                     let fi = c.fade_in_ticks();
                     let fo = c.fade_out_ticks();
                     c.set_fades(fi, fo, len_t);
+                    // The clip stays put here, so forward audio slides under it: move automation along.
+                    // (On reversed clips this handle cuts the tail, which leaves the start aligned.)
+                    if !reversed {
+                        let at = |off: u64| tm.samples_to_tick(s0 + off, sr).0;
+                        c.shift_automation(at(old_off) - at(new_off));
+                    }
                 }
                 self.push_snapshot();
                 self.invalidate_timeline();
@@ -699,15 +758,22 @@ impl TaktApp {
                     && let Clip::Audio {
                         start,
                         source_length,
+                        reversed,
                         ..
                     } = c
                 {
-                    *source_length = new_len;
+                    let old_len = std::mem::replace(source_length, new_len);
+                    let reversed = *reversed;
                     let s0 = tm.tick_to_samples(*start, sr);
                     let len_t = Tick((tm.samples_to_tick(s0 + new_len, sr).0 - start.0).max(240));
                     let fi = c.fade_in_ticks();
                     let fo = c.fade_out_ticks();
                     c.set_fades(fi, fo, len_t);
+                    // A reversed clip starts at the end of its window, so this cuts what is heard first.
+                    if reversed {
+                        let at = |len: u64| tm.samples_to_tick(s0 + len, sr).0;
+                        c.shift_automation(at(new_len) - at(old_len));
+                    }
                 }
                 self.push_snapshot();
                 self.invalidate_timeline();
@@ -975,6 +1041,7 @@ impl TaktApp {
                 }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     self.drag_handle = DragHandle::None;
+                    self.undo.commit_group(&self.project); // ends slider drags; no-op when none is open
                     return iced::Task::batch(
                         crate::types::TEXT_INPUT_IDS
                             .iter()
@@ -990,6 +1057,9 @@ impl TaktApp {
                 }
                 Event::Keyboard(KbEvent::KeyPressed { key, physical_key, repeat, modifiers, .. }) => {
                     self.kb_modifiers = modifiers;
+                    if self.pending_recovery.is_some() || self.close_confirm_open {
+                        return iced::Task::none(); // a modal question is open: no edits behind it
+                    }
                     if let Some(act) = self.listening_shortcut {
                         if repeat {
                             return iced::Task::none();
@@ -1160,7 +1230,9 @@ impl TaktApp {
                 }
                 Event::Window(WinEvent::Unfocused) => {
                     self.kb_modifiers = iced::keyboard::Modifiers::empty();
+                    self.undo.commit_group(&self.project); // the release may never reach us
                     self.kb.release_all();
+                    self.flush_recording_notes();
                     self.recording_notes.clear();
                     if let Some(a) = &mut self.audio {
                         a.all_notes_off();
@@ -1197,15 +1269,18 @@ impl TaktApp {
                 // Pump main-thread callbacks, timers, throttled POSIX FDs, and X11 wrapper chrome.
                 let mut need_save = false;
                 let mut show_controls = false;
+                let mut plugin_edited = false;
                 for host in self.clap_instances.values_mut() {
                     for act in host.poll_editor() {
                         match act {
                             EditorAction::SaveState => need_save = true,
                             EditorAction::ShowControls => show_controls = true,
+                            EditorAction::StateDirty => plugin_edited = true,
                             EditorAction::Closed => {}
                         }
                     }
                 }
+                self.dirty |= plugin_edited;
                 if need_save {
                     self.capture_all_clap_states();
                     self.dirty = true;
@@ -1298,9 +1373,7 @@ impl TaktApp {
                                     self.project_file = Some(saved.clone());
                                     self.app_config.push_recent(saved.clone());
                                     let _ = config::save_config(&self.app_config);
-                                    if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
-                                        project_io::clear_recovery(&rec);
-                                    }
+                                    self.clear_own_recovery();
                                     self.dirty = false;
                                     self.notice = format!("Saved self-contained {}", saved.display());
                                     if self.pending_action.is_some() {
@@ -1385,11 +1458,17 @@ impl TaktApp {
                 }
                 // Always autosave into internal app data dir (with folder/file context) so startup
                 // always detects unsaved work — including legacy folder projects — with zero stray files.
-                if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {
+                if self.dirty
+                    && self.pending_recovery.is_none()
+                    && self.last_autosave.elapsed() >= Duration::from_secs(20)
+                {
                     let dir = project_io::default_autosave_dir();
+                    // Include unsaved edits made in plugin windows.
+                    let mut recovery = self.project.clone();
+                    Self::capture_states_into(&mut recovery, &mut self.clap_instances);
                     let _ = project_io::autosave_recovery_with_context(
                         &dir,
-                        &self.project,
+                        &recovery,
                         self.project_folder.as_deref(),
                         self.project_file.as_deref(),
                     );

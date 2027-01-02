@@ -64,17 +64,27 @@ pub(crate) fn run_headless_soak(seconds: u64) -> Result<(), String> {
 }
 
 pub(crate) fn run_headless_bounce(path: &std::path::Path, out_wav: &std::path::Path) -> Result<(), String> {
-    let loaded = project_io::load_project_any(path)?;
+    let mut loaded = project_io::load_project_any(path)?;
+    let session = project_io::is_session_dir(&loaded.folder).then(|| loaded.folder.clone());
+    let result = bounce_loaded(&mut loaded, out_wav);
+    if let Some(dir) = session {
+        let _ = std::fs::remove_dir_all(dir); // private extraction of this one bounce
+    }
+    result
+}
+
+fn bounce_loaded(loaded: &mut project_io::LoadedProject, out_wav: &std::path::Path) -> Result<(), String> {
     if !loaded.missing_assets.is_empty() {
         eprintln!("Warning: missing assets: {}", loaded.missing_assets.join(", "));
     }
     let mut audio_assets = HashMap::new();
     let mut soundfonts = HashMap::new();
-    for asset in &loaded.project.assets {
+    for asset in loaded.project.assets.clone() {
         if let Some(path) = project_io::resolve_asset_path(&loaded.folder, &asset.location) {
             match asset.kind {
                 AssetKind::Audio { .. } => {
                     let dec = audio_files::decode_audio_file(&path, DEFAULT_SR)?;
+                    loaded.project.conform_audio_asset(asset.id, DEFAULT_SR, dec.buffer.len() as u64);
                     audio_assets.insert(asset.id, dec.buffer);
                 }
                 AssetKind::SoundFont => {

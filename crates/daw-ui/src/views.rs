@@ -994,11 +994,13 @@ impl TaktApp {
                         && matches!(clip, Clip::Midi { .. })
                     {
                         let drum_pads = match track.instrument.as_ref().map(|d| &d.kind) {
-                            Some(DeviceKind::DrumSampler { pads, .. }) => Some(pads.as_slice()),
+                            Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
+                                Some(if self.drum_active_bank_b { pads_b } else { pads }.as_slice())
+                            }
                             _ => None,
                         };
                         let (lo, hi) = if drum_pads.is_some() {
-                            (36, 51)
+                            if self.drum_active_bank_b { (52, 67) } else { (36, 51) }
                         } else {
                             let span = self.piano_pitch_span.clamp(12, 60);
                             (self.piano_low_pitch, (self.piano_low_pitch + span - 1).min(108))
@@ -1151,9 +1153,9 @@ impl TaktApp {
                             .into()
                     }
                 }
-                DrawerTab::Automation => {
+                DrawerTab::Automation => 'auto: {
                     let Some(tid) = self.selected_track else {
-                        return container(
+                        break 'auto container(
                             text("Select a track to edit automation.").color(theme::TEXT_MUTED),
                         )
                         .padding(16)
@@ -1198,7 +1200,7 @@ impl TaktApp {
                         AutomationScope::Track => {
                             let choices = self.automation_choices();
                             if choices.is_empty() {
-                                return container(
+                                break 'auto container(
                                     text("Select a track to edit automation.").color(theme::TEXT_MUTED),
                                 )
                                 .padding(16)
@@ -1326,7 +1328,7 @@ impl TaktApp {
                                 track_ref.and_then(|t| t.clips.iter().find(|c| c.id() == cid))
                             });
                             let Some(clip) = clip_ref else {
-                                return column![
+                                break 'auto column![
                                     controls,
                                     container(
                                         text("Select a clip on the Timeline to edit its automation and preview it without track edits.")
@@ -1396,6 +1398,7 @@ impl TaktApp {
                                 .push(text("Gain").size(10.5).color(theme::TEXT_MUTED))
                                 .push(
                                     slider(-24.0..=12.0, clip_gain.clamp(-24.0, 12.0), Message::ClipGainChanged)
+                                    .on_release(Message::Timeline(TimelineMsg::EndClipDrag))
                                         .step(0.5_f32)
                                         .width(Length::Fixed(78.0))
                                         .style(theme::slider_style(theme::ACCENT_YELLOW)),
@@ -2378,8 +2381,8 @@ impl TaktApp {
                 .map(|t| theme::track_color(t.color_index))
                 .unwrap_or(theme::ACCENT_BLUE);
             let drum_labels = sel_track.and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
-                Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
-                    let bp = if self.effective_drum_bank_b() { pads_b } else { pads };
+                Some(DeviceKind::DrumSampler { pads, .. }) => {
+                    let bp = pads; // these keys always play notes 36-51, i.e. Bank A
                     let mut v = vec![String::new(); 16];
                     for p in bp {
                         if (p.index as usize) < 16 {

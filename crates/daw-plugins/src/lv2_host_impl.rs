@@ -691,6 +691,9 @@ mod linux {
         }
 
         fn set_input(&self, port_index: u32, value: f32) {
+            if !value.is_finite() {
+                return; // NaN would be saved as `null` and make the whole state unreadable
+            }
             if let Some(&idx) = self.port_to_ctrl.get(&port_index) {
                 let meta = &self.metas[idx];
                 if meta.is_input {
@@ -1023,6 +1026,9 @@ mod linux {
             if self.midi_len < MIDI_QUEUE_CAP {
                 self.midi_q[self.midi_len] = (msg, len);
                 self.midi_len += 1;
+            } else if matches!(msg[0] & 0xF0, 0x80 | 0xB0) {
+                // Losing a note-off would leave a note hanging: release everything instead.
+                self.midi_q[MIDI_QUEUE_CAP - 1] = ([0xB0, 123, 0], 3);
             }
         }
     }
@@ -1248,8 +1254,10 @@ mod linux {
             let beat_unit = ts_den.max(1) as i32;
             let sec = sample_pos as f64 / sample_rate.max(1.0);
             let total_beats = sec * tempo_bpm.max(20.0) / 60.0;
-            let bar = (total_beats / beats_per_bar as f64).floor() as i64;
-            let bar_beat = (total_beats - bar as f64 * beats_per_bar as f64) as f32;
+            // `total_beats` counts quarter notes; bars and `barBeat` count the signature's own beats.
+            let sig_beats = total_beats * beat_unit as f64 / 4.0;
+            let bar = (sig_beats / beats_per_bar as f64).floor() as i64;
+            let bar_beat = (sig_beats - bar as f64 * beats_per_bar as f64) as f32;
             let speed = if is_playing { 1.0f32 } else { 0.0f32 };
 
             unsafe {

@@ -274,8 +274,8 @@ impl X11WrapperWindow {
         let (controls, save, pin, close) = wrapper_buttons(self.width);
         let max_chars = ((controls.x - 22).max(16) / 6) as usize;
         let mut title = self.track_label.clone();
-        if title.len() > max_chars && max_chars > 3 {
-            title.truncate(max_chars - 3);
+        if title.chars().count() > max_chars && max_chars > 3 {
+            title = title.chars().take(max_chars - 3).collect();
             title.push_str("...");
         }
         label(14, 23, WRAPPER_TEXT, WRAPPER_BG, &title);

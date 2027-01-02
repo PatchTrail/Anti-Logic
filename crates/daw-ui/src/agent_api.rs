@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 
 const MAX_AGENT_REQUESTS_PER_TICK: usize = 16;
 
+/// Upper bound for ticks accepted over the API (~1M bars), keeping tick and sample math far from overflow.
+const MAX_AGENT_TICK: i64 = 1 << 32;
+
 impl TaktApp {
     /// Start or stop the localhost bridge to match `self.app_config` (or explicit CLI override).
     pub(crate) fn sync_agent_bridge(&mut self) {
@@ -327,11 +330,14 @@ impl TaktApp {
                 let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(self.project.loop_enabled);
                 let before = self.project.clone();
                 self.project.loop_enabled = enabled;
+                let old_len = (self.project.loop_end.0 - self.project.loop_start.0).max(1);
                 if let Some(s) = body.get("start").and_then(Value::as_i64) {
-                    self.project.loop_start = Tick(s.max(0));
+                    self.project.loop_start = Tick(s.clamp(0, MAX_AGENT_TICK));
                 }
                 if let Some(e) = body.get("end").and_then(Value::as_i64) {
-                    self.project.loop_end = Tick(e.max(self.project.loop_start.0 + 1));
+                    self.project.loop_end = Tick(e.min(MAX_AGENT_TICK).max(self.project.loop_start.0 + 1));
+                } else if self.project.loop_end <= self.project.loop_start {
+                    self.project.loop_end = Tick(self.project.loop_start.0 + old_len);
                 }
                 self.commit_edit("Set Loop", before);
             }
@@ -406,6 +412,7 @@ impl TaktApp {
         }
         self.sync_drafts();
         self.commit_edit("Agent Mix", before);
+        self.invalidate_timeline();
         (200, json!({ "ok": true, "track_id": tid.0 }))
     }
 
@@ -418,6 +425,15 @@ impl TaktApp {
         };
         if self.is_track_locked(tid) {
             return (423, json!({ "error": "Track is locked" }));
+        }
+        let Some(track) = self.project.tracks.iter().find(|t| t.id == tid) else {
+            return (404, json!({ "error": "Track not found" }));
+        };
+        if !matches!(track.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. })) {
+            return (400, json!({ "error": "Target track is not a DrumSampler track" }));
+        }
+        if !kit_library::discover_drum_kits().iter().any(|k| k.id == kit_id) {
+            return (400, json!({ "error": format!("Unknown kit_id '{kit_id}'") }));
         }
         let bank_b = matches!(body.get("bank").and_then(Value::as_str), Some("B" | "b"));
         self.selected_track = Some(tid);
@@ -494,6 +510,9 @@ impl TaktApp {
             "tune" | "pitch_correct" | "autotune" => EffectParams::default_pitch_correct(),
             _ => return (400, json!({ "error": format!("Unknown effect kind '{kind}'") })),
         };
+        if !self.project.tracks.iter().any(|t| t.id == tid) {
+            return (404, json!({ "error": "Track not found" }));
+        }
         self.selected_track = Some(tid);
         let _ = self.update(Message::AddBuiltinEffect(params));
         let dev_id = self
@@ -513,7 +532,13 @@ impl TaktApp {
         if self.track_of_device(did).is_some_and(|tid| self.is_track_locked(tid)) {
             return (423, json!({ "error": "Track is locked" }));
         }
-        let _ = self.update(Message::ToggleEffectBypass(did));
+        if self.project.master.effects.iter().any(|d| d.id == did) {
+            let _ = self.update(Message::ToggleMasterEffectBypass(did));
+        } else if self.track_of_device(did).is_some() {
+            let _ = self.update(Message::ToggleEffectBypass(did));
+        } else {
+            return (404, json!({ "error": "Device not found" }));
+        }
         (200, json!({ "ok": true, "device_id": did.0 }))
     }
 
@@ -521,24 +546,34 @@ impl TaktApp {
         let Some(did) = body.get("device_id").and_then(Value::as_u64).map(DeviceId) else {
             return (400, json!({ "error": "Missing numeric 'device_id'" }));
         };
-        let Some(pid) = body.get("param_id").and_then(Value::as_u64) else {
-            return (400, json!({ "error": "Missing numeric 'param_id'" }));
+        let Some(pid) = body.get("param_id").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()) else {
+            return (400, json!({ "error": "Missing or out-of-range numeric 'param_id'" }));
         };
         let Some(val) = body.get("value").and_then(Value::as_f64) else {
             return (400, json!({ "error": "Missing numeric 'value'" }));
         };
         let on_master = self.project.master.effects.iter().any(|d| d.id == did);
+        if !on_master && self.track_of_device(did).is_none() {
+            return (404, json!({ "error": "Device not found" }));
+        }
         if !on_master && self.track_of_device(did).is_some_and(|tid| self.is_track_locked(tid)) {
             return (423, json!({ "error": "Track is locked" }));
         }
-        let before = self.project.clone();
-        let msg = if on_master {
-            Message::MasterEffectParamChanged(did, pid as u32, val as f32)
+        let is_plugin = self
+            .project
+            .devices()
+            .any(|d| d.id == did && matches!(d.kind, DeviceKind::Clap { .. }));
+        self.undo.begin_group("Agent FX Param", &self.project);
+        let msg = if is_plugin {
+            Message::ClapParamChanged(did, pid, val as f32)
+        } else if on_master {
+            Message::MasterEffectParamChanged(did, pid, val as f32)
         } else {
-            Message::EffectParamChanged(did, pid as u32, val as f32)
+            Message::EffectParamChanged(did, pid, val as f32)
         };
         let _ = self.update(msg);
-        self.commit_edit("Agent FX Param", before);
+        self.undo.commit_group(&self.project);
+        self.push_snapshot();
         (200, json!({ "ok": true, "device_id": did.0, "param_id": pid, "value": val, "master": on_master }))
     }
 
@@ -568,15 +603,24 @@ impl TaktApp {
             return (400, json!({ "error": "Track has no instrument" }));
         };
         let dev_id = inst.id;
-        let DeviceKind::Clap { ref plugin_id, ref mut state, .. } = inst.kind else {
+        let DeviceKind::Clap { ref plugin_id, ref mut state, ref mut param_values, .. } = inst.kind else {
             return (400, json!({ "error": "Track instrument is not an external plugin" }));
         };
         if plugin_id != "org.surge-synth-team.surge-xt" {
             return (400, json!({ "error": format!("Expected Surge XT, got {plugin_id}") }));
         }
         *state = chunk;
-        self.clap_instances.remove(&dev_id);
+        param_values.clear();
+        let previous = self.clap_instances.remove(&dev_id);
         let restored = self.rehydrate_missing_clap_devices();
+        if self.audio.is_some() && !self.clap_instances.contains_key(&dev_id) {
+            // The plugin refused to load: keep the patch that is still playing.
+            self.project = before;
+            if let Some(host) = previous {
+                self.clap_instances.insert(dev_id, host);
+            }
+            return (500, json!({ "error": "Surge XT could not be loaded with this patch — nothing was changed" }));
+        }
         self.commit_edit("Load FXP Patch", before);
         (200, json!({ "ok": true, "track_id": tid.0, "bytes": raw.len() - pos, "restored": restored }))
     }
@@ -608,16 +652,16 @@ impl TaktApp {
         match op {
             "clear" => notes.clear(),
             "add" | "replace" => {
-                if op == "replace" {
-                    notes.clear();
-                }
                 let Some(arr) = body.get("notes").and_then(Value::as_array) else {
                     return (400, json!({ "error": "Missing 'notes' array" }));
                 };
+                if op == "replace" {
+                    notes.clear();
+                }
                 for item in arr {
                     let pitch = item.get("pitch").and_then(Value::as_u64).unwrap_or(60).min(127) as u8;
-                    let start = item.get("start").and_then(Value::as_i64).unwrap_or(0).max(0);
-                    let length = item.get("length").and_then(Value::as_i64).unwrap_or(480).max(1);
+                    let start = item.get("start").and_then(Value::as_i64).unwrap_or(0).clamp(0, MAX_AGENT_TICK);
+                    let length = item.get("length").and_then(Value::as_i64).unwrap_or(480).clamp(1, MAX_AGENT_TICK);
                     let vel = item.get("velocity").and_then(Value::as_u64).unwrap_or(100).clamp(1, 127) as u8;
                     notes.push(MidiNote {
                         id: self.ids.note(),
@@ -651,7 +695,7 @@ impl TaktApp {
             Ok(saved_path) => {
                 self.project_file = Some(saved_path.clone());
                 self.dirty = false;
-                let _ = project_io::clear_recovery(&project_io::default_autosave_dir());
+                self.clear_own_recovery();
                 (200, json!({ "ok": true, "path": saved_path.display().to_string() }))
             }
             Err(e) => (500, json!({ "error": e })),
@@ -662,7 +706,9 @@ impl TaktApp {
         let Some(path) = body.get("path").and_then(Value::as_str) else {
             return (400, json!({ "error": "Missing 'path'" }));
         };
-        self.load_folder(std::path::Path::new(path));
+        if !self.load_folder(std::path::Path::new(path)) {
+            return (400, json!({ "error": self.notice.clone() }));
+        }
         (200, json!({ "ok": true, "project": self.project.name }))
     }
 

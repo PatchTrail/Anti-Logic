@@ -50,7 +50,10 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
     let mut total_notes = 0usize;
     for (idx, tr) in project.tracks.iter().enumerate() {
         let mut evs: Vec<(u64, TrackEventKind<'_>)> = Vec::new();
-        let ch = u4::new((idx % 16) as u8);
+        // Channel 10 (index 9) is percussion in General MIDI: drums only.
+        let is_drums = matches!(tr.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::DrumSampler { .. }));
+        let melodic = (idx % 15) as u8;
+        let ch = u4::new(if is_drums { 9 } else { melodic + u8::from(melodic >= 9) });
         evs.push((
             0,
             TrackEventKind::Meta(MetaMessage::TrackName(name_bufs[idx].as_slice())),
@@ -130,7 +133,7 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
     if let Some(parent) = out_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(out_path, buf).map_err(|e| format!("MIDI write failed: {e}"))?;
+    crate::project_io::write_file_atomic(out_path, &buf).map_err(|e| format!("MIDI write failed: {e}"))?;
     Ok(total_notes)
 }
 

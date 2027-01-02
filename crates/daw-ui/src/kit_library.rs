@@ -168,6 +168,10 @@ pub fn discover_drum_kits() -> Vec<DrumKitEntry> {
                 && let Ok(raw) = std::fs::read_to_string(&manifest_path)
                 && let Ok(m) = serde_json::from_str::<KitManifest>(&raw)
                 && !kits.iter().any(|k| k.id == m.id)
+                // Paths outside the kit folder would make any project using the kit unsaveable.
+                && !m.id.is_empty()
+                && !m.id.contains('/')
+                && m.pads.iter().all(|p| daw_core::is_safe_bundled_key(&format!("kit:{}/{}", m.id, p.file)))
             {
                 let pads = m
                     .pads

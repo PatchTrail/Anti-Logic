@@ -70,13 +70,55 @@ pub struct WaveformEditorCanvas<'a> {
 }
 
 impl<'a> WaveformEditorCanvas<'a> {
+    /// Window start as drawn. Reversed clips show the whole file mirrored, like the timeline does, so
+    /// the left bracket is always what is heard first.
+    fn view_offset(&self) -> u64 {
+        if self.reversed {
+            self.total_frames.saturating_sub(self.source_offset + self.source_length)
+        } else {
+            self.source_offset
+        }
+    }
+
+    fn trim_left_msg(&self, frame: u64) -> WaveformMsg {
+        let min_len = 256u64.min(self.total_frames);
+        let end = (self.view_offset() + self.source_length).min(self.total_frames);
+        let new_off = frame.min(end.saturating_sub(min_len));
+        let new_len = end.saturating_sub(new_off).max(min_len);
+        self.trim_msg(new_off, new_len, !self.reversed)
+    }
+
+    fn trim_right_msg(&self, frame: u64) -> WaveformMsg {
+        let min_len = 256u64.min(self.total_frames);
+        let start = self.view_offset();
+        let lo = start.saturating_add(min_len).min(self.total_frames);
+        let new_len = frame.clamp(lo, self.total_frames).saturating_sub(start).max(1);
+        self.trim_msg(start, new_len, self.reversed)
+    }
+
+    /// Translate a drawn window back to source frames; `moves_source_start` picks the edge that moved.
+    fn trim_msg(&self, view_off: u64, source_length: u64, moves_source_start: bool) -> WaveformMsg {
+        let (track, clip) = (self.track_id, self.clip_id);
+        if moves_source_start {
+            let source_offset = if self.reversed {
+                self.total_frames.saturating_sub(view_off + source_length)
+            } else {
+                view_off
+            };
+            WaveformMsg::TrimLeft { track, clip, source_offset, source_length }
+        } else {
+            WaveformMsg::TrimRight { track, clip, source_length }
+        }
+    }
+
     fn region_rect(&self, bounds: Rectangle) -> (f32, f32, f32, f32) {
         let plot_w = (bounds.width - PAD_H * 2.0).max(20.0);
         let y_top = PAD_V;
         let y_bot = (bounds.height - PAD_V).max(y_top + 24.0);
         let total = self.total_frames.max(1) as f32;
-        let rx0 = PAD_H + (self.source_offset as f32 / total) * plot_w;
-        let rx1 = PAD_H + ((self.source_offset + self.source_length) as f32 / total) * plot_w;
+        let off = self.view_offset();
+        let rx0 = PAD_H + (off as f32 / total) * plot_w;
+        let rx1 = PAD_H + ((off + self.source_length) as f32 / total) * plot_w;
         (rx0.clamp(PAD_H, PAD_H + plot_w), rx1.clamp(PAD_H, PAD_H + plot_w), y_top, y_bot)
     }
 
@@ -133,32 +175,17 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
                 }
                 let pos = cursor.position_from(bounds.position())?;
                 let (_rx0, _rx1, y_top, y_bot) = self.region_rect(bounds);
-                let min_len = 256u64.min(self.total_frames);
                 match state.drag {
                     WaveDrag::LeftTrim => {
-                        let end = (self.source_offset + self.source_length).min(self.total_frames);
-                        let new_off = self.x_to_frame(pos.x, bounds).min(end.saturating_sub(min_len));
-                        let new_len = end.saturating_sub(new_off).max(min_len);
-                        return Some(Action::publish(WaveformMsg::TrimLeft {
-                            track: self.track_id,
-                            clip: self.clip_id,
-                            source_offset: new_off,
-                            source_length: new_len,
-                        }));
+                        return Some(Action::publish(self.trim_left_msg(self.x_to_frame(pos.x, bounds))));
                     }
                     WaveDrag::RightTrim => {
-                        let new_end = self
-                            .x_to_frame(pos.x, bounds)
-                            .clamp(self.source_offset.saturating_add(min_len), self.total_frames);
-                        return Some(Action::publish(WaveformMsg::TrimRight {
-                            track: self.track_id,
-                            clip: self.clip_id,
-                            source_length: new_end.saturating_sub(self.source_offset),
-                        }));
+                        return Some(Action::publish(self.trim_right_msg(self.x_to_frame(pos.x, bounds))));
                     }
                     WaveDrag::Slip { grab_x, start_offset } => {
                         let plot_w = (bounds.width - PAD_H * 2.0).max(20.0);
-                        let delta_frames = ((pos.x - grab_x) / plot_w * self.total_frames as f32).round() as i64;
+                        let dir = if self.reversed { -1.0 } else { 1.0 };
+                        let delta_frames = (dir * (pos.x - grab_x) / plot_w * self.total_frames as f32).round() as i64;
                         let max_off = self.total_frames.saturating_sub(self.source_length) as i64;
                         let new_off = (start_offset as i64 + delta_frames).clamp(0, max_off) as u64;
                         return Some(Action::publish(WaveformMsg::Slip {
@@ -244,18 +271,14 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
         {
             let gain_lin = db_to_linear(self.gain_db).clamp(0.0, 2.5);
             let cols = plot_w as usize;
-            let active_end = self.source_offset + self.source_length;
+            let active_start = self.view_offset();
+            let active_end = active_start + self.source_length;
             for c in (0..cols).step_by(2) {
                 let px = PAD_H + c as f32;
                 let frac = (c as f32 / plot_w).clamp(0.0, 1.0);
                 let raw_frame = frac * self.total_frames as f32;
-                let in_active = raw_frame >= self.source_offset as f32 && raw_frame <= active_end as f32;
-                let sample_frame = if in_active && self.reversed && self.source_length > 0 {
-                    let rel = raw_frame - self.source_offset as f32;
-                    self.source_offset as f32 + (self.source_length as f32 - rel)
-                } else {
-                    raw_frame
-                };
+                let in_active = raw_frame >= active_start as f32 && raw_frame <= active_end as f32;
+                let sample_frame = if self.reversed { self.total_frames as f32 - raw_frame } else { raw_frame };
                 let bi = (sample_frame as usize / pk.samples_per_bucket.max(1)).min(pk.buckets.len() - 1);
                 let (mn, mx) = pk.buckets[bi];
                 let scale = if in_active { gain_lin } else { 1.0 };
@@ -376,6 +399,30 @@ impl<'a> canvas::Program<WaveformMsg> for WaveformEditorCanvas<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn editor(source_offset: u64, source_length: u64, reversed: bool) -> WaveformEditorCanvas<'static> {
+        WaveformEditorCanvas {
+            track_id: TrackId(1), clip_id: ClipId(2), peaks: None, total_frames: 10_000,
+            source_offset, source_length, gain_db: 0.0, reversed, fade_in_frac: 0.0, fade_out_frac: 0.0,
+            playhead_frac: None, sample_rate: 48_000, accent: Color::WHITE, locked: false,
+        }
+    }
+
+    #[test]
+    fn trims_cut_the_side_that_is_dragged() {
+        // Forward: left bracket moves the source start, right bracket the length.
+        assert!(matches!(editor(1_000, 4_000, false).trim_left_msg(2_000),
+            WaveformMsg::TrimLeft { source_offset: 2_000, source_length: 3_000, .. }));
+        assert!(matches!(editor(1_000, 4_000, false).trim_right_msg(4_000),
+            WaveformMsg::TrimRight { source_length: 3_000, .. }));
+        // Reversed: drawn window is 5000..9000 and the left bracket is the END of the source window.
+        assert!(matches!(editor(1_000, 4_000, true).trim_left_msg(6_000),
+            WaveformMsg::TrimRight { source_length: 3_000, .. }));
+        assert!(matches!(editor(1_000, 4_000, true).trim_right_msg(8_000),
+            WaveformMsg::TrimLeft { source_offset: 2_000, source_length: 3_000, .. }));
+        // Window at the very end of the file, shorter than the minimum: must not panic.
+        let _ = editor(9_900, 100, false).trim_right_msg(9_950);
+    }
 
     #[test]
     fn gain_line_roundtrips_cleanly() {

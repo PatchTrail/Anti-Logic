@@ -66,6 +66,22 @@ pub(crate) fn prepare_and_write_mic_take(
     })
 }
 
+/// First take number after `last` whose file neither exists nor is used by the project, so
+/// recording into a reopened song never overwrites an earlier take.
+pub(crate) fn next_take_number(session_dir: &std::path::Path, assets: &[Asset], last: u32) -> u32 {
+    let mut n = last + 1;
+    loop {
+        let rel = format!("assets/mic-take-{n}.wav");
+        let used = assets
+            .iter()
+            .any(|a| matches!(&a.location, AssetLocation::Project { path } if *path == rel));
+        if !used && !session_dir.join(&rel).exists() {
+            return n;
+        }
+        n += 1;
+    }
+}
+
 /// Compute `(aligned_start_tick, source_offset_frames, source_length_frames)` for a recorded
 /// mic take after applying user-configured `offset_ms` latency compensation (`-100..=+100 ms`).
 pub(crate) fn align_mic_take_timing(
@@ -332,7 +348,10 @@ impl TaktApp {
             {
                 app.project.tracks.remove(pos);
                 app.selected_track = app.project.tracks.last().map(|t| t.id);
+                app.undo.discard_last("Add Mic Audio Track");
+                app.heal_selection();
                 app.sync_drafts();
+                app.compile_and_send_snapshot();
                 app.invalidate_timeline();
             }
         };
@@ -353,7 +372,7 @@ impl TaktApp {
             }
         }
         let session_dir = self.project_folder.clone().unwrap();
-        let take_num = self.mic_take_counter + 1;
+        let take_num = next_take_number(&session_dir, &self.project.assets, self.mic_take_counter);
         let prepared = match prepare_and_write_mic_take(
             &session_dir,
             take_num,
@@ -376,11 +395,28 @@ impl TaktApp {
         let cid = self.ids.clip();
         let target_tid = self
             .mic_rec_target_track
-            .filter(|id| self.project.tracks.iter().any(|t| t.id == *id))
-            .or_else(|| self.project.tracks.last().map(|t| t.id));
-        let Some(tid) = target_tid else {
-            return;
-        };
+            .filter(|id| {
+                self.project
+                    .tracks
+                    .iter()
+                    .any(|t| t.id == *id && t.instrument.is_none() && !t.locked)
+            });
+        // Track deleted or locked while recording: keep the take on a new track of its own.
+        let tid = target_tid.unwrap_or_else(|| {
+            let tid = self.ids.track();
+            self.project.tracks.push(Track {
+                id: tid,
+                name: format!("Mic Vocal {take_num}"),
+                strip: daw_core::ChannelStrip::default(),
+                solo: false,
+                instrument: None,
+                clips: Vec::new(),
+                automation: Vec::new(),
+                color_index: (self.project.tracks.len() % 8) as u8,
+                locked: false,
+            });
+            tid
+        });
 
         self.project.assets.push(Asset {
             id: aid,
@@ -422,6 +458,7 @@ impl TaktApp {
         }
         self.selected_track = Some(tid);
         self.selected_clip = Some(cid);
+        self.heal_selection();
         self.sync_drafts();
         self.commit_edit("Record Mic Audio", before);
         self.invalidate_timeline();
@@ -564,6 +601,20 @@ pub(crate) fn render_mic_bar<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn take_numbers_never_reuse_existing_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+        assert_eq!(next_take_number(dir.path(), &[], 0), 1);
+        std::fs::write(dir.path().join("assets/mic-take-1.wav"), b"x").unwrap();
+        let referenced = Asset {
+            id: daw_core::AssetId(1),
+            location: AssetLocation::Project { path: "assets/mic-take-2.wav".into() },
+            kind: AssetKind::Audio { sample_rate: 48_000, frames: 1 },
+        };
+        assert_eq!(next_take_number(dir.path(), &[referenced], 0), 3);
+    }
 
     #[test]
     fn prepare_and_write_mic_take_resamples_and_roundtrips_wav() {

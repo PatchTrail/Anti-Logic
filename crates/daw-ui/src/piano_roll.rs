@@ -653,7 +653,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             );
 
             if let Some(pads) = self.drum_pads {
-                let target_idx = (p - 36).clamp(0, 15) as u8;
+                let target_idx = (p - self.low_pitch).clamp(0, 15) as u8;
                 let lbl = pads
                     .iter()
                     .find(|pad| pad.index == target_idx)

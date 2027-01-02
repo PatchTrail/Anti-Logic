@@ -134,14 +134,18 @@ pub fn discover_lv2_bundles(paths: &[PathBuf]) -> Vec<PathBuf> {
 fn discover_by_ext(paths: &[PathBuf], ext: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in paths {
-        walk_dir(root, ext, &mut out);
+        walk_dir(root, ext, &mut out, &mut std::collections::HashSet::new());
     }
     out.sort();
     out.dedup();
     out
 }
 
-fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>, seen: &mut std::collections::HashSet<PathBuf>) {
+    // Symlinked folders are followed once each, so a link cycle cannot recurse forever.
+    if !std::fs::canonicalize(dir).is_ok_and(|real| seen.insert(real)) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -150,7 +154,7 @@ fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         if path.extension().and_then(|e| e.to_str()) == Some(ext) {
             out.push(path);
         } else if path.is_dir() {
-            walk_dir(&path, ext, out);
+            walk_dir(&path, ext, out, seen);
         }
     }
 }
@@ -232,6 +236,53 @@ fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String
     }])
 }
 
+/// Run `daw-scan` on one bundle, killing it if the plugin hangs while loading.
+fn run_scanner(scanner_bin: &Path, bundle: &Path) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    let mut child = Command::new(scanner_bin)
+        .arg(bundle)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let pipe = child.stdout.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "plugin hung while loading"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let stdout = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr: Vec::new() })
+}
+
+/// The scanner prints its JSON as the last line; plugins may print their own text before it.
+fn parse_scan_output(stdout: &[u8]) -> Result<Vec<ScannedPlugin>, serde_json::Error> {
+    serde_json::from_slice(stdout).or_else(|err| {
+        stdout
+            .split(|&b| b == b'\n')
+            .rev()
+            .find(|l| l.starts_with(b"["))
+            .and_then(|l| serde_json::from_slice(l).ok())
+            .ok_or(err)
+    })
+}
+
 /// Scan every discovered `.clap`, `.vst3`, and `.lv2` bundle in isolated `daw-scan` child processes.
 pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<String>) {
     scan_all_out_of_process_with_paths(scanner_bin, &[], &[], &[])
@@ -259,14 +310,9 @@ pub fn scan_all_out_of_process_with_paths(
     let mut failures = Vec::new();
 
     for bundle in bundles {
-        match Command::new(scanner_bin)
-            .arg(&bundle)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
+        match run_scanner(scanner_bin, &bundle) {
             Ok(out) if out.status.success() => {
-                match serde_json::from_slice::<Vec<ScannedPlugin>>(&out.stdout) {
+                match parse_scan_output(&out.stdout) {
                     Ok(mut list) => found.append(&mut list),
                     Err(e) => failures.push(format!("{}: bad JSON ({e})", bundle.display())),
                 }

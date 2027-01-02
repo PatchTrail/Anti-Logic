@@ -318,7 +318,8 @@ impl SubtractiveSynth {
                         }
                     }
                     EnvStage::Decay | EnvStage::Sustain | EnvStage::Release => {
-                        v.fenv *= 1.0 - (fdec_step * 3.0).min(0.99);
+                        // Flushed far below audibility: denormals are slow on some CPUs.
+                        v.fenv = crate::smoothing::flush_denormal(v.fenv * (1.0 - (fdec_step * 3.0).min(0.99)));
                     }
                     EnvStage::Idle => v.fenv = 0.0,
                 }

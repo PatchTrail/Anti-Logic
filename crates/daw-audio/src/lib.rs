@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Instant;
 
-const CMD_QUEUE_CAP: usize = 512;
+const CMD_QUEUE_CAP: usize = 4096;
 const TELEMETRY_QUEUE_CAP: usize = 128;
-const RETIRED_QUEUE_CAP: usize = 128;
+/// Larger than the command queue plus every device slot, so the audio thread never has to free memory.
+const RETIRED_QUEUE_CAP: usize = CMD_QUEUE_CAP + 512;
 
 #[derive(Debug, Clone)]
 pub struct AudioBackendInfo {
@@ -87,7 +88,32 @@ fn try_elevate_thread_sched_fifo(priority: i32) {
 fn try_elevate_thread_sched_fifo(_priority: i32) {}
 
 impl AudioHost {
+    /// Open the default output at `preferred_sample_rate`, or at the device's own rate when it
+    /// refuses that one. Check `info().sample_rate` for the rate actually in use.
     pub fn start(
+        preferred_sample_rate: u32,
+        buffer_frames: u32,
+        initial_snapshot: Arc<ArrangementSnapshot>,
+    ) -> Result<Self, String> {
+        Self::start_at(preferred_sample_rate, buffer_frames, initial_snapshot.clone()).or_else(|err| {
+            match Self::default_output_rate() {
+                Some(rate) if rate != preferred_sample_rate => {
+                    Self::start_at(rate, buffer_frames, initial_snapshot).map_err(|_| err)
+                }
+                _ => Err(err),
+            }
+        })
+    }
+
+    fn default_output_rate() -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
+        #[cfg(not(target_os = "linux"))]
+        let host = cpal::default_host();
+        Some(host.default_output_device()?.default_output_config().ok()?.sample_rate())
+    }
+
+    fn start_at(
         preferred_sample_rate: u32,
         buffer_frames: u32,
         initial_snapshot: Arc<ArrangementSnapshot>,
@@ -134,6 +160,7 @@ impl AudioHost {
             Some(retired_tx),
         );
         let monitor_ring = Arc::new(MonitorRing::new());
+        monitor_ring.set_sample_rate(sample_rate);
         engine.set_monitor_ring(monitor_ring.clone());
         engine.set_snapshot_direct(initial_snapshot);
 
@@ -280,8 +307,9 @@ impl AudioHost {
     }
 
     pub fn all_notes_off(&mut self) {
-        self.all_notes_off_flag.store(true, Ordering::Release);
-        let _ = self.cmd_tx.push(EngineCommand::AllNotesOff);
+        if self.cmd_tx.push(EngineCommand::AllNotesOff).is_err() {
+            self.all_notes_off_flag.store(true, Ordering::Release);
+        }
     }
 
     /// Drain all pending telemetry messages and return the newest one (meters are drop-safe).

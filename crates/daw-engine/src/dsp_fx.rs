@@ -539,11 +539,14 @@ impl BuiltinEffectDsp {
             Self::Compressor { thresh_db, ratio, attack_ms, release_ms, makeup, env_db } => {
                 let atk = (-1.0 / (attack_ms.max(0.5) * 0.001 * sample_rate)).exp();
                 let rel = (-1.0 / (release_ms.max(10.0) * 0.001 * sample_rate)).exp();
+                if !env_db.is_finite() {
+                    *env_db = -96.0;
+                }
                 for (l, r) in left.iter_mut().zip(right.iter_mut()) {
                     let th = thresh_db.next();
                     let rt = ratio.next().max(1.0);
                     let mk = makeup.next();
-                    let det = l.abs().max(r.abs()).max(1e-6);
+                    let det = l.abs().max(r.abs()).clamp(1e-6, 1e6);
                     let det_db = 20.0 * det.log10();
                     if det_db > *env_db {
                         *env_db = atk * (*env_db - det_db) + det_db;

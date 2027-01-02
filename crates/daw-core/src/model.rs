@@ -293,6 +293,47 @@ impl Project {
     }
 
     /// Total project duration in ticks (at least 4 bars or end of latest clip / loop).
+    /// Every device in the project, read-only (see `devices_mut`).
+    pub fn devices(&self) -> impl Iterator<Item = &Device> {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.instrument.iter().chain(t.strip.effects.iter()))
+            .chain(self.master.effects.iter())
+    }
+
+    /// Every device in the project: instruments, track inserts and master inserts.
+    pub fn devices_mut(&mut self) -> impl Iterator<Item = &mut Device> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|t| t.instrument.iter_mut().chain(t.strip.effects.iter_mut()))
+            .chain(self.master.effects.iter_mut())
+    }
+
+    /// Convert an audio asset and every clip using it to `new_sr` frames, after its samples were
+    /// resampled to `new_frames` on load. No-op when the asset is already stored at that rate.
+    pub fn conform_audio_asset(&mut self, asset_id: AssetId, new_sr: u32, new_frames: u64) {
+        let Some(asset) = self.assets.iter_mut().find(|a| a.id == asset_id) else {
+            return;
+        };
+        let AssetKind::Audio { sample_rate, frames } = &mut asset.kind else {
+            return;
+        };
+        if *sample_rate == new_sr || *sample_rate == 0 || new_sr == 0 {
+            return;
+        }
+        let ratio = new_sr as f64 / *sample_rate as f64;
+        *sample_rate = new_sr;
+        *frames = new_frames;
+        for clip in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+            if let Clip::Audio { asset, source_offset, source_length, .. } = clip
+                && *asset == asset_id
+            {
+                *source_offset = ((*source_offset as f64 * ratio).round() as u64).min(new_frames);
+                *source_length = ((*source_length as f64 * ratio).round() as u64).max(1);
+            }
+        }
+    }
+
     pub fn end_tick(&self, tempo_map: &TempoMap, sample_rate: u32) -> Tick {
         let mut max_tick = Tick(crate::time::ticks_per_bar(self.time_sig) * 4);
         if self.loop_enabled && self.loop_end > max_tick {
@@ -1030,6 +1071,18 @@ impl Clip {
         }
     }
 
+    /// Shift every clip-local automation point by `delta` ticks (used when the clip's left edge moves).
+    /// Points that land before the clip start keep negative ticks: they still shape the curve at the
+    /// edge, and extending the clip again brings them back.
+    pub fn shift_automation(&mut self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        for pt in self.automation_mut().iter_mut().flat_map(|l| l.points.iter_mut()) {
+            pt.tick = Tick(pt.tick.0.saturating_add(delta));
+        }
+    }
+
     pub fn is_reversed(&self) -> bool {
         match self {
             Self::Audio { reversed, .. } => *reversed,
@@ -1242,6 +1295,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn conform_audio_asset_rescales_clips_once() {
+        let mut p = Project::new_starter();
+        let aid = AssetId(777);
+        p.assets.push(Asset {
+            id: aid,
+            location: AssetLocation::Project { path: "assets/a.wav".into() },
+            kind: AssetKind::Audio { sample_rate: 48_000, frames: 48_000 },
+        });
+        p.tracks[0].clips = vec![Clip::Audio {
+            id: ClipId(778), name: "a".into(), start: Tick::ZERO, asset: aid,
+            source_offset: 12_000, source_length: 24_000,
+            fade_in_ticks: Tick::ZERO, fade_out_ticks: Tick::ZERO,
+            fade_in_curve: AutomationCurve::Linear, fade_out_curve: AutomationCurve::Linear,
+            loop_enabled: false, gain_db: 0.0, automation: Vec::new(), reversed: false,
+        }];
+        let window = |p: &Project| match &p.tracks[0].clips[0] {
+            Clip::Audio { source_offset, source_length, .. } => (*source_offset, *source_length),
+            _ => unreachable!(),
+        };
+        p.conform_audio_asset(aid, 48_000, 48_000);
+        assert_eq!(window(&p), (12_000, 24_000)); // same rate: untouched
+        for _ in 0..2 {
+            p.conform_audio_asset(aid, 96_000, 96_000); // second call is a no-op
+            assert_eq!(window(&p), (24_000, 48_000));
+        }
+    }
+
+    #[test]
     fn reject_duplicate_and_oob_drum_pads() {
         let mut p = Project::new_starter();
         p.tracks[0].instrument = Some(Device {
@@ -1377,6 +1458,42 @@ mod tests {
             locked: false,
         });
         assert_eq!(p.end_tick(&tm, 48_000).0, 15_360);
+    }
+
+    #[test]
+    fn shift_automation_keeps_curve_aligned_through_left_trim_and_restore() {
+        let pt = |t: i64, v: f32| AutomationPoint { tick: Tick(t), value: v, curve: AutomationCurve::Linear };
+        let mut clip = Clip::Midi {
+            id: ClipId(1),
+            name: "c".into(),
+            start: Tick(1920),
+            length: Tick(3840),
+            content_offset_ticks: Tick::ZERO,
+            fade_in_ticks: Tick::ZERO,
+            fade_out_ticks: Tick::ZERO,
+            fade_in_curve: AutomationCurve::Linear,
+            fade_out_curve: AutomationCurve::Linear,
+            notes: Vec::new(),
+            pitch_bend: Vec::new(),
+            loop_enabled: false,
+            gain_db: 0.0,
+            automation: vec![AutomationLane {
+                target: ParamId::ClipGain(ClipId(1)),
+                points: vec![pt(0, -12.0), pt(1920, 0.0)],
+                mode: AutomationMode::Relative,
+            }],
+        };
+        let original = clip.automation().to_vec();
+        // Left edge moves right by 960: the value heard at each song position must not change.
+        clip.shift_automation(-960);
+        for local in [960, 1440, 1920, 3000] {
+            assert_eq!(clip.automation()[0].evaluate(Tick(local - 960)), original[0].evaluate(Tick(local)));
+        }
+        assert_eq!(clip.automation()[0].points[0].tick, Tick(-960));
+        assert!(validate_automation_lanes("c", clip.automation()).is_ok());
+        clip.shift_automation(960);
+        assert_eq!(clip.automation()[0].points[0].tick, Tick::ZERO);
+        assert_eq!(clip.automation()[0].points[1].tick, Tick(1920));
     }
 
     #[test]

@@ -153,7 +153,11 @@ pub fn format_key_combo(key: &Key, mods: Modifiers) -> Option<String> {
             if trimmed.is_empty() {
                 return None;
             }
-            trimmed.to_ascii_uppercase()
+            if trimmed == "+" {
+                "Plus".to_string() // '+' is the separator in saved bindings
+            } else {
+                trimmed.to_ascii_uppercase()
+            }
         }
         _ => return None,
     };
@@ -248,6 +252,7 @@ fn matches_binding_str(spec: &str, key: &Key, mods: Modifiers) -> bool {
         ("f10", Key::Named(Named::F10)) => true,
         ("f11", Key::Named(Named::F11)) => true,
         ("f12", Key::Named(Named::F12)) => true,
+        ("plus", Key::Character(c)) => c == "+",
         (tok, Key::Character(c)) => c.eq_ignore_ascii_case(tok),
         _ => false,
     }
@@ -265,7 +270,19 @@ pub fn load_keymap() -> KeyMap {
 
 pub fn load_keymap_from(path: &Path) -> Result<KeyMap, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read keymap failed: {e}"))?;
-    let mut km: KeyMap = serde_json::from_str(&raw).map_err(|e| format!("parse keymap failed: {e}"))?;
+    #[derive(Deserialize)]
+    struct Saved {
+        bindings: BTreeMap<String, String>,
+    }
+    let saved: Saved = serde_json::from_str(&raw).map_err(|e| format!("parse keymap failed: {e}"))?;
+    // Skip actions this version does not know instead of dropping every custom shortcut.
+    let mut km = KeyMap {
+        bindings: saved
+            .bindings
+            .into_iter()
+            .filter_map(|(k, v)| Some((serde_json::from_value(serde_json::Value::String(k)).ok()?, v)))
+            .collect(),
+    };
     for &act in ShortcutAction::ALL {
         km.bindings
             .entry(act)
@@ -281,13 +298,8 @@ pub fn save_keymap(km: &KeyMap) -> Result<PathBuf, String> {
 }
 
 pub fn save_keymap_to(km: &KeyMap, path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir keymap dir failed: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(km).map_err(|e| format!("serialize keymap failed: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("write keymap tmp failed: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename keymap failed: {e}"))
+    crate::project_io::write_file_atomic(path, json.as_bytes())
 }
 
 #[cfg(test)]

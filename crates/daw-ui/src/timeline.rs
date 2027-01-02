@@ -291,7 +291,7 @@ enum ClipDragMode {
     FadeIn { track: TrackId, clip: ClipId },
     FadeOut { track: TrackId, clip: ClipId },
     GainLine { track: TrackId, clip: ClipId },
-    Slip { track: TrackId, clip: ClipId, grab_x: f32, start_offset: u64, source_len: u64, clip_w: f32 },
+    Slip { track: TrackId, clip: ClipId, grab_x: f32, start_offset: u64, source_len: u64, clip_w: f32, reversed: bool },
 }
 
 #[derive(Default)]
@@ -329,6 +329,7 @@ pub(crate) fn trim_midi_clip(
 }
 
 /// Non-destructive trim/restore for an Audio clip clamped to its full source buffer `[0, total_frames]`.
+/// Reversed clips play their source window back to front, so each timeline edge owns the opposite source end.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trim_audio_clip(
     start: Tick,
@@ -339,6 +340,7 @@ pub(crate) fn trim_audio_clip(
     tempo_map: &TempoMap,
     sample_rate: u32,
     is_left: bool,
+    reversed: bool,
 ) -> (Tick, u64, u64) {
     const MIN_FRAMES: u64 = 256;
     if total_frames <= MIN_FRAMES {
@@ -347,20 +349,41 @@ pub(crate) fn trim_audio_clip(
     let start_s = tempo_map.tick_to_samples(start, sample_rate);
     let target_s = tempo_map.tick_to_samples(Tick(target_tick.0.max(0)), sample_rate);
     if is_left {
-        let min_delta = -(source_offset as i64).min(start_s as i64);
+        let hidden = if reversed {
+            total_frames.saturating_sub(source_offset + source_length)
+        } else {
+            source_offset
+        };
+        let min_delta = -(hidden as i64).min(start_s as i64);
         let max_delta = (source_length.saturating_sub(MIN_FRAMES)) as i64;
         let delta = (target_s as i64 - start_s as i64).clamp(min_delta, max_delta);
         let new_start_s = (start_s as i64 + delta).max(0) as u64;
-        let new_off = (source_offset as i64 + delta).max(0) as u64;
+        let new_off = if reversed {
+            source_offset
+        } else {
+            (source_offset as i64 + delta).max(0) as u64
+        };
         let new_len = (source_length as i64 - delta).max(MIN_FRAMES as i64) as u64;
         let new_tick = tempo_map.samples_to_tick(new_start_s, sample_rate);
         (new_tick, new_off, new_len.min(total_frames.saturating_sub(new_off)))
     } else {
-        let avail = total_frames.saturating_sub(source_offset).max(MIN_FRAMES);
         let desired = target_s.saturating_sub(start_s);
+        if reversed {
+            let src_end = (source_offset + source_length).min(total_frames);
+            let new_len = desired.clamp(MIN_FRAMES, src_end.max(MIN_FRAMES));
+            return (start, src_end.saturating_sub(new_len), new_len);
+        }
+        let avail = total_frames.saturating_sub(source_offset).max(MIN_FRAMES);
         let new_len = desired.clamp(MIN_FRAMES, avail);
         (start, source_offset, new_len)
     }
+}
+
+/// Source offset for an Alt-drag slip so the audible content follows the cursor by `drag_frames`
+/// (positive = rightward). The caller clamps the upper bound to the asset length.
+pub(crate) fn slip_source_offset(start_offset: u64, drag_frames: i64, reversed: bool) -> u64 {
+    let delta = if reversed { drag_frames } else { -drag_frames };
+    (start_offset as i64 + delta).max(0) as u64
 }
 
 /// Snap a resized or slid loop range to bar boundaries, enforcing at least one full bar.
@@ -779,7 +802,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             ClipHitZone::GhostRepeat => ClipDragMode::None,
                             ClipHitZone::Body => {
                                 if self.modifiers.alt()
-                                    && let Some(Clip::Audio { source_offset, source_length, .. }) = self
+                                    && let Some(Clip::Audio { source_offset, source_length, reversed, .. }) = self
                                         .project
                                         .tracks
                                         .iter()
@@ -803,6 +826,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                                         start_offset: *source_offset,
                                         source_len: *source_length,
                                         clip_w: cw,
+                                        reversed: *reversed,
                                     }
                                 } else {
                                     let cx = self.tick_to_x(start);
@@ -958,9 +982,9 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             }));
                         }
                     }
-                    ClipDragMode::Slip { track, clip, grab_x, start_offset, source_len, clip_w } => {
-                        let delta_frames = ((grab_x - pos.x) / clip_w.max(8.0) * source_len as f32).round() as i64;
-                        let new_off = (start_offset as i64 + delta_frames).max(0) as u64;
+                    ClipDragMode::Slip { track, clip, grab_x, start_offset, source_len, clip_w, reversed } => {
+                        let drag_frames = ((pos.x - grab_x) / clip_w.max(8.0) * source_len as f32).round() as i64;
+                        let new_off = slip_source_offset(start_offset, drag_frames, reversed);
                         return Some(Action::publish(TimelineMsg::SlipAudioClip {
                             track,
                             clip,
@@ -1372,15 +1396,17 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 for clip in &track.clips {
                     let s_beats = clip.start().as_beats_f64() as f32;
                     let len_beats = self.clip_len_beats(clip);
+                    // Labelled so a clip scrolled out of view still draws its visible loop repeats below.
+                    'body: {
                     if s_beats + len_beats < vis_start || s_beats > vis_end {
-                        continue;
+                        break 'body;
                     }
                     let x = HEADER_WIDTH + (s_beats - vis_start) * self.px_per_beat;
                     let w = (len_beats * self.px_per_beat).max(8.0);
                     let clipped_x = x.max(HEADER_WIDTH);
                     let clipped_w = (x + w - clipped_x).max(0.0);
                     if clipped_w <= 0.0 {
-                        continue;
+                        break 'body;
                     }
                     let selected = self.selected_clip == Some(clip.id());
 
@@ -1674,6 +1700,8 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                             }),
                     );
 
+                    }
+
                     // Logic/GarageBand-style ghost loop repeats forward to next clip or song end
                     if clip.loop_enabled() && len_beats > 0.01 {
                         let song_end = self.project.end_tick(self.tempo_map, self.sample_rate);
@@ -1963,14 +1991,38 @@ mod tests {
 
         // Audio clip trims & restores clamped to [0, total_frames]
         let tm = TempoMap::from_events(&[daw_core::TempoEvent::new(Tick::ZERO, 120.0)]);
-        let (as1, ao1, al1) = trim_audio_clip(Tick(1920), 0, 96_000, 96_000, Tick(2880), &tm, 48_000, true);
+        let (as1, ao1, al1) = trim_audio_clip(Tick(1920), 0, 96_000, 96_000, Tick(2880), &tm, 48_000, true, false);
         assert_eq!(as1, Tick(2880));
         assert_eq!(ao1, 24_000);
         assert_eq!(al1, 72_000);
-        let (as2, ao2, al2) = trim_audio_clip(as1, ao1, al1, 96_000, Tick(0), &tm, 48_000, true);
+        let (as2, ao2, al2) = trim_audio_clip(as1, ao1, al1, 96_000, Tick(0), &tm, 48_000, true, false);
         assert_eq!((as2, ao2, al2), (Tick(1920), 0, 96_000));
-        let (_, _, al3) = trim_audio_clip(as2, ao2, al2, 96_000, Tick(19200), &tm, 48_000, false);
+        let (_, _, al3) = trim_audio_clip(as2, ao2, al2, 96_000, Tick(19200), &tm, 48_000, false, false);
         assert_eq!(al3, 96_000);
+    }
+
+    #[test]
+    fn reversed_audio_trim_and_slip_keep_audible_content_in_place() {
+        let tm = TempoMap::from_events(&[daw_core::TempoEvent::new(Tick::ZERO, 120.0)]);
+        // A reversed clip plays frame `off + len - 1` first, so the left edge owns the END of the source window.
+        let (s1, o1, l1) = trim_audio_clip(Tick(1920), 0, 96_000, 96_000, Tick(2880), &tm, 48_000, true, true);
+        assert_eq!((s1, o1, l1), (Tick(2880), 0, 72_000));
+        // Dragging back out restores the full clip and stops at the end of the asset.
+        assert_eq!(
+            trim_audio_clip(s1, o1, l1, 96_000, Tick(0), &tm, 48_000, true, true),
+            (Tick(1920), 0, 96_000)
+        );
+        // The right edge owns the START of the source window, and restores the same way.
+        let (s2, o2, l2) = trim_audio_clip(Tick(1920), 0, 96_000, 96_000, Tick(4800), &tm, 48_000, false, true);
+        assert_eq!((s2, o2, l2), (Tick(1920), 24_000, 72_000));
+        assert_eq!(
+            trim_audio_clip(s2, o2, l2, 96_000, Tick(19_200), &tm, 48_000, false, true),
+            (Tick(1920), 0, 96_000)
+        );
+        // Slip: content follows the cursor in both directions of playback.
+        assert_eq!(slip_source_offset(10_000, 4_000, false), 6_000);
+        assert_eq!(slip_source_offset(10_000, 4_000, true), 14_000);
+        assert_eq!(slip_source_offset(1_000, -4_000, true), 0);
     }
 
     #[test]

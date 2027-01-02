@@ -17,6 +17,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LINE_BYTES: u64 = 16 * 1024;
+const MAX_HEADERS: usize = 100;
+const MAX_CLIENTS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct AgentRequest {
@@ -55,6 +58,7 @@ impl AgentBridgeHandle {
         let join = std::thread::Builder::new()
             .name("anti-logic-agent".into())
             .spawn(move || {
+                let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 for incoming in listener.incoming() {
                     if stop_bg.load(Ordering::Acquire) {
                         break;
@@ -67,7 +71,15 @@ impl AgentBridgeHandle {
                     }
                     let tx_c = tx.clone();
                     let tok_c = token_bg.clone();
-                    std::thread::spawn(move || handle_client(stream, &tok_c, &tx_c));
+                    if active.load(Ordering::Acquire) >= MAX_CLIENTS {
+                        continue; // drops the connection
+                    }
+                    active.fetch_add(1, Ordering::AcqRel);
+                    let active_c = active.clone();
+                    std::thread::spawn(move || {
+                        handle_client(stream, &tok_c, &tx_c);
+                        active_c.fetch_sub(1, Ordering::AcqRel);
+                    });
                 }
             })
             .map_err(|e| format!("Failed to spawn agent bridge thread: {e}"))?;
@@ -173,7 +185,7 @@ fn handle_client(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<
     };
 
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+    if reader.by_ref().take(MAX_LINE_BYTES).read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
     }
     let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
@@ -188,9 +200,13 @@ fn handle_client(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<
 
     let mut content_len = 0usize;
     let mut provided_token: Option<String> = None;
-    loop {
+    for header_no in 0.. {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).unwrap_or(0);
+        let n = reader.by_ref().take(MAX_LINE_BYTES).read_line(&mut line).unwrap_or(0);
+        if header_no > MAX_HEADERS || n as u64 == MAX_LINE_BYTES {
+            write_json(&mut stream, 400, &json!({ "error": "Request headers too large" }));
+            return;
+        }
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }

@@ -498,8 +498,8 @@ impl ClapHostedInstance {
             in_r: [0.0; MAX_CHUNK_FRAMES],
             out_l: [0.0; MAX_CHUNK_FRAMES],
             out_r: [0.0; MAX_CHUNK_FRAMES],
-            in_events: EventBuffer::with_capacity(128),
-            out_events: EventBuffer::with_capacity(128),
+            in_events: EventBuffer::with_capacity(1024),
+            out_events: EventBuffer::with_capacity(1024),
             is_instrument: self.is_instrument,
             latency,
             sample_rate: sample_rate.max(1),
@@ -642,11 +642,14 @@ impl ClapHostedInstance {
             size.width as u16,
             size.height as u16,
             x11_embed,
-        )?;
+        )
+        .inspect_err(|_| gui_ext.destroy(&handle))?;
         let clap_win = Window::from_x11_handle(ed.child_window_id() as c_ulong);
         if x11_embed {
-            unsafe { gui_ext.set_parent(&handle, clap_win) }
-                .map_err(|e| format!("GUI set_parent failed: {e}"))?;
+            unsafe { gui_ext.set_parent(&handle, clap_win) }.map_err(|e| {
+                gui_ext.destroy(&handle);
+                format!("GUI set_parent failed: {e}")
+            })?;
         } else {
             let _ = unsafe { gui_ext.set_transient(&handle, clap_win) };
             if let Ok(ct) = CString::new(title) {
@@ -697,9 +700,14 @@ impl ClapHostedInstance {
             }
         }
 
+        // Only while the editor is open: plugins also report changes while loading, which are not edits.
+        let reported = self.instance.access_handler(|h| h.state_dirty.replace(false));
         let Some(ed) = self.editor.as_mut() else {
             return actions;
         };
+        if reported {
+            actions.push(EditorAction::StateDirty);
+        }
         // Throttle POSIX FD dispatch (~4 ms min interval) so writable-only FDs (e.g. Dexed POLLOUT)
         // never pin a CPU core.
         let throttle_ok = ed.last_fd_dispatch.elapsed() >= Duration::from_millis(4);

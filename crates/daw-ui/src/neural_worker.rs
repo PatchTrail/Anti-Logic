@@ -362,6 +362,7 @@ impl TaktApp {
         };
         let before = self.project.clone();
         let prev_tracks = self.project.tracks.len();
+        let prev_kinds = Self::project_device_kinds(&self.project);
         match midi_io::import_mid_into_project(&mut self.project, &mut self.ids, &out_midi) {
             Ok((tracks_added, notes_added)) => {
                 if tracks_added == 0 {
@@ -380,7 +381,7 @@ impl TaktApp {
                     self.selected_track = Some(last.id);
                     self.selected_clip = last.clips.first().map(|c| c.id());
                 }
-                self.hydrate_all_devices();
+                self.hydrate_missing_devices(&prev_kinds);
                 self.sync_drafts();
                 self.commit_edit("Extract Polyphonic MIDI", before);
                 self.invalidate_timeline();

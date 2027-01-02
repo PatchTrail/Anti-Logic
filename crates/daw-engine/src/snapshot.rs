@@ -501,7 +501,9 @@ impl ArrangementSnapshot {
                                 clip_gain_lane: clip_gain_lane.clone(),
                                 clip_pan_lane: clip_pan_lane.clone(),
                                 reversed: *reversed,
-                                source_offset_frames: offset,
+                                // Reversed passes start from the window's end, so a truncated
+                                // final pass drops frames from the front of the window.
+                                source_offset_frames: if *reversed { offset + (len - rep_len) } else { offset },
                                 buffer: buf.clone(),
                             });
                             if !*loop_enabled {

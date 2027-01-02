@@ -15,6 +15,8 @@ pub enum EditorAction {
     Closed,
     SaveState,
     ShowControls,
+    /// The plugin reported a change made in its own window.
+    StateDirty,
 }
 
 pub use host::*;

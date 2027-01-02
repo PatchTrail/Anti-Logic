@@ -266,11 +266,9 @@ impl TaktApp {
             }
             Err(e) => (None, format!("Audio offline: {e}"), req_sr),
         };
-        let pending_recovery = if open_folder.is_none() {
-            project_io::find_recovery_file(&project_io::default_autosave_dir())
-        } else {
-            None
-        };
+        // Also offered when a project was opened directly: the crashed session's work must not be
+        // silently replaced by this session's autosaves.
+        let pending_recovery = project_io::find_recovery_file(&project_io::default_autosave_dir());
         if open_folder.is_none() {
             let _ = project_io::prune_default_stale_sessions(None);
         }
@@ -500,6 +498,7 @@ impl TaktApp {
                     if self.mic_rec_active {
                         self.finish_mic_recording();
                     }
+                    self.flush_recording_notes();
                     self.recording = false;
                     self.recording_notes.clear();
                 }
@@ -518,6 +517,7 @@ impl TaktApp {
                 if self.mic_rec_active {
                     self.finish_mic_recording();
                 }
+                self.flush_recording_notes();
                 self.playing = false;
                 self.recording = false;
                 self.recording_notes.clear();
@@ -605,8 +605,13 @@ impl TaktApp {
                     if let Some(tid) = self.selected_track
                         && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     {
+                        // Takes wrap around the loop, so only a clip starting exactly at the loop can hold them.
                         let existing = self.selected_clip.filter(|cid| {
-                            t.clips.iter().any(|c| c.id() == *cid && matches!(c, Clip::Midi { .. }))
+                            t.clips.iter().any(|c| {
+                                c.id() == *cid
+                                    && matches!(c, Clip::Midi { start, content_offset_ticks, .. }
+                                        if *start == loop_start && *content_offset_ticks == Tick::ZERO)
+                            })
                         });
                         if let Some(cid) = existing {
                             if let Some(Clip::Midi { start, length, .. }) =
@@ -618,9 +623,15 @@ impl TaktApp {
                             }
                         } else if let Some(c) = t
                             .clips
-                            .iter()
-                            .find(|c| matches!(c, Clip::Midi { start, .. } if *start == loop_start))
+                            .iter_mut()
+                            .find(|c| matches!(c, Clip::Midi { start, content_offset_ticks, .. }
+                                if *start == loop_start && *content_offset_ticks == Tick::ZERO))
                         {
+                            if let Clip::Midi { length, .. } = c
+                                && length.0 < loop_len.0
+                            {
+                                *length = loop_len;
+                            }
                             self.selected_clip = Some(c.id());
                         } else {
                             let cid = self.ids.clip();
@@ -793,15 +804,16 @@ impl TaktApp {
                         return iced::Task::none();
                     }
                     let before = self.project.clone();
-                    let loop_len = if self.project.loop_enabled
-                        && self.project.loop_end.0 > self.project.loop_start.0
+                    if let Some(Clip::Midi { notes, length, content_offset_ticks, .. }) =
+                        self.find_clip_mut(tid, cid)
                     {
-                        Tick(self.project.loop_end.0 - self.project.loop_start.0)
-                    } else {
-                        Tick(i64::MAX / 4)
-                    };
-                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
-                        looper::quantize_clip_notes(notes, grid, loop_len);
+                        // Keep notes inside their own clip, not inside the cycle range: a clip longer
+                        // than the cycle would get its later notes piled up at the cycle's end.
+                        let clip_end = Tick(content_offset_ticks.0.max(0) + length.0.max(1));
+                        for n in notes.iter_mut() {
+                            let bound = if n.start < clip_end { clip_end } else { Tick(i64::MAX / 4) };
+                            looper::quantize_clip_notes(std::slice::from_mut(n), grid, bound);
+                        }
                         let count = notes.len();
                         self.commit_edit("Quantize Loop Clip", before);
                         self.notice = format!("Quantized {count} note(s) to {label}");
@@ -862,7 +874,8 @@ impl TaktApp {
             Message::BpmCommit => {
                 self.text_focus = [false; 4];
                 self.kb.enabled = !self.settings_open;
-                if let Ok(bpm) = self.bpm_draft.trim().parse::<f64>() {
+                // "nan" and "inf" parse as numbers but would make the project unsaveable.
+                if let Some(bpm) = self.bpm_draft.trim().parse::<f64>().ok().filter(|b| b.is_finite()) {
                     let clamped = bpm.clamp(20.0, 400.0);
                     let before = self.project.clone();
                     if self.project.tempo_map.is_empty() {
@@ -895,9 +908,7 @@ impl TaktApp {
                             self.project_file = Some(saved.clone());
                             self.app_config.push_recent(saved.clone());
                             let _ = config::save_config(&self.app_config);
-                            if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
-                                project_io::clear_recovery(&rec);
-                            }
+                            self.clear_own_recovery();
                             self.dirty = false;
                             self.notice = format!("Saved self-contained {}", saved.display());
                             if self.pending_action.is_some() {
@@ -918,9 +929,7 @@ impl TaktApp {
                         Ok(()) => {
                             self.app_config.push_recent(dir.clone());
                             let _ = config::save_config(&self.app_config);
-                            if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
-                                project_io::clear_recovery(&rec);
-                            }
+                            self.clear_own_recovery();
                             self.dirty = false;
                             self.notice = format!("Saved legacy project {} (click .alo to pack self-contained .alo)", dir.display());
                             if self.pending_action.is_some() {
@@ -1253,7 +1262,11 @@ impl TaktApp {
                     }
                     self.commit_edit("Normalize Clip (-1 dBFS)", before);
                     self.invalidate_timeline();
-                    self.notice = format!("Normalized clip to -1.0 dBFS (gain {db:+.1} dB)");
+                    self.notice = if db >= 12.0 {
+                        "Clip is very quiet: raised by the maximum +12 dB, still below -1 dBFS".into()
+                    } else {
+                        format!("Normalized clip to -1.0 dBFS (gain {db:+.1} dB)")
+                    };
                 } else {
                     self.notice = "Clip is silent or audio buffer missing — nothing to normalize".into();
                 }
@@ -1469,11 +1482,15 @@ impl TaktApp {
                             });
                             lanes.last_mut().unwrap()
                         };
-                        if let Some(i) = index
-                            && let Some(pt) = lane.points.get_mut(i)
-                        {
-                            pt.tick = tick;
-                            pt.value = value;
+                        if let Some(i) = index {
+                            // A dragged point stops at its neighbours, so its index stays valid for the
+                            // whole drag (re-sorting would hand the drag over to another point).
+                            let lo = i.checked_sub(1).and_then(|p| lane.points.get(p)).map_or(Tick::ZERO, |p| p.tick.max(Tick::ZERO));
+                            let hi = lane.points.get(i + 1).map_or(Tick(i64::MAX), |p| p.tick).max(lo);
+                            if let Some(pt) = lane.points.get_mut(i) {
+                                pt.tick = tick.clamp(lo, hi);
+                                pt.value = value;
+                            }
                         } else {
                             lane.points.push(AutomationPoint {
                                 tick,
@@ -1523,6 +1540,7 @@ impl TaktApp {
                 let prev = Self::project_device_kinds(&self.project);
                 if let Some(lbl) = self.undo.undo(&mut self.project) {
                     self.hydrate_missing_devices(&prev);
+                    self.heal_selection();
                     self.sync_drafts();
                     self.push_snapshot();
                     self.invalidate_timeline();
@@ -1533,6 +1551,7 @@ impl TaktApp {
                 let prev = Self::project_device_kinds(&self.project);
                 if let Some(lbl) = self.undo.redo(&mut self.project) {
                     self.hydrate_missing_devices(&prev);
+                    self.heal_selection();
                     self.sync_drafts();
                     self.push_snapshot();
                     self.invalidate_timeline();
@@ -1899,6 +1918,7 @@ impl TaktApp {
                 if let Some(rec) = self.pending_recovery.take() {
                     match project_io::load_recovery_envelope(&rec) {
                         Ok(env) => {
+                            self.reset_transport_and_views_for_project_load();
                             self.project = env.project;
                             self.project_folder = env.project_folder;
                             self.project_file = env.alo_file;
@@ -1963,9 +1983,7 @@ impl TaktApp {
             }
             Message::ConfirmDiscardAndQuit => {
                 self.close_confirm_open = false;
-                if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
-                    project_io::clear_recovery(&rec);
-                }
+                self.clear_own_recovery();
                 return self.finish_pending_action();
             }
             Message::CancelQuit => {
@@ -2151,6 +2169,7 @@ impl TaktApp {
                 if let Some(nc) = new_cid {
                     self.selected_track = Some(tid);
                     self.selected_clip = Some(nc);
+                    self.heal_selection();
                     self.commit_edit("Duplicate Clip", before);
                     self.invalidate_timeline();
                     self.notice = "Duplicated clip (Undo to revert)".into();
@@ -2178,6 +2197,7 @@ impl TaktApp {
                     did_split = true;
                 }
                 if did_split {
+                    self.heal_selection();
                     self.commit_edit("Split Clip", before);
                     self.invalidate_timeline();
                     self.notice = "Split clip at playhead (Undo to revert)".into();
@@ -2198,19 +2218,29 @@ impl TaktApp {
                     .find(|t| t.id == tid)
                     .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
                     .and_then(|c| match c {
-                        Clip::Audio { name, start, asset, source_offset, source_length, .. } => {
-                            Some((name.clone(), *start, *asset, *source_offset, *source_length))
+                        Clip::Audio { name, start, asset, source_offset, source_length, reversed, .. } => {
+                            Some((name.clone(), *start, *asset, *source_offset, *source_length, *reversed))
                         }
                         _ => None,
                     });
-                let Some((cname, cstart, aid, off, len)) = found else {
+                let Some((cname, cstart, aid, mut off, len, reversed)) = found else {
                     self.notice = "Select an audio clip to extract melody MIDI".into();
                     return iced::Task::none();
                 };
-                let Some(buf) = self.audio_assets.get(&aid).cloned() else {
+                let Some(mut buf) = self.audio_assets.get(&aid).cloned() else {
                     self.notice = "Audio asset not loaded for melody extraction".into();
                     return iced::Task::none();
                 };
+                if reversed {
+                    // Analyse what is actually heard: the clip's window, played backwards.
+                    let end = ((off + len) as usize).min(buf.len());
+                    let start = (off as usize).min(end);
+                    buf = daw_engine::AudioBuffer::from_vecs(
+                        buf.left[start..end].iter().rev().copied().collect(),
+                        buf.right[start..end].iter().rev().copied().collect(),
+                    );
+                    off = 0;
+                }
                 let before = self.project.clone();
                 let tm = self.tempo_map.clone();
                 let midi_clip = clip_ops::extract_melody_to_midi(
@@ -2259,6 +2289,7 @@ impl TaktApp {
                 self.drawer_tab = DrawerTab::PianoRoll;
                 self.auto_frame_piano_roll();
                 self.sync_drafts();
+                self.heal_selection();
                 self.commit_edit("Convert Melody to MIDI", before);
                 self.invalidate_timeline();
                 self.notice = format!("Extracted {note_count} note(s) into new Synth track '{cname} MIDI'");

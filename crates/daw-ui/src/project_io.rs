@@ -74,9 +74,11 @@ struct AloV2Manifest {
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 const MAX_MANIFEST_BYTES: u64 = 1 * 1024 * 1024;
-const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_TOTAL_EXTRACT_BYTES: u64 = 1024 * 1024 * 1024;
+// Safety limits shared by load AND save: `save_alo_file` refuses anything `load_alo_zip_v2` would reject,
+// so a successful save can always be reopened.
+const MAX_PROJECT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ASSET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_TOTAL_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_ZIP_BOMB_RATIO: u64 = 100;
 const ZIP_BOMB_MIN_BYTES: u64 = 1 * 1024 * 1024;
 
@@ -428,11 +430,17 @@ pub fn create_session_dir(tag: &str) -> Result<PathBuf, String> {
     create_session_dir_in(&root, tag)
 }
 
+/// Parent directory of `path`, treating a bare filename (`Some("")`) as the current directory.
+fn parent_or_cwd(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
 /// Write a file atomically: write temp file, fsync, then rename over target.
 pub fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("Target path has no parent directory: {}", target.display()))?;
+    let parent = parent_or_cwd(target);
     fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
 
     let tmp_name = format!(
@@ -506,14 +514,19 @@ pub fn save_alo_file(
     project.validate()?;
     validate_asset_paths(project)?;
     let dest = ensure_alo_extension(target_path);
-    let parent = dest
-        .parent()
-        .ok_or_else(|| format!("Invalid destination path: {}", dest.display()))?;
+    let parent = parent_or_cwd(&dest);
     fs::create_dir_all(parent)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
 
-    let project_bytes = serde_json::to_vec_pretty(project)
-        .map_err(|e| format!("Failed to serialize project JSON: {e}"))?;
+    // Compact JSON: pretty-printing puts every plugin-state byte on its own line (~6x larger).
+    let project_bytes =
+        serde_json::to_vec(project).map_err(|e| format!("Failed to serialize project JSON: {e}"))?;
+    if project_bytes.len() as u64 > MAX_PROJECT_BYTES {
+        return Err(format!(
+            "Project data is too large to reopen safely ({} MB) — not saved. Remove a plugin with very large state and retry.",
+            project_bytes.len() / (1024 * 1024)
+        ));
+    }
     let project_sum = fnv64_hex(&strip_json_ws(&project_bytes));
 
     // Gather referenced project-local assets + any neural_cache/ renders from source_folder.
@@ -531,6 +544,19 @@ pub fn save_alo_file(
         collect_files_recursive(src_dir, NEURAL_CACHE_DIR, &mut cache_files);
         for (rel, full) in cache_files {
             to_embed.insert(rel, full);
+        }
+    }
+
+    let mut total_bytes = 0u64;
+    for (rel, full) in &to_embed {
+        let size = fs::metadata(full).map(|m| m.len()).unwrap_or(0);
+        total_bytes += size;
+        if size > MAX_ASSET_BYTES || total_bytes > MAX_TOTAL_EXTRACT_BYTES {
+            return Err(format!(
+                "Audio is too large to reopen safely ('{rel}', {} MB) — not saved. Your recording is still at {}",
+                size / (1024 * 1024),
+                full.display()
+            ));
         }
     }
 
@@ -726,7 +752,10 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
                     "Embedded asset '{name}' exceeds maximum size ({declared_size} > {MAX_ASSET_BYTES} bytes)"
                 ));
             }
+            // `.wav` is judged by its header below: silent takes really do compress ~1000:1, and older
+            // versions stored them deflated.
             if declared_size > ZIP_BOMB_MIN_BYTES
+                && !name.to_ascii_lowercase().ends_with(".wav")
                 && (comp_size == 0 || declared_size / comp_size > MAX_ZIP_BOMB_RATIO)
             {
                 return Err(format!(
@@ -744,12 +773,16 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
             );
             let mut entry_written: u64 = 0;
             let mut hash = FNV_OFFSET;
+            let mut is_wav = false;
             loop {
                 let n = entry
                     .read(&mut io_buf)
                     .map_err(|e| format!("Failed to extract '{name}': {e}"))?;
                 if n == 0 {
                     break;
+                }
+                if entry_written == 0 {
+                    is_wav = n >= 12 && &io_buf[..4] == b"RIFF" && &io_buf[8..12] == b"WAVE";
                 }
                 entry_written += n as u64;
                 total_extracted += n as u64;
@@ -759,6 +792,7 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
                     ));
                 }
                 if entry_written > ZIP_BOMB_MIN_BYTES
+                    && !is_wav
                     && (comp_size == 0 || entry_written / comp_size > MAX_ZIP_BOMB_RATIO)
                 {
                     return Err(format!(
@@ -1104,6 +1138,28 @@ fn collect_missing_assets(folder: &Path, project: &Project) -> Vec<String> {
     missing_assets
 }
 
+fn copy_v1_assets_into_session(parent: &Path, alo: &Path, project: &Project) -> Result<PathBuf, String> {
+    let session = create_session_dir(&alo.display().to_string())?;
+    for asset in &project.assets {
+        let AssetLocation::Project { path: rel } = &asset.location else {
+            continue;
+        };
+        let (src, dst) = (parent.join(rel), session.join(rel));
+        if !src.is_file() {
+            continue;
+        }
+        let copied = dst
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::copy(&src, &dst).map(|_| ()));
+        if let Err(e) = copied {
+            let _ = fs::remove_dir_all(&session);
+            return Err(format!("Failed to copy '{rel}': {e}"));
+        }
+    }
+    Ok(session)
+}
+
 /// Load an `.alo` file, automatically supporting both v2 self-contained ZIP archives
 /// and legacy v1 plain-JSON `.alo` files.
 pub fn load_alo_file(path: &Path) -> Result<LoadedProject, String> {
@@ -1119,10 +1175,10 @@ pub fn load_alo_file(path: &Path) -> Result<LoadedProject, String> {
     let raw = fs::read(path)
         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let project = decode_alo_v1_bytes(&raw)?;
-    let folder = path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
+    // Work in a private session dir like v2 does, so recordings and stems never land next to the
+    // user's file and a later save cannot sweep up unrelated folders. Falls back to the old behaviour.
+    let parent = parent_or_cwd(path);
+    let folder = copy_v1_assets_into_session(parent, path, &project).unwrap_or_else(|_| parent.to_path_buf());
     let missing_assets = collect_missing_assets(&folder, &project);
     Ok(LoadedProject {
         project,
@@ -1150,6 +1206,20 @@ pub fn load_project_folder(folder: &Path) -> Result<LoadedProject, String> {
 
 /// Open a self-contained `.alo` v2 archive, legacy v1 `.alo`, legacy `project.json`, or folder.
 pub fn load_project_any(path: &Path) -> Result<LoadedProject, String> {
+    let mut loaded = load_project_any_raw(path)?;
+    // Every save captures plugin state first, so a stored state supersedes older per-knob values
+    // (replaying those would overwrite presets and edits made in the plugin's own window).
+    for dev in loaded.project.devices_mut() {
+        if let daw_core::DeviceKind::Clap { state, param_values, .. } = &mut dev.kind
+            && !state.is_empty()
+        {
+            param_values.clear();
+        }
+    }
+    Ok(loaded)
+}
+
+fn load_project_any_raw(path: &Path) -> Result<LoadedProject, String> {
     if path.is_dir() {
         return load_project_folder(path);
     }
@@ -1676,6 +1746,37 @@ mod tests {
         zw.finish().unwrap();
         let err = load_project_any(&bomb_path).expect_err("20MB zero zip bomb must be rejected");
         assert!(err.contains("ratio") || err.contains("limit"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn opens_older_songs_with_compressed_silent_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(src.join(ASSETS_DIR)).unwrap();
+        let silence = vec![0.0f32; 400_000];
+        crate::audio_files::write_stereo_wav_f32(&src.join("assets/take.wav"), &silence, &silence, 48_000).unwrap();
+        let mut proj = Project::new_starter();
+        proj.assets.push(Asset {
+            id: AssetId(999),
+            location: AssetLocation::Project { path: "assets/take.wav".into() },
+            kind: daw_core::AssetKind::Audio { sample_rate: 48_000, frames: 400_000 },
+        });
+        let new = dir.path().join("new.alo");
+        save_alo_file(&new, &proj, Some(&src)).unwrap();
+        // Re-pack with every entry deflated, as older versions did.
+        let old = dir.path().join("old.alo");
+        let mut zin = zip::ZipArchive::new(File::open(&new).unwrap()).unwrap();
+        let mut zout = zip::ZipWriter::new(File::create(&old).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for i in 0..zin.len() {
+            let mut e = zin.by_index(i).unwrap();
+            zout.start_file(e.name().unwrap().to_string(), opts).unwrap();
+            std::io::copy(&mut e, &mut zout).unwrap();
+        }
+        zout.finish().unwrap();
+        let loaded = load_project_any(&old).expect("compressed silent take must open");
+        assert!(loaded.folder.join("assets/take.wav").is_file());
+        let _ = fs::remove_dir_all(&loaded.folder);
     }
 
     #[test]
