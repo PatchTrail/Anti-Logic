@@ -716,7 +716,16 @@ impl TaktApp {
         self.dirty |= edited;
     }
 
+    /// Put what is being recorded right now into the song.
+    pub(crate) fn finish_recording(&mut self) {
+        if std::mem::take(&mut self.recording) || self.mic_rec_active {
+            self.finish_mic_recording();
+            self.flush_recording_notes();
+        }
+    }
+
     pub(crate) fn has_unsaved_changes(&mut self) -> bool {
+        self.finish_recording();
         self.note_plugin_window_edits();
         self.dirty
     }

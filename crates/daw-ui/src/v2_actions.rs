@@ -49,7 +49,10 @@ impl TaktApp {
                     path.file_name().unwrap_or_default().to_string_lossy()
                 );
             }
-            Err(e) => self.notice = format!("MIDI import failed: {e}"),
+            Err(e) => {
+                self.project = before; // it may have set the tempo already
+                self.notice = format!("MIDI import failed: {e}");
+            }
         }
     }
 

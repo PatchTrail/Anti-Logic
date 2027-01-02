@@ -667,7 +667,7 @@ impl TaktApp {
                 } else {
                     self.project.tempo_map.push(TempoEvent::new(Tick::ZERO, clamped));
                 }
-                self.bpm_draft = format!("{clamped:.0}");
+                self.bpm_draft = looper::bpm_text(clamped);
                 self.tempo_map = self.project.build_tempo_map();
                 self.commit_edit("Set BPM", before);
             }

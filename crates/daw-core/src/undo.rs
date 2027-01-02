@@ -66,7 +66,10 @@ impl UndoStack {
 
     /// Finish a coalesced gesture and push it as a single undo entry.
     pub fn commit_group(&mut self, after: &Project) {
-        if let Some((label, before)) = self.active_group.take() {
+        // A click that moved nothing is not an edit.
+        if let Some((label, before)) = self.active_group.take()
+            && before != *after
+        {
             self.push(label, before, after.clone());
         }
     }

@@ -4,20 +4,22 @@
 use crate::*;
 
 /// Write recorded wheel movements (song positions) into a clip. What the clip had in between is
-/// replaced. `loop_len` is set if the song was looping.
-fn write_wheel(into: &mut Vec<(Tick, i16)>, wheel: &[(Tick, i16)], clip_start: Tick, offset: Tick, loop_len: Option<Tick>) {
+/// replaced. `repeat` is the clip's length if it repeats itself.
+fn write_wheel(into: &mut Vec<(Tick, i16)>, wheel: &[(Tick, i16)], clip_start: Tick, offset: Tick, repeat: Option<i64>) {
     /// Closer movements than this cannot be heard as steps.
     const STEP: i64 = 10;
-    let place = |t: Tick| {
-        let rel = t.0 - clip_start.0;
-        offset.0 + loop_len.map_or(rel.max(0), |len| rel.rem_euclid(len.0.max(240)))
-    };
+    let placed: Vec<(i64, i16)> = wheel
+        .iter()
+        .map(|&(t, value)| {
+            let at = (t.0 - clip_start.0).max(0);
+            (offset.0 + repeat.map_or(at, |len| at % len), value)
+        })
+        .collect();
     let mut at = 0;
-    while at < wheel.len() {
+    while at < placed.len() {
         // One pass of the loop.
         let mut pass: Vec<(Tick, i16)> = Vec::new();
-        while let Some(&(t, value)) = wheel.get(at) {
-            let t = place(t);
+        while let Some(&(t, value)) = placed.get(at) {
             match pass.last_mut() {
                 Some(last) if t < last.0.0 => break,
                 Some(last) if t < last.0.0 + STEP => last.1 = value,
@@ -255,15 +257,16 @@ impl TaktApp {
             return;
         }
         let bar_ticks = ticks_per_bar(self.project.time_sig);
-        // The selected clip, or on a track that is armed but not selected, the clip at this place.
+        // The selected clip, unless it only begins later in the song, or else the clip at this place.
         let clips = self.project.tracks.iter().find(|t| t.id == tid).map_or(&[][..], |t| &t.clips);
         let mut midi_clips = clips.iter().rev().filter_map(|c| match c {
             Clip::Midi { id, start, length, .. } => Some((*id, start.0, start.0 + length.0)),
             _ => None,
         });
         let existing = match self.selected_clip {
-            Some(cid) if clips.iter().any(|c| c.id() == cid && matches!(c, Clip::Midi { .. })) => Some(cid),
-            _ if self.selected_track == Some(tid) => None,
+            Some(cid) if clips.iter().any(|c| {
+                c.id() == cid && matches!(c, Clip::Midi { start, .. } if *start <= tick)
+            }) => Some(cid),
             _ => midi_clips.find(|(_, start, end)| (*start..end + bar_ticks).contains(&tick.0)).map(|(id, ..)| id),
         };
         let clip_id = if let Some(cid) = existing {
@@ -315,13 +318,8 @@ impl TaktApp {
         let Some(tid) = owner.filter(|t| !t.locked).map(|t| t.id) else {
             return;
         };
-        let loop_len_opt = if self.project.loop_enabled
-            && self.project.loop_end.0 > self.project.loop_start.0
-        {
-            Some(Tick(self.project.loop_end.0 - self.project.loop_start.0))
-        } else {
-            None
-        };
+        let p = &self.project;
+        let loop_end = (p.loop_enabled && p.loop_end > p.loop_start).then_some(p.loop_end);
         let before = self.project.clone();
         let nid = self.ids.note();
         let wheel = std::mem::take(&mut self.recording_wheel);
@@ -331,20 +329,27 @@ impl TaktApp {
             content_offset_ticks,
             notes,
             pitch_bend,
+            loop_enabled,
             ..
         }) = self.find_clip_mut(tid, cid)
         {
-            let (rel_start, dur) = if let Some(loop_len) = loop_len_opt {
-                looper::wrap_note_into_loop(*clip_start, loop_len, start_abs, end_abs)
-            } else {
-                let rs = Tick((start_abs.0 - clip_start.0).max(0));
-                let d = Tick((end_abs.0 - start_abs.0).max(180));
-                if rs.0 + d.0 > clip_len.0 {
-                    *clip_len = Tick(rs.0 + d.0 + TICKS_PER_QUARTER);
-                }
-                (rs, d)
+            let mut dur = match loop_end {
+                Some(loop_end) => looper::looped_note_length(loop_end, start_abs, end_abs),
+                None => Tick((end_abs.0 - start_abs.0).max(180)),
             };
-            write_wheel(pitch_bend, &wheel, *clip_start, *content_offset_ticks, loop_len_opt);
+            let mut rel_start = Tick((start_abs.0 - clip_start.0).max(0));
+            let repeat = (*loop_enabled && clip_len.0 > 0).then_some(clip_len.0);
+            if let Some(len) = repeat {
+                // Played over a later round of a clip that repeats itself.
+                rel_start = Tick(rel_start.0 % len);
+                dur = Tick(dur.0.min(len - rel_start.0));
+            }
+            let end = rel_start.0 + dur.0;
+            if end > clip_len.0 {
+                let room = loop_end.map_or(i64::MAX, |e| e.0 - clip_start.0);
+                *clip_len = Tick((end + TICKS_PER_QUARTER).min(room).max(end));
+            }
+            write_wheel(pitch_bend, &wheel, *clip_start, *content_offset_ticks, repeat);
             notes.push(MidiNote {
                 id: nid,
                 pitch,
@@ -378,11 +383,12 @@ impl TaktApp {
         if wheel.is_empty() {
             return;
         }
-        let p = &self.project;
-        let loop_len = (p.loop_enabled && p.loop_end > p.loop_start).then(|| Tick(p.loop_end.0 - p.loop_start.0));
         let before = self.project.clone();
-        if let Some(Clip::Midi { start, content_offset_ticks, pitch_bend, .. }) = self.find_clip_mut(tid, cid) {
-            write_wheel(pitch_bend, &wheel, *start, *content_offset_ticks, loop_len);
+        if let Some(Clip::Midi { start, length, content_offset_ticks, pitch_bend, loop_enabled, .. }) =
+            self.find_clip_mut(tid, cid)
+        {
+            let repeat = (*loop_enabled && length.0 > 0).then_some(length.0);
+            write_wheel(pitch_bend, &wheel, *start, *content_offset_ticks, repeat);
             self.commit_edit("Record Pitch Wheel", before);
         }
     }
@@ -400,6 +406,9 @@ impl TaktApp {
     pub(crate) fn handle_timeline_msg(&mut self, tmsg: TimelineMsg) -> iced::Task<Message> {
         match tmsg {
                 TimelineMsg::OpenClipMenu { track, clip, x, y } => {
+                    if self.selected_clip != Some(clip) {
+                        self.clear_note_selection();
+                    }
                     self.selected_track = Some(track);
                     self.selected_clip = Some(clip);
                     self.clip_menu = Some((track, clip, x, y));
@@ -718,7 +727,7 @@ impl TaktApp {
                     }
                     let before = self.project.clone();
                     let cid = self.ids.clip();
-                    let len = Tick::from_bars(1, self.project.time_sig.0);
+                    let len = Tick(ticks_per_bar(self.project.time_sig));
                     if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track) {
                         t.clips.push(Clip::Midi {
                             id: cid,
@@ -960,13 +969,14 @@ impl TaktApp {
                     );
                 }
                 PianoRollMsg::SelectNote(n) => {
+                    let was_isolated = self.piano_isolate_notes;
                     self.selected_notes.clear();
                     if let Some(id) = n {
                         self.selected_notes.insert(id);
                     } else {
                         self.piano_isolate_notes = false;
                     }
-                    if self.piano_isolate_notes {
+                    if was_isolated {
                         self.compile_and_send_snapshot();
                     }
                 }
@@ -986,13 +996,14 @@ impl TaktApp {
                     };
                 }
                 PianoRollMsg::ToggleSelectNote(id) => {
+                    let was_isolated = self.piano_isolate_notes;
                     if !self.selected_notes.remove(&id) {
                         self.selected_notes.insert(id);
                     }
                     if self.selected_notes.is_empty() {
                         self.piano_isolate_notes = false;
                     }
-                    if self.piano_isolate_notes {
+                    if was_isolated {
                         self.compile_and_send_snapshot();
                     }
                 }
@@ -1581,7 +1592,7 @@ mod tests {
 
         // Around the end of a loop, in a clip whose first beat was cut off.
         let mut bends = Vec::new();
-        write_wheel(&mut bends, &[(Tick(1900), 5), (Tick(970), 6)], Tick(960), Tick(960), Some(Tick(960)));
+        write_wheel(&mut bends, &[(Tick(1900), 5), (Tick(970), 6)], Tick(960), Tick(960), Some(960));
         assert_eq!(bends, [(Tick(970), 6), (Tick(1900), 5)]);
 
         // Moved before the clip starts: only the last position counts.

@@ -299,6 +299,8 @@ enum ClipDragMode {
 #[derive(Default)]
 pub struct TimelineInteraction {
     clip_drag: ClipDragMode,
+    /// Where the mouse went down, until it moved far enough to mean a drag.
+    press_x: Option<f32>,
     scrubbing_ruler: bool,
     loop_drag: LoopDrag,
     last_empty_click: Option<(TrackId, std::time::Instant)>,
@@ -851,6 +853,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         };
                     }
                     state.last_empty_click = None;
+                    state.press_x = Some(pos.x);
                     return Some(Action::publish(TimelineMsg::SelectClip(tid, cid)).and_capture());
                 } else if pos.y >= RULER_HEIGHT && pos.x >= HEADER_WIDTH {
                     let idx = ((pos.y - RULER_HEIGHT + self.scroll_y_px) / TRACK_HEIGHT) as usize;
@@ -910,6 +913,10 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                 if state.scrubbing_ruler {
                     return Some(Action::publish(TimelineMsg::Seek(self.x_to_tick(pos.x.max(HEADER_WIDTH)))));
                 }
+                if state.press_x.is_some_and(|x| (pos.x - x).abs() < 4.0) && matches!(state.clip_drag, ClipDragMode::Move { .. }) {
+                    return Some(Action::capture()); // a click, so far
+                }
+                state.press_x = None;
                 match state.clip_drag {
                     ClipDragMode::None => {}
                     ClipDragMode::Move { track, clip, grab_dx } => {

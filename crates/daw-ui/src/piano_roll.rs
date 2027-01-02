@@ -108,7 +108,8 @@ fn rects_intersect(a: Rectangle, b: Rectangle) -> bool {
     a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
 }
 
-/// Shift every note in `origins` by `(delta_pitch, delta_ticks)` without drift or underflow.
+/// Shift every note in `origins` by `(delta_pitch, delta_ticks)`, but the whole group only as far as all
+/// of it fits, so that chords keep their shape.
 pub(crate) fn compute_group_moves(
     origins: &[(NoteId, u8, Tick)],
     delta_pitch: i32,
@@ -116,14 +117,12 @@ pub(crate) fn compute_group_moves(
     min_pitch: u8,
     max_pitch: u8,
 ) -> Vec<(NoteId, u8, Tick)> {
-    origins
-        .iter()
-        .map(|&(id, p, s)| {
-            let np = (p as i32 + delta_pitch).clamp(min_pitch as i32, max_pitch as i32) as u8;
-            let ns = Tick((s.0 + delta_ticks).max(0));
-            (id, np, ns)
-        })
-        .collect()
+    let pitches = || origins.iter().map(|o| i32::from(o.1));
+    let down = (i32::from(min_pitch) - pitches().min().unwrap_or(0)).min(0);
+    let up = (i32::from(max_pitch) - pitches().max().unwrap_or(0)).max(0);
+    let delta_pitch = delta_pitch.clamp(down, up);
+    let delta_ticks = delta_ticks.max(-origins.iter().map(|o| o.2.0).min().unwrap_or(0));
+    origins.iter().map(|&(id, p, s)| (id, (i32::from(p) + delta_pitch) as u8, Tick(s.0 + delta_ticks))).collect()
 }
 
 /// Return IDs of all visible notes intersecting a screen-space marquee rectangle.
@@ -168,8 +167,20 @@ impl<'a> PianoRollCanvas<'a> {
 
     fn x_to_tick(&self, x: f32) -> Tick {
         let beats = ((x - KEYS_W) / self.px_per_beat + self.scroll_x_beats).max(0.0);
-        let snapped = (beats * 4.0).round() / 4.0;
-        Tick::from_beats_f64(snapped as f64)
+        // The grid belongs to the song: a clip may begin between two lines.
+        let origin = self.origin_beats();
+        let snapped = ((f64::from(beats) + origin) * 4.0).round() / 4.0 - origin;
+        Tick::from_beats_f64(if snapped < 0.0 { snapped + 0.25 } else { snapped })
+    }
+
+    /// Song position of the clip's tick 0, in quarter notes.
+    fn origin_beats(&self) -> f64 {
+        match self.clip {
+            Clip::Midi { start, content_offset_ticks, .. } => {
+                (start.0 - content_offset_ticks.0.max(0)) as f64 / TICKS_PER_QUARTER as f64
+            }
+            Clip::Audio { .. } => 0.0,
+        }
     }
 
     fn max_scroll_beats(&self, clip_len: Tick, bounds: Rectangle) -> f32 {
@@ -460,8 +471,8 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                             origins,
                             cur_pitch - *anchor_pitch,
                             cur_tick - *anchor_tick,
-                            self.low_pitch.max(0) as u8,
-                            self.high_pitch.min(127) as u8,
+                            0,
+                            127,
                         );
                         return Some(Action::publish(PianoRollMsg::MoveNotes {
                             track: self.track_id,
@@ -731,22 +742,23 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         );
 
         // Bar & beat gridlines (scrolled horizontally, clipped cleanly at KEYS_W)
-        let start_bar_offset = (clip_start.0 - trim_lo) as f64 / (TICKS_PER_QUARTER as f64 * bpb as f64);
-        let first_beat = self.scroll_x_beats.floor() as i32;
+        let origin = self.origin_beats();
+        let first_beat = (f64::from(self.scroll_x_beats) + origin).floor() as i32;
         let vis_beats = ((bounds.width - KEYS_W).max(0.0) / self.px_per_beat).ceil() as i32 + 2;
         let last_beat = first_beat + vis_beats;
         for b in first_beat..=last_beat {
-            if b < 0 {
+            let in_clip = f64::from(b) - origin;
+            if in_clip < 0.0 {
                 continue;
             }
-            let x = KEYS_W + (b as f32 - self.scroll_x_beats) * self.px_per_beat;
+            let x = KEYS_W + (in_clip as f32 - self.scroll_x_beats) * self.px_per_beat;
             if x < KEYS_W - 0.5 {
                 continue;
             }
             if x > bounds.width {
                 break;
             }
-            let is_bar = b % bpb == 0;
+            let is_bar = b.rem_euclid(bpb) == 0;
             frame.stroke(
                 &Path::line(Point::new(x, RULER_H), Point::new(x, sb_top)),
                 Stroke::default()
@@ -758,7 +770,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
                     .with_width(1.0),
             );
             if is_bar {
-                let bar_num = (start_bar_offset + b as f64 / bpb as f64).round() as i32 + 1;
+                let bar_num = b.div_euclid(bpb) + 1;
                 frame.fill_text(Text {
                     content: format!("{bar_num}"),
                     position: Point::new(x + 4.0, 4.0),
@@ -1050,6 +1062,8 @@ mod tests {
     fn compute_group_moves_clamps_without_losing_spacing() {
         let origins = vec![(NoteId(1), 60, Tick(480)), (NoteId(2), 64, Tick(960))];
         let moved = compute_group_moves(&origins, 3, -600, 36, 84);
-        assert_eq!(moved, vec![(NoteId(1), 63, Tick(0)), (NoteId(2), 67, Tick(360))]);
+        assert_eq!(moved, vec![(NoteId(1), 63, Tick(0)), (NoteId(2), 67, Tick(480))]);
+        let moved = compute_group_moves(&origins, 40, 0, 0, 90);
+        assert_eq!(moved, vec![(NoteId(1), 86, Tick(480)), (NoteId(2), 90, Tick(960))]);
     }
 }

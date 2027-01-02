@@ -10,7 +10,7 @@ pub const DRUM_TOTAL_PADS: usize = 32;
 pub const DRUM_BASE_NOTE: u8 = 36;
 pub const DRUM_BANK_B_BASE_NOTE: u8 = 52;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub format_version: u32,
     #[serde(default = "default_project_name")]
@@ -561,7 +561,7 @@ fn validate_device(device: &Device) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Asset {
     pub id: AssetId,
     pub location: AssetLocation,
@@ -582,7 +582,7 @@ pub enum AssetKind {
     SoundFont,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
     pub name: String,
@@ -597,7 +597,7 @@ pub struct Track {
     pub locked: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelStrip {
     pub gain_db: f32,
     pub pan: f32, // -1.0..=1.0
@@ -628,7 +628,7 @@ impl Default for ChannelStrip {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub id: DeviceId,
     pub bypassed: bool,
@@ -672,7 +672,7 @@ impl Device {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DeviceKind {
     BuiltinSynth(SynthParams),
     DrumSampler {
@@ -804,7 +804,7 @@ impl SynthParams {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrumPad {
     pub index: u8, // 0..=15, MIDI notes 36..=51
     #[serde(default)]
@@ -1058,7 +1058,7 @@ pub enum ParamId {
     DrumPad { device: DeviceId, pad: u8, param: u32 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Clip {
     Midi {
         id: ClipId,
@@ -1355,7 +1355,7 @@ pub fn clip_loop_stop_tick(
     stop.max(clip_start)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MidiNote {
     pub id: NoteId,
     pub pitch: u8,
@@ -1392,7 +1392,7 @@ pub enum AutomationMode {
     Relative,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomationLane {
     pub target: ParamId,
     pub points: Vec<AutomationPoint>,

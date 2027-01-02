@@ -40,6 +40,10 @@ pub(crate) fn loop_takes(asset: AssetId, frames: u64, start: i64, (from, to): (u
     let shortest = ((SHORTEST_SECS * f64::from(sample_rate)) as i64).min(round / 2);
     let mut takes = Vec::new();
     let mut begin = from;
+    // A run-up before the loop is a part of its own.
+    if (shortest..frames).contains(&(from - start)) {
+        takes.push(Take { asset, from: 0, frames: (from - start) as u64, at: start - from });
+    }
     while begin < start + frames {
         let a = (begin - start).clamp(0, frames);
         let b = (begin + round - start).clamp(0, frames);
@@ -314,6 +318,10 @@ mod tests {
         let got: Vec<_> = t.iter().map(|t| (t.from, t.frames, t.at)).collect();
         assert_eq!(got, [(0, s(2.0), s(2.0) as i64), (s(2.0), s(4.0), 0), (s(6.0), s(4.0), 0)]);
         assert_eq!(arrange(&t, 2_400), [(2, 0, s(4.0) as i64)]);
+        // Recording began one second before the loop: that second stays, and the last round plays.
+        let t = loop_takes(A, s(9.0), s(1.0) as i64, (s(2.0), s(6.0)), SR);
+        assert_eq!((t[0].from, t[0].at, t[0].frames), (0, -(s(1.0) as i64), s(1.0)));
+        assert_eq!(arrange(&t, 2_400), [(0, -(s(1.0) as i64), 0), (2, 0, s(4.0) as i64)]);
         // The microphone is heard 10 ms late: everything moves forward, and the start is cut off.
         let t = loop_takes(A, s(8.0), -480, (0, s(4.0)), SR);
         assert_eq!((t[0].from, t[0].at, t[0].frames), (480, 0, s(4.0)));

@@ -432,16 +432,25 @@ impl TaktApp {
         self.audio_assets.insert(aid, prepared.buffer);
         self.peaks.insert(aid, prepared.peaks);
 
-        let started = self.tempo_map.tick_to_samples(self.mic_rec_start_tick, self.sample_rate);
+        let mut started = self.tempo_map.tick_to_samples(self.mic_rec_start_tick, self.sample_rate);
         let delay = (f64::from(self.app_config.mic_latency_offset_ms) * 0.001 * f64::from(self.sample_rate)) as i64;
         let rounds = match self.mic_rec_loop {
-            Some((from, to)) if (from..to).contains(&started) => {
-                takes::loop_takes(aid, frames, started as i64 + delay, (from, to), self.sample_rate)
+            Some((from, to)) if from < to => {
+                if started >= to {
+                    started = from; // playing from behind the loop jumps to its start
+                    self.mic_rec_start_tick = self.tempo_map.samples_to_tick(from, self.sample_rate);
+                }
+                let start = started as i64 + delay;
+                if start + frames as i64 > to as i64 {
+                    takes::loop_takes(aid, frames, start, (from, to), self.sample_rate)
+                } else {
+                    Vec::new()
+                }
             }
             _ => Vec::new(),
         };
         let take_name = format!("Mic Take {take_num}");
-        let (takes, origin) = if rounds.len() > 1 {
+        let (takes, origin) = if !rounds.is_empty() {
             (rounds, self.mic_rec_loop.map_or(0, |l| l.0 as i64))
         } else {
             let (start, from, frames) = align_mic_take_timing(

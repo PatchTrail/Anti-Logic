@@ -775,8 +775,7 @@ impl TaktApp {
                     .find(|t| t.id == tid)
                     .and_then(|t| t.clips.first())
                     .map(|c| c.id());
-                self.selected_notes.clear();
-                self.piano_isolate_notes = false;
+                self.clear_note_selection();
                 if self.clip_preview_raw {
                     self.clip_preview_raw = false;
                     self.compile_and_send_snapshot();

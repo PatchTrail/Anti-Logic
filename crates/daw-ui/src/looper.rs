@@ -36,36 +36,34 @@ pub(crate) fn track_hotkey_index(physical: Physical) -> Option<usize> {
     }
 }
 
-/// Convert raw `(start_abs, end_abs)` ticks recorded during looping playback into a `(rel_start, duration)`
-/// strictly contained inside `[0, loop_len)`. Safely handles loop wraps (`end_abs < start_abs`)!
-pub(crate) fn wrap_note_into_loop(
-    clip_start: Tick,
-    loop_len: Tick,
-    start_abs: Tick,
-    end_abs: Tick,
-) -> (Tick, Tick) {
-    let len = loop_len.0.max(240);
-    let raw_start = (start_abs.0 - clip_start.0).rem_euclid(len);
-    let raw_dur = if end_abs.0 >= start_abs.0 {
-        end_abs.0 - start_abs.0
-    } else {
-        // Wrapped across the loop boundary between NoteOn and NoteOff.
-        (len - (start_abs.0 - clip_start.0).rem_euclid(len))
-            + (end_abs.0 - clip_start.0).rem_euclid(len)
-    };
-    let clamped_dur = raw_dur.max(120).min((len - raw_start).max(120));
-    (Tick(raw_start), Tick(clamped_dur))
+/// The tempo as it stands in its field: "120", "92.5".
+pub(crate) fn bpm_text(bpm: f64) -> String {
+    ((bpm * 100.0).round() / 100.0).to_string()
 }
 
-/// Snap every note's start offset inside a loop clip to the nearest `grid_ticks`, keeping it inside `[0, loop_len)`.
-pub(crate) fn quantize_clip_notes(notes: &mut [MidiNote], grid_ticks: i64, loop_len: Tick) {
+/// Length of a note that was recorded while the song was looping. It ends at the loop's end when the
+/// key was still held there (then `end` comes before `start`).
+pub(crate) fn looped_note_length(loop_end: Tick, start: Tick, end: Tick) -> Tick {
+    let to_end = if start < loop_end { loop_end.0 - start.0 } else { i64::MAX };
+    let played = if end < start { to_end } else { end.0 - start.0 };
+    Tick(played.min(to_end).max(120))
+}
+
+/// Snap every note of a clip to the song's grid, keeping it inside `[0, loop_len)`. `origin` is the song
+/// position of the clip's tick 0.
+pub(crate) fn quantize_clip_notes(notes: &mut [MidiNote], grid_ticks: i64, loop_len: Tick, origin: i64) {
     if grid_ticks <= 0 || loop_len.0 <= 0 {
         return;
     }
-    let max_start = (loop_len.0 - grid_ticks).max(0);
     for n in notes {
-        let snapped = ((n.start.0 + grid_ticks / 2) / grid_ticks) * grid_ticks;
-        n.start = Tick(snapped.clamp(0, max_start));
+        let mut snapped = (n.start.0 + origin + grid_ticks / 2).div_euclid(grid_ticks) * grid_ticks - origin;
+        if snapped >= loop_len.0 {
+            snapped -= grid_ticks;
+        }
+        if snapped < 0 {
+            snapped += grid_ticks;
+        }
+        n.start = Tick(snapped.clamp(0, loop_len.0 - 1));
         let max_len = (loop_len.0 - n.start.0).max(120);
         if n.length.0 > max_len {
             n.length = Tick(max_len);
@@ -280,14 +278,11 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_note_handles_normal_and_boundary_crossing() {
-        let len = Tick(15_360); // 4 bars in 4/4
-        let (s1, d1) = wrap_note_into_loop(Tick(0), len, Tick(960), Tick(1440));
-        assert_eq!((s1.0, d1.0), (960, 480));
-        // Started near end of bar 4 (15000), released after wrapping to bar 1 (300)
-        let (s2, d2) = wrap_note_into_loop(Tick(0), len, Tick(15_000), Tick(300));
-        assert_eq!(s2.0, 15_000);
-        assert_eq!(d2.0, 360); // Clamped cleanly to loop end so it never overflows clip!
+    fn looped_notes_end_at_the_loop_end() {
+        let end = Tick(15_360); // 4 bars in 4/4
+        assert_eq!(looped_note_length(end, Tick(960), Tick(1440)), Tick(480));
+        assert_eq!(looped_note_length(end, Tick(15_000), Tick(300)), Tick(360)); // held over the jump
+        assert_eq!(looped_note_length(end, Tick(15_300), Tick(15_340)), Tick(120));
     }
 
     #[test]
@@ -297,9 +292,13 @@ mod tests {
             MidiNote { id: NoteId(1), pitch: 60, start: Tick(210), length: Tick(300), velocity: 100, muted: false },
             MidiNote { id: NoteId(2), pitch: 64, start: Tick(3790), length: Tick(600), velocity: 100, muted: false },
         ];
-        quantize_clip_notes(&mut notes, 240, len);
+        quantize_clip_notes(&mut notes, 240, len, 0);
         assert_eq!(notes[0].start.0, 240);
         assert_eq!(notes[1].start.0, 3600);
         assert_eq!(notes[1].length.0, 240);
+        // The clip begins between two grid lines: a note that is in time stays where it is.
+        notes[0].start = Tick(840);
+        quantize_clip_notes(&mut notes[..1], 240, len, 3_000);
+        assert_eq!(notes[0].start, Tick(840));
     }
 }

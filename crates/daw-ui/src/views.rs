@@ -157,9 +157,9 @@ impl TaktApp {
                     .on_submit(Message::BpmCommit)
                     .size(13.0)
                     .padding([1, 3])
-                    .width(Length::Fixed(42.0)),
+                    .width(Length::Fixed(52.0)),
             ]
-            .width(Length::Fixed(44.0))
+            .width(Length::Fixed(54.0))
             .spacing(1)
             .align_x(iced::Alignment::Center),
             column![

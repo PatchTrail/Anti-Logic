@@ -317,7 +317,7 @@ impl TaktApp {
             .map(|t| t.name.clone())
             .unwrap_or_default();
         let tempo_map = project.build_tempo_map();
-        let bpm_draft = format!("{:.0}", tempo_map.initial_bpm());
+        let bpm_draft = looper::bpm_text(tempo_map.initial_bpm());
 
         let req_sr = app_config.sample_rate.max(8_000);
         let snap = Arc::new(ArrangementSnapshot::compile(
@@ -592,7 +592,7 @@ impl TaktApp {
 
     fn sync_drafts(&mut self) {
         self.tempo_map = self.project.build_tempo_map();
-        self.bpm_draft = format!("{:.0}", self.tempo_map.initial_bpm());
+        self.bpm_draft = looper::bpm_text(self.tempo_map.initial_bpm());
         self.track_name_draft = self
             .selected_track
             .and_then(|id| self.project.tracks.iter().find(|t| t.id == id))
@@ -695,7 +695,8 @@ impl TaktApp {
                     self.recording = false;
                     self.notice = "Loop overdub stopped — playback continuing".into();
                 } else {
-                    if let Some(tid) = self.selected_track {
+                    let target = self.midi_target().or(self.selected_track);
+                    if let Some(tid) = target {
                         if self.is_track_locked(tid) {
                             self.notice = "Track is locked — unlock it or select another track to loop-record".into();
                             return iced::Task::none();
@@ -726,7 +727,8 @@ impl TaktApp {
                     };
                     self.project.loop_enabled = true;
                     let active_bars = ((loop_len.0 as f64 / bar_ticks.max(1) as f64).round() as i64).max(1);
-                    if let Some(tid) = self.selected_track
+                    let mut loop_clip = None;
+                    if let Some(tid) = target
                         && let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
                     {
                         // Takes wrap around the loop, so only a clip starting exactly at the loop can hold them.
@@ -756,7 +758,7 @@ impl TaktApp {
                             {
                                 *length = loop_len;
                             }
-                            self.selected_clip = Some(c.id());
+                            loop_clip = Some(c.id());
                         } else {
                             let cid = self.ids.clip();
                             t.clips.push(Clip::Midi {
@@ -775,8 +777,11 @@ impl TaktApp {
                                 gain_db: 0.0,
                                 automation: Vec::new(),
                             });
-                            self.selected_clip = Some(cid);
+                            loop_clip = Some(cid);
                         }
+                    }
+                    if loop_clip.is_some() && target == self.selected_track {
+                        self.selected_clip = loop_clip;
                     }
                     self.commit_edit("Arm Loop Record", before);
                     self.recording = true;
@@ -934,7 +939,7 @@ impl TaktApp {
                         return iced::Task::none();
                     }
                     let before = self.project.clone();
-                    if let Some(Clip::Midi { notes, length, content_offset_ticks, .. }) =
+                    if let Some(Clip::Midi { notes, start, length, content_offset_ticks, .. }) =
                         self.find_clip_mut(tid, cid)
                     {
                         // Keep notes inside their own clip, not inside the cycle range: a clip longer
@@ -942,7 +947,7 @@ impl TaktApp {
                         let clip_end = Tick(content_offset_ticks.0.max(0) + length.0.max(1));
                         for n in notes.iter_mut() {
                             let bound = if n.start < clip_end { clip_end } else { Tick(i64::MAX / 4) };
-                            looper::quantize_clip_notes(std::slice::from_mut(n), grid, bound);
+                            looper::quantize_clip_notes(std::slice::from_mut(n), grid, bound, start.0 - content_offset_ticks.0);
                         }
                         let count = notes.len();
                         self.commit_edit("Quantize Loop Clip", before);
@@ -1007,7 +1012,8 @@ impl TaktApp {
                 self.text_focus = [false; 4];
                 self.kb.enabled = !self.settings_open;
                 // "nan" and "inf" parse as numbers but would make the project unsaveable.
-                if let Some(bpm) = self.bpm_draft.trim().parse::<f64>().ok().filter(|b| b.is_finite()) {
+                let unchanged = self.bpm_draft.trim() == looper::bpm_text(self.project.build_tempo_map().initial_bpm());
+                if let Some(bpm) = self.bpm_draft.trim().parse::<f64>().ok().filter(|b| b.is_finite() && !unchanged) {
                     let clamped = bpm.clamp(20.0, 400.0);
                     let before = self.project.clone();
                     if self.project.tempo_map.is_empty() {
@@ -1017,7 +1023,7 @@ impl TaktApp {
                     }
                     self.commit_edit("Change Tempo", before);
                 }
-                self.bpm_draft = format!("{:.0}", self.project.build_tempo_map().initial_bpm());
+                self.bpm_draft = looper::bpm_text(self.project.build_tempo_map().initial_bpm());
             }
             Message::NewProject(template) => {
                 if self.has_unsaved_changes() {

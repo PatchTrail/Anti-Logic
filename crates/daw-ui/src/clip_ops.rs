@@ -552,6 +552,9 @@ impl TaktApp {
         let before = self.project.clone();
         let track = self.project.tracks.iter_mut().find(|t| t.id == tid).ok_or("Track not found")?;
         let pos = track.clips.iter().position(|c| c.id() == cid).ok_or("Clip not found")?;
+        if track.clips[pos].loop_enabled() {
+            return Err("This clip repeats. Switch its Loop off first, then split it".into());
+        }
         let (left, right) =
             split_clip_at_tick(&track.clips[pos], at, &mut self.ids, &self.tempo_map, self.sample_rate)
                 .ok_or("Move playhead inside the clip to split it")?;
