@@ -158,6 +158,7 @@ struct TaktApp {
     selected_track: Option<TrackId>,
     /// Tracks with the record dot on: at most one that plays notes and one audio track.
     armed_tracks: Vec<TrackId>,
+    asio_drivers: Vec<String>,
     /// Live notes that sound now, and the track each was sent to.
     live_notes: HashMap<u8, TrackId>,
     selected_clip: Option<ClipId>,
@@ -289,7 +290,7 @@ impl TaktApp {
     }
 
     fn new_with_options(open_folder: Option<PathBuf>, cli_agent_port: Option<u16>) -> Self {
-        let app_config = config::load_config();
+        let mut app_config = config::load_config();
         let project = Project::new_starter();
         let ids = project.next_id_gen();
         let selected_track = project.tracks.first().map(|t| t.id);
@@ -313,8 +314,24 @@ impl TaktApp {
             &HashMap::new(),
             &HashMap::new(),
         ));
-        let (audio, status_line, sample_rate) = match AudioHost::start(req_sr, app_config.buffer_size, snap) {
+        let mut sound_notice = String::new();
+        if app_config.asio_starting {
+            app_config.asio_starting = false;
+            if let Some(driver) = app_config.asio_driver.take() {
+                sound_notice = format!("'{driver}' did not work last time, so Windows sound is used. You can choose it again in Prefs > Audio & Theme.");
+            }
+            let _ = config::save_config(&app_config);
+        }
+        if app_config.asio_driver.is_some() {
+            app_config.asio_starting = true; // cleared once sound is running
+            let _ = config::save_config(&app_config);
+        }
+        let asio = app_config.asio_driver.as_deref();
+        let (audio, status_line, sample_rate) = match AudioHost::start_with(asio, req_sr, app_config.buffer_size, snap) {
             Ok(mut host) => {
+                if let (Some(driver), Some(why)) = (asio, host.fallback_reason()) {
+                    sound_notice = format!("Windows sound is used, because '{driver}' did not start: {why}");
+                }
                 let info = host.info();
                 let actual_sr = info.sample_rate.max(8_000);
                 if actual_sr != req_sr {
@@ -370,9 +387,10 @@ impl TaktApp {
             xruns: 0,
             dropouts: DropoutWatch::default(),
             status_line,
-            notice: String::new(),
+            notice: sound_notice,
             selected_track,
             armed_tracks: Vec::new(),
+            asio_drivers: daw_audio::list_asio_drivers(),
             live_notes: HashMap::new(),
             selected_clip,
             selected_notes: HashSet::new(),
@@ -804,6 +822,12 @@ impl TaktApp {
                 self.app_config.buffer_size = buf;
                 let _ = config::save_config(&self.app_config);
                 self.notice = format!("Saved buffer {buf} frames (restart to apply)");
+            }
+            Message::SetSoundOutput(output) => {
+                self.notice = format!("Saved sound output: {output} (restart to apply)");
+                self.app_config.asio_driver = output.0;
+                self.app_config.asio_starting = false;
+                let _ = config::save_config(&self.app_config);
             }
             Message::PickExportDir => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Choose Default Export Folder").pick_folder() {

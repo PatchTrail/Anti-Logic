@@ -4,7 +4,7 @@ mod input;
 pub use input::{AudioInputRecorder, interleaved_to_stereo, list_input_devices};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
+use cpal::{BufferSize, Device, ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use daw_core::{DeviceId, ParamId, TrackId};
 use daw_engine::{
     ArrangementSnapshot, AudioEngine, EngineCommand, LiveMidiMsg, LiveProcessorPayload,
@@ -48,6 +48,9 @@ pub struct AudioHost {
     sched_nice: Arc<AtomicI32>,
     xrun_count: Arc<AtomicU64>,
     non_rt_warnings: Arc<AtomicU64>,
+    device_lost: Arc<AtomicBool>,
+    /// Why the chosen driver is not in use.
+    fallback_reason: Option<String>,
     monitor_ring: Arc<MonitorRing>,
     midi_inbox: Arc<daw_engine::MidiInbox>,
     track_meters: Arc<TrackMeters>,
@@ -119,7 +122,126 @@ fn helper_count() -> usize {
     std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2)).min(3)
 }
 
+/// Whether this build can use ASIO drivers.
+pub const HAS_ASIO: bool = cfg!(all(windows, feature = "asio"));
+
+/// Names of the installed ASIO drivers. Does not load any of them.
+pub fn list_asio_drivers() -> Vec<String> {
+    #[cfg(all(windows, feature = "asio"))]
+    return asio_sys::Asio::new().driver_names();
+    #[cfg(not(all(windows, feature = "asio")))]
+    Vec::new()
+}
+
+/// ASIO lets one driver be loaded at a time, and looking for a device loads it.
+#[cfg(all(windows, feature = "asio"))]
+fn find_asio_device(driver: &str) -> Result<Device, String> {
+    let host = cpal::host_from_id(cpal::HostId::Asio).map_err(|e| e.to_string())?;
+    let mut devices = host.devices().map_err(|e| e.to_string())?;
+    let found = devices.find(|d| d.description().is_ok_and(|n| n.name() == driver));
+    found.ok_or_else(|| "the driver did not start. Is the device connected?".into())
+}
+
+#[cfg(not(all(windows, feature = "asio")))]
+fn find_asio_device(_driver: &str) -> Result<Device, String> {
+    Err("this version has no ASIO support".into())
+}
+
+/// The system's normal sound output.
+fn find_system_device() -> Result<(Device, String), String> {
+    #[cfg(target_os = "linux")]
+    let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
+    #[cfg(not(target_os = "linux"))]
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "No default audio output device found".to_string())?;
+    Ok((device, format!("{:?}", host.id())))
+}
+
+/// The engine makes `f32`; most ASIO drivers want whole numbers.
+fn build_stream<T: SizedSample + FromSample<f32> + Send + 'static>(
+    device: &Device,
+    cfg: StreamConfig,
+    mut render: impl FnMut(&mut [f32]) + Send + 'static,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<Stream, cpal::Error> {
+    let mut made = vec![0.0f32; 4096 * usize::from(cfg.channels)];
+    device.build_output_stream(
+        cfg,
+        move |data: &mut [T], _| {
+            for part in data.chunks_mut(made.len()) {
+                let made = &mut made[..part.len()];
+                render(made);
+                for (out, s) in part.iter_mut().zip(made) {
+                    *out = T::from_sample(s.clamp(-1.0, 1.0));
+                }
+            }
+        },
+        on_error,
+        None,
+    )
+}
+
 impl AudioHost {
+    /// Open the ASIO driver called `asio_driver`, or the default output when there is none or it
+    /// does not work: see [`Self::fallback_reason`].
+    pub fn start_with(
+        asio_driver: Option<&str>,
+        preferred_sample_rate: u32,
+        buffer_frames: u32,
+        initial_snapshot: Arc<ArrangementSnapshot>,
+    ) -> Result<Self, String> {
+        let Some(driver) = asio_driver else {
+            return Self::start(preferred_sample_rate, buffer_frames, initial_snapshot);
+        };
+        match Self::start_asio(driver, preferred_sample_rate, buffer_frames, &initial_snapshot) {
+            Ok(host) => Ok(host),
+            Err(why) => {
+                let mut host = Self::start(preferred_sample_rate, buffer_frames, initial_snapshot)?;
+                host.fallback_reason = Some(why);
+                Ok(host)
+            }
+        }
+    }
+
+    fn start_asio(
+        driver: &str,
+        preferred_sample_rate: u32,
+        buffer_frames: u32,
+        snapshot: &Arc<ArrangementSnapshot>,
+    ) -> Result<Self, String> {
+        let device = find_asio_device(driver)?;
+        let own_rate = device.default_output_config().map_or(0, |c| c.sample_rate());
+        let mut error = String::new();
+        // The driver may insist on its own buffer size or sample rate.
+        for rate in [preferred_sample_rate, own_rate] {
+            for size in [BufferSize::Fixed(buffer_frames), BufferSize::Default] {
+                if rate < 8_000 {
+                    continue;
+                }
+                match Self::start_on(&device, "ASIO".into(), rate, size, snapshot.clone()) {
+                    Ok(mut host) => {
+                        host.requested_buffer = host._stream.buffer_size().unwrap_or(buffer_frames);
+                        return Ok(host);
+                    }
+                    Err(e) => error = e,
+                }
+            }
+        }
+        Err(error)
+    }
+
+    /// Why the chosen ASIO driver is not in use, if so.
+    pub fn fallback_reason(&self) -> Option<&str> {
+        self.fallback_reason.as_deref()
+    }
+
+    /// Once after the sound device stopped working or changed its settings.
+    pub fn take_device_lost(&self) -> bool {
+        self.device_lost.swap(false, Ordering::Relaxed)
+    }
+
     /// Open the default output at `preferred_sample_rate`, or at the device's own rate when it
     /// refuses that one. Check `info().sample_rate` for the rate actually in use.
     pub fn start(
@@ -138,11 +260,7 @@ impl AudioHost {
     }
 
     fn default_output_rate() -> Option<u32> {
-        #[cfg(target_os = "linux")]
-        let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
-        #[cfg(not(target_os = "linux"))]
-        let host = cpal::default_host();
-        Some(host.default_output_device()?.default_output_config().ok()?.sample_rate())
+        Some(find_system_device().ok()?.0.default_output_config().ok()?.sample_rate())
     }
 
     fn start_at(
@@ -150,14 +268,20 @@ impl AudioHost {
         buffer_frames: u32,
         initial_snapshot: Arc<ArrangementSnapshot>,
     ) -> Result<Self, String> {
-        #[cfg(target_os = "linux")]
-        let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
-        #[cfg(not(target_os = "linux"))]
-        let host = cpal::default_host();
-        let host_name = format!("{:?}", host.id());
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "No default audio output device found".to_string())?;
+        let (device, host_name) = find_system_device()?;
+        let size = BufferSize::Fixed(buffer_frames);
+        let mut host = Self::start_on(&device, host_name, preferred_sample_rate, size, initial_snapshot)?;
+        host.requested_buffer = buffer_frames;
+        Ok(host)
+    }
+
+    fn start_on(
+        device: &Device,
+        host_name: String,
+        preferred_sample_rate: u32,
+        buffer_size: BufferSize,
+        initial_snapshot: Arc<ArrangementSnapshot>,
+    ) -> Result<Self, String> {
         let device_name = device
             .description()
             .map(|d| d.to_string())
@@ -171,7 +295,7 @@ impl AudioHost {
         let cfg = StreamConfig {
             channels,
             sample_rate,
-            buffer_size: BufferSize::Fixed(buffer_frames),
+            buffer_size,
         };
 
         let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAP);
@@ -183,6 +307,7 @@ impl AudioHost {
         let sched_nice = Arc::new(AtomicI32::new(0));
         let xrun_count = Arc::new(AtomicU64::new(0));
         let non_rt_warnings = Arc::new(AtomicU64::new(0));
+        let device_lost = Arc::new(AtomicBool::new(false));
 
         let mut engine = AudioEngine::new(
             sample_rate,
@@ -206,54 +331,62 @@ impl AudioHost {
         let xruns = xrun_count.clone();
         let xruns_err = xrun_count.clone();
         let warn_cnt = non_rt_warnings.clone();
+        let lost = device_lost.clone();
         let sched_done = AtomicBool::new(false);
 
+        let render = move |data: &mut [f32]| {
+            if !sched_done.swap(true, Ordering::Relaxed) {
+                try_elevate_thread_sched_fifo(65);
+                #[cfg(unix)]
+                unsafe {
+                    let pol = libc::sched_getscheduler(0);
+                    let mut param = std::mem::zeroed::<libc::sched_param>();
+                    let _ = libc::sched_getparam(0, &mut param);
+                    let nice = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    sp.store(pol, Ordering::Relaxed);
+                    spr.store(param.sched_priority, Ordering::Relaxed);
+                    sn.store(nice, Ordering::Relaxed);
+                }
+                #[cfg(not(unix))]
+                {
+                    sp.store(0, Ordering::Relaxed);
+                    spr.store(0, Ordering::Relaxed);
+                    sn.store(0, Ordering::Relaxed);
+                }
+            }
+            let t0 = Instant::now();
+            let frames = (data.len() / channels as usize).max(1);
+            let budget_us = (frames as f64 * 1_000_000.0 / sample_rate as f64).max(1.0);
+            engine.last_xruns = xruns.load(Ordering::Relaxed);
+            engine.process_interleaved(data, channels as usize);
+            let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+            engine.last_cpu_load = (elapsed_us / budget_us) as f32;
+            if elapsed_us > budget_us {
+                xruns.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        let on_error = move |err: cpal::Error| {
+            let msg = err.to_string();
+            // Phase 0 finding: cpal reports non-fatal rtkit/DBus promotion failures here.
+            if msg.contains("real-time priority") || msg.contains("AudioThreadPriorityError") {
+                warn_cnt.fetch_add(1, Ordering::Relaxed);
+            } else {
+                if matches!(err.kind(), ErrorKind::StreamInvalidated | ErrorKind::DeviceNotAvailable | ErrorKind::DeviceChanged) {
+                    lost.store(true, Ordering::Relaxed);
+                }
+                xruns_err.fetch_add(1, Ordering::Relaxed);
+                eprintln!("[daw-audio] stream error: {msg}");
+            }
+        };
+
         let stream = match default_cfg.sample_format() {
-            SampleFormat::F32 => device.build_output_stream(
-                cfg,
-                move |data: &mut [f32], _| {
-                    if !sched_done.swap(true, Ordering::Relaxed) {
-                        try_elevate_thread_sched_fifo(65);
-                        #[cfg(unix)]
-                        unsafe {
-                            let pol = libc::sched_getscheduler(0);
-                            let mut param = std::mem::zeroed::<libc::sched_param>();
-                            let _ = libc::sched_getparam(0, &mut param);
-                            let nice = libc::getpriority(libc::PRIO_PROCESS, 0);
-                            sp.store(pol, Ordering::Relaxed);
-                            spr.store(param.sched_priority, Ordering::Relaxed);
-                            sn.store(nice, Ordering::Relaxed);
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            sp.store(0, Ordering::Relaxed);
-                            spr.store(0, Ordering::Relaxed);
-                            sn.store(0, Ordering::Relaxed);
-                        }
-                    }
-                    let t0 = Instant::now();
-                    let frames = (data.len() / channels as usize).max(1);
-                    let budget_us = (frames as f64 * 1_000_000.0 / sample_rate as f64).max(1.0);
-                    engine.last_xruns = xruns.load(Ordering::Relaxed);
-                    engine.process_interleaved(data, channels as usize);
-                    let elapsed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
-                    engine.last_cpu_load = (elapsed_us / budget_us) as f32;
-                    if elapsed_us > budget_us {
-                        xruns.fetch_add(1, Ordering::Relaxed);
-                    }
-                },
-                move |err| {
-                    let msg = err.to_string();
-                    // Phase 0 finding: cpal reports non-fatal rtkit/DBus promotion failures here.
-                    if msg.contains("real-time priority") || msg.contains("AudioThreadPriorityError") {
-                        warn_cnt.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        xruns_err.fetch_add(1, Ordering::Relaxed);
-                        eprintln!("[daw-audio] stream error: {msg}");
-                    }
-                },
-                None,
-            ),
+            SampleFormat::F32 => {
+                let mut render = render;
+                device.build_output_stream(cfg, move |data: &mut [f32], _| render(data), on_error, None)
+            }
+            SampleFormat::I32 => build_stream::<i32>(device, cfg, render, on_error),
+            SampleFormat::I24 => build_stream::<cpal::I24>(device, cfg, render, on_error),
+            SampleFormat::I16 => build_stream::<i16>(device, cfg, render, on_error),
             other => return Err(format!("Unsupported output sample format: {other:?}")),
         }
         .map_err(|e| format!("Failed to build output stream: {e}"))?;
@@ -266,7 +399,7 @@ impl AudioHost {
             _stream: stream,
             sample_rate,
             channels,
-            requested_buffer: buffer_frames,
+            requested_buffer: 0,
             host_name,
             device_name,
             cmd_tx,
@@ -278,6 +411,8 @@ impl AudioHost {
             sched_nice,
             xrun_count,
             non_rt_warnings,
+            device_lost,
+            fallback_reason: None,
             monitor_ring,
             midi_inbox,
             track_meters,

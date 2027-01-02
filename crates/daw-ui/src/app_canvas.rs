@@ -1261,6 +1261,10 @@ impl TaktApp {
                         self.peak_r = t.master_peak_r.max(self.peak_r * 0.85);
                         (self.lufs, self.lufs_now, self.true_peak) = (t.lufs, t.lufs_now, t.true_peak);
                         self.cpu_load = t.cpu_load;
+                        if self.app_config.asio_starting {
+                            self.app_config.asio_starting = false;
+                            let _ = config::save_config(&self.app_config);
+                        }
                         self.audio_helpers = t.helpers;
                         self.xruns = t.xruns;
                     } else {
@@ -1272,6 +1276,9 @@ impl TaktApp {
                             let p = self.track_peaks.entry(t.id).or_default();
                             *p = a.take_track_peak(t.id).max(*p * 0.85);
                         }
+                    }
+                    if a.take_device_lost() {
+                        self.notice = "The sound device was changed or disconnected. Save your song and restart Anti-Logic.".into();
                     }
                     let info = a.info();
                     self.status_line = format!(

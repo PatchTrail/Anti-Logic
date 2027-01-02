@@ -37,7 +37,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p dist/anti-logic-linux-x86_64/assets/bundled
-          cp target/release/anti-logic target/release/daw-scan README.md docs/USER_MANUAL.md THIRD_PARTY_LICENSES.txt dist/anti-logic-linux-x86_64/
+          cp target/release/anti-logic target/release/daw-scan README.md docs/USER_MANUAL.md LICENSE THIRD_PARTY_LICENSES.txt dist/anti-logic-linux-x86_64/
           cp -r scripts examples assets/drums dist/anti-logic-linux-x86_64/
           mv dist/anti-logic-linux-x86_64/drums dist/anti-logic-linux-x86_64/assets/drums
           curl -fsSL "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2" \
@@ -56,18 +56,28 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTFLAGS: "-C target-feature=+crt-static"
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build Windows release binaries (Experimental / Untested)
-        run: cargo build --release -p daw-ui -p daw-scan
+      # asio-sys 0.4 does not build with SDK 2.3.5, which it would download by itself.
+      - name: Get the Steinberg ASIO SDK (used under the GPLv3)
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/asio.zip"
+          Invoke-WebRequest -Uri "https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "D5EBF0C20DD2C5F43771FD0C1418F4B361BF52434EE670097CFA6B3A335E2ECA") { throw "ASIO SDK: wrong checksum" }
+          Expand-Archive $zip "$env:RUNNER_TEMP/asio"
+          "CPAL_ASIO_DIR=$env:RUNNER_TEMP\asio\ASIOSDK" | Add-Content $env:GITHUB_ENV
+      - name: Build Windows release binaries
+        run: cargo build --release -p daw-ui -p daw-scan --features daw-ui/asio
       - name: Stage Windows files (drums, SoundFont & demo song)
         shell: pwsh
         run: |
           $pkg = "dist/anti-logic-windows-x86_64"
           New-Item -ItemType Directory -Force "$pkg/assets/bundled", "$pkg/scripts", "$pkg/examples" | Out-Null
-          Copy-Item target/release/anti-logic.exe, target/release/daw-scan.exe, README.md, docs/USER_MANUAL.md, THIRD_PARTY_LICENSES.txt "$pkg/"
+          Copy-Item target/release/anti-logic.exe, target/release/daw-scan.exe, README.md, docs/USER_MANUAL.md, LICENSE, THIRD_PARTY_LICENSES.txt "$pkg/"
           Copy-Item -Recurse assets/drums "$pkg/assets/drums"
           Copy-Item examples/Back-Again.alo "$pkg/examples/"
           Copy-Item scripts/anti-logic-worker.py "$pkg/scripts/"
@@ -79,7 +89,8 @@ jobs:
           WARNING: EXPERIMENTAL
           Built automatically by GitHub Actions with static CRT, bundled CC0 drums,
           GeneralUser GS SoundFont, and the 'Back Again' demo song so it runs offline.
-          - Audio uses WASAPI via cpal.
+          - Sound plays through Windows, or through an ASIO(R) driver: see Prefs > Audio & Theme.
+            ASIO is a registered trademark of Steinberg Media Technologies GmbH.
           - CLAP & VST3 plugins work, with their own windows (LV2 is Linux-only).
           Please report any issues on https://github.com/PatchTrail/Anti-Logic/issues
           "@ | Set-Content "$pkg/WINDOWS_README.txt"

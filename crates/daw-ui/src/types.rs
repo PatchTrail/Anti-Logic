@@ -36,6 +36,19 @@ impl std::fmt::Display for AutoTargetChoice {
     }
 }
 
+/// What plays the sound: Windows itself, or the ASIO driver of this name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SoundOutput(pub(crate) Option<String>);
+
+impl std::fmt::Display for SoundOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("Windows sound (standard)"),
+            Some(driver) => write!(f, "ASIO: {driver}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClapChoice {
     pub(crate) id: String,
@@ -202,6 +215,7 @@ pub(crate) enum Message {
     ToggleSettings,
     SetConfigSampleRate(u32),
     SetConfigBufferSize(u32),
+    SetSoundOutput(SoundOutput),
     PickExportDir,
     PluginPathDraftChanged(String),
     AddCustomPluginDir,

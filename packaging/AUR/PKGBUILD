@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Native Rust DAW with CLAP/VST3/LV2 hosting, self-contained .alo projects, live mic recording, and built-in Pitch Correct FX"
 arch=('x86_64')
 url="https://github.com/PatchTrail/Anti-Logic"
-license=('MIT')
+license=('GPL-3.0-or-later')
 depends=('pipewire' 'alsa-lib' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'gtk3' 'vulkan-icd-loader' 'lilv')
 optdepends=('ffmpeg: MP3, AAC/M4A, and FLAC export'
             'clap-plugins: optional companion CLAP instruments & effects'
@@ -37,4 +37,5 @@ package() {
   install -Dm644 docs/USER_MANUAL.md "$pkgdir/usr/share/doc/$pkgname/USER_MANUAL.md"
   install -Dm644 docs/plugin-dev.md "$pkgdir/usr/share/doc/$pkgname/plugin-dev.md"
   install -Dm644 THIRD_PARTY_LICENSES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.txt"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

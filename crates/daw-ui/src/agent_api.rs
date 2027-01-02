@@ -288,6 +288,36 @@ impl TaktApp {
                     "device": self.selected_mic_label(), "devices": self.mic_devices, "level": self.mic_level,
                 }))
             }
+            ("GET", "/v1/audio") | ("POST", "/v1/audio") => {
+                let (body, mut changed) = (&req.body, false);
+                if let Some(v) = body.get("asio_driver") {
+                    let driver = v.as_str().map(str::to_string);
+                    if driver.as_ref().is_some_and(|d| !self.asio_drivers.contains(d)) {
+                        return (404, json!({ "error": "No such ASIO driver", "asio_drivers": self.asio_drivers }));
+                    }
+                    let _ = self.update(Message::SetSoundOutput(SoundOutput(driver)));
+                    changed = true;
+                }
+                for (key, allowed) in [("buffer_size", 32..=8192), ("sample_rate", 8_000..=192_000)] {
+                    let Some(v) = body.get(key) else { continue };
+                    let Some(v) = v.as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| allowed.contains(v)) else {
+                        return (400, json!({ "error": format!("'{key}' is out of range") }));
+                    };
+                    let message = if key == "buffer_size" { Message::SetConfigBufferSize(v) } else { Message::SetConfigSampleRate(v) };
+                    let _ = self.update(message);
+                    changed = true;
+                }
+                let info = self.audio.as_ref().map(|a| a.info());
+                (200, json!({
+                    "ok": true, "restart_needed": changed,
+                    "asio_driver": self.app_config.asio_driver, "asio_drivers": self.asio_drivers,
+                    "buffer_size": self.app_config.buffer_size, "sample_rate": self.app_config.sample_rate,
+                    "in_use": info.map(|i| json!({
+                        "system": i.host_name, "device": i.device_name, "sample_rate": i.sample_rate,
+                        "buffer_size": i.requested_buffer, "dropouts": self.xruns,
+                    })),
+                }))
+            }
             ("GET", "/v1/midi") | ("POST", "/v1/midi") => {
                 if let Some(on) = req.body.get("enabled").and_then(Value::as_bool) {
                     self.set_midi_input(on);

@@ -3001,6 +3001,7 @@ impl TaktApp {
                     &self.installed_models,
                     &self.mic_devices,
                     self.midi_inputs.as_ref().map_or(&[], |m| m.devices()),
+                    &self.asio_drivers,
                     self.selected_mic_label(),
                     &self.layout_name_draft,
                     &self.plugin_path_draft,

@@ -105,6 +105,7 @@ All takes stay in the project, so you can change your mind later.
 
 Crackles and short gaps usually mean that the computer could not calculate the sound in time. The level meters do not show this, so Anti-Logic tells you when it happens. The number after the **CPU** percentage counts these dropouts.
 
+- **On Windows with an audio interface:** choose its driver under **`Sound Output`**, as described below.
 - Choose a larger **Buffer Size** in **`Prefs` > `Audio & Theme`** and restart the app. 512 is a good start; smaller values are only useful for playing live.
 - **Freeze** tracks with many effects.
 
@@ -113,6 +114,20 @@ Heavy songs are spread over several processor cores by themselves, and exports u
 ### Loudness Meter
 
 **Song loudness**, below the level meter on the left, shows how loud the song is to the ear, in LUFS, measured from the moment you pressed play. Spotify and YouTube play songs at about **-14 LUFS**: louder songs are turned down, so there is nothing to gain from going far above it. The line below tells you in words whether the level is fine. Measuring pauses while the metronome is on. After an export, the loudness of the whole song is shown.
+
+### Sound Output on Windows (ASIO®)
+
+<img src="../assets/branding/asio/asio-compatible.png" alt="ASIO Compatible" height="70">
+
+Anti-Logic normally plays through Windows. If you have an audio interface, its ASIO driver gives you less delay between pressing a key and hearing the note. Install the driver from the maker's website, choose it in **`Prefs` > `Audio & Theme` > `Sound Output`** and restart Anti-Logic.
+
+- While an ASIO driver is in use, other programs may be silent: that is how many of these drivers work.
+- The driver can insist on its own buffer size or sample rate. What is really in use is shown in the bottom left.
+- The first two outputs of the interface are used. The microphone is still chosen under **`Mic Input`**.
+- If the driver does not start, or stops Anti-Logic from starting, Windows sound is used instead and a message tells you so.
+- On Linux you do not need this: PipeWire already gives short delays.
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
 
 ### MIDI Keyboards & Controllers
 
@@ -270,6 +285,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/screenshot` | `output_path` (`.png`) | `output_path`, `width`, `height` | Saves a picture of the Anti-Logic window, and nothing else on the screen. |
 | `GET /v1/mic`, `POST /v1/mic` | opt: `armed`, `device` | `armed`, `connected`, `recording`, `device`, `devices`, `level` | Arms the microphone and picks the device. Record with `/v1/transport` `record`. |
 | `GET /v1/midi`, `POST /v1/midi` | opt: `enabled`, `typing` | `ok`, `enabled`, `devices`, `typing`, `plays_track` | Shows connected MIDI devices and which track they play, and turns MIDI input or Musical Typing on or off. |
+| `GET /v1/audio`, `POST /v1/audio` | opt: `asio_driver` (name, or `null` for Windows sound), `buffer_size`, `sample_rate` | `ok`, `restart_needed`, `asio_driver`, `asio_drivers`, `buffer_size`, `sample_rate`, `in_use` | Shows and saves the sound settings. Changes apply after a restart. |
 | `POST /v1/plugins/scan` | — | `ok`, `count`, `message` | Looks for plugins in the background. |
 | `POST /v1/plugins/add` | `id` (from `/v1/plugins`, required); opt: `track_id` (effects; Master without it) | `ok`, `device_id`, `track_id` | Instruments get a new track. |
 | `POST /v1/plugins/window` | `device_id` (required); opt: `open` (default `true`) | `ok`, `open` | Opens or closes the plugin's own window. |

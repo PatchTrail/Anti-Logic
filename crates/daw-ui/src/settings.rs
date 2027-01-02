@@ -10,6 +10,13 @@ use iced::{Alignment, Element, Length};
 const SAMPLE_RATES: &[u32] = &[44_100, 48_000, 96_000];
 const BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024];
 
+/// Steinberg asks for it wherever ASIO is switched on.
+fn asio_logo() -> iced::widget::image::Handle {
+    static LOGO: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    let bytes: &[u8] = include_bytes!("../../../assets/branding/asio/asio-compatible-white.png");
+    LOGO.get_or_init(|| iced::widget::image::Handle::from_bytes(bytes)).clone()
+}
+
 pub(crate) fn render_settings<'a>(
     active_tab: crate::types::SettingsTab,
     win_size: iced::Size,
@@ -19,6 +26,7 @@ pub(crate) fn render_settings<'a>(
     installed_models: &'a [crate::neural_models::InstalledModel],
     mic_devices: &'a [String],
     midi_devices: &[String],
+    asio_drivers: &[String],
     selected_mic: String,
     layout_name_draft: &'a str,
     plugin_path_draft: &'a str,
@@ -84,9 +92,38 @@ pub(crate) fn render_settings<'a>(
     .text_size(11)
     .width(Length::Fixed(190.0));
 
+    let sound_output: Option<Element<'a, Message>> = daw_audio::HAS_ASIO.then(|| {
+        use crate::types::SoundOutput;
+        let mut outputs = vec![SoundOutput(None)];
+        outputs.extend(asio_drivers.iter().cloned().map(|d| SoundOutput(Some(d))));
+        let hint = if asio_drivers.is_empty() {
+            "No ASIO\u{ae} driver found. Your audio interface's maker has one on their website."
+        } else {
+            "ASIO\u{ae} drivers give the shortest delay when you play live."
+        };
+        row![
+            text("Sound Output:").size(11).color(theme::TEXT_SECONDARY),
+            pick_list(outputs, Some(SoundOutput(cfg.asio_driver.clone())), Message::SetSoundOutput)
+                .style(theme::pick_list_style)
+                .menu_style(theme::menu_style)
+                .text_size(10.5)
+                .width(Length::Fixed(240.0)),
+            iced::widget::image(asio_logo()).height(Length::Fixed(34.0)),
+            column![
+                text(hint).size(9.0).color(theme::TEXT_MUTED),
+                text("ASIO is a registered trademark of Steinberg Media Technologies GmbH.").size(8.0).color(theme::TEXT_MUTED),
+            ]
+            .spacing(2),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    });
+
     let audio_card = container(
         column![
-            text("SOUND & THEME (restart the app to apply rate and buffer)").size(10).color(theme::LCD_TEAL),
+            text("SOUND & THEME (restart the app to apply output, rate and buffer)").size(10).color(theme::LCD_TEAL),
+            sound_output,
             row![
                 text("Sample Rate (Hz):").size(11).color(theme::TEXT_SECONDARY),
                 sr_pick,

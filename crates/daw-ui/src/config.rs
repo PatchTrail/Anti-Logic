@@ -111,6 +111,10 @@ impl std::fmt::Display for VoiceModel {
 pub struct AppConfig {
     pub sample_rate: u32,
     pub buffer_size: u32,
+    /// ASIO driver to play through on Windows; the normal Windows sound without one.
+    pub asio_driver: Option<String>,
+    /// Set while the driver starts. Still set at the next start, it took the app down with it.
+    pub asio_starting: bool,
     pub theme_preset: ThemePreset,
     pub startup_mode: StartupProjectMode,
     pub custom_clap_paths: Vec<PathBuf>,
@@ -152,6 +156,8 @@ impl Default for AppConfig {
         Self {
             sample_rate: 48_000,
             buffer_size: 128,
+            asio_driver: None,
+            asio_starting: false,
             theme_preset: ThemePreset::LogicGraphite,
             startup_mode: StartupProjectMode::Demo,
             custom_clap_paths: Vec::new(),
