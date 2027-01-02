@@ -49,6 +49,7 @@ pub struct AudioHost {
     xrun_count: Arc<AtomicU64>,
     non_rt_warnings: Arc<AtomicU64>,
     monitor_ring: Arc<MonitorRing>,
+    midi_inbox: Arc<daw_engine::MidiInbox>,
     track_meters: Arc<TrackMeters>,
 }
 
@@ -163,6 +164,8 @@ impl AudioHost {
         let monitor_ring = Arc::new(MonitorRing::new());
         monitor_ring.set_sample_rate(sample_rate);
         engine.set_monitor_ring(monitor_ring.clone());
+        let midi_inbox = Arc::new(daw_engine::MidiInbox::default());
+        engine.set_midi_inbox(midi_inbox.clone());
         let track_meters = engine.track_meters();
         engine.set_snapshot_direct(initial_snapshot);
 
@@ -245,6 +248,7 @@ impl AudioHost {
             xrun_count,
             non_rt_warnings,
             monitor_ring,
+            midi_inbox,
             track_meters,
         })
     }
@@ -252,6 +256,11 @@ impl AudioHost {
     /// Loudest sample of a track since the last call.
     pub fn take_track_peak(&self, track: daw_core::TrackId) -> f32 {
         self.track_meters.take(track)
+    }
+
+    /// Where MIDI devices put their notes.
+    pub fn midi_inbox(&self) -> &Arc<daw_engine::MidiInbox> {
+        &self.midi_inbox
     }
 
     /// Reusable lock-free monitor ring shared with `AudioInputRecorder`.

@@ -54,6 +54,8 @@ fn done_json(out: &std::path::Path, done: &ExportDone) -> Value {
             "duration_s": rep.frames as f64 / rep.sample_rate as f64,
             "peak_db": to_db(rep.peak),
             "rms_db": to_db(rep.rms),
+            "lufs": rep.lufs,
+            "true_peak_db": to_db(rep.true_peak),
         }),
         ExportDone::Stems(n) => {
             json!({ "ok": true, "output_path": out.display().to_string(), "stem_files": n })
@@ -120,10 +122,12 @@ impl TaktApp {
         };
         self.notice = match &res {
             Ok(ExportDone::Mixdown(rep)) => format!(
-                "Exported {:.2}s to {} (peak {:.1} dB)",
+                "Exported {:.2}s to {} (loudness {:.1} LUFS, peak {:.1} dB{})",
                 rep.frames as f64 / rep.sample_rate as f64,
                 job.out.display(),
-                to_db(rep.peak),
+                rep.lufs,
+                to_db(rep.true_peak),
+                if rep.true_peak > 1.0 { ": may distort, turn the master volume down" } else { "" },
             ),
             Ok(ExportDone::Stems(n)) => format!("Exported {n} track stem(s) into {}", job.out.display()),
             Err(e) if e == EXPORT_CANCELLED => "Export cancelled. Nothing was overwritten.".into(),

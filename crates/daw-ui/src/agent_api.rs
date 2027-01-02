@@ -166,6 +166,35 @@ impl TaktApp {
                 },
                 None => (400, json!({ "error": "Missing 'path'" })),
             },
+            ("POST", "/v1/clip/split" | "/v1/clip/crossfade" | "/v1/clip/speed" | "/v1/clip/take") => {
+                let id = |key: &str| req.body.get(key).and_then(Value::as_u64);
+                let number = |key: &str| req.body.get(key).and_then(Value::as_f64);
+                let (Some(tid), Some(cid)) = (id("track_id"), id("clip_id")) else {
+                    return (400, json!({ "error": "Missing numeric 'track_id' and 'clip_id'" }));
+                };
+                let (tid, cid) = (TrackId(tid), ClipId(cid));
+                let res = if req.path.ends_with("/split") {
+                    let at = id("tick").map_or_else(|| self.current_tick(), |t| Tick(t as i64));
+                    self.split_clip(tid, cid, at).map(|(l, r)| json!({ "ok": true, "left_clip_id": l.0, "right_clip_id": r.0 }))
+                } else if req.path.ends_with("/take") {
+                    let n = id("take").and_then(|n| n.checked_sub(1)).ok_or("Missing 'take', counted from 1".to_string());
+                    n.and_then(|n| self.pick_take(tid, cid, n as usize)).map(|()| json!({ "ok": true }))
+                } else if req.path.ends_with("/crossfade") {
+                    let secs = number("seconds").unwrap_or(clip_ops::CROSSFADE_SECS).clamp(0.01, 10.0);
+                    self.crossfade_clip(tid, cid, secs).map(|()| json!({ "ok": true }))
+                } else if req.body.get("fit_to_bars").and_then(Value::as_bool) == Some(true) {
+                    self.fit_clip_to_bars(tid, cid).map(|()| self.ai_task_json())
+                } else {
+                    let (speed, semitones) = self.clip_speed(tid, cid).unwrap_or((1.0, 0.0));
+                    let speed = number("speed").unwrap_or(speed);
+                    let semitones = number("semitones").map_or(semitones, |v| v as f32);
+                    self.set_clip_speed(tid, cid, speed, semitones).map(|()| self.ai_task_json())
+                };
+                match res {
+                    Ok(reply) => (200, reply),
+                    Err(e) => (409, json!({ "error": e })),
+                }
+            }
             ("POST", "/v1/clip/clean" | "/v1/clip/clean/toggle") => {
                 let id = |key: &str| req.body.get(key).and_then(Value::as_u64);
                 let (Some(tid), Some(cid)) = (id("track_id"), id("clip_id")) else {
@@ -190,6 +219,32 @@ impl TaktApp {
                     Ok(()) => (200, json!({ "ok": true })),
                     Err(e) => (409, json!({ "error": e })),
                 }
+            }
+            ("GET", "/v1/mic") | ("POST", "/v1/mic") => {
+                if let Some(name) = req.body.get("device").and_then(Value::as_str) {
+                    self.refresh_mic_devices();
+                    if !self.mic_devices.iter().any(|d| d == name) {
+                        return (404, json!({ "error": "No such microphone", "devices": self.mic_devices }));
+                    }
+                    self.select_mic_device(name.to_string());
+                }
+                if req.body.get("armed").and_then(Value::as_bool).is_some_and(|on| on != self.mic_armed) {
+                    self.toggle_mic_arm();
+                }
+                if self.mic_devices.len() <= 1 {
+                    self.refresh_mic_devices();
+                }
+                (200, json!({
+                    "ok": true, "armed": self.mic_armed, "connected": self.mic_input.is_some(), "recording": self.mic_rec_active,
+                    "device": self.selected_mic_label(), "devices": self.mic_devices, "level": self.mic_level,
+                }))
+            }
+            ("GET", "/v1/midi") | ("POST", "/v1/midi") => {
+                if let Some(on) = req.body.get("enabled").and_then(Value::as_bool) {
+                    self.set_midi_input(on);
+                }
+                let devices = self.midi_inputs.as_ref().map_or(&[][..], |m| m.devices());
+                (200, json!({ "ok": true, "enabled": self.app_config.midi_input, "devices": devices }))
             }
             ("POST", "/v1/view") => {
                 if let Some(page) = req.body.get("preferences").and_then(Value::as_str) {
@@ -327,7 +382,10 @@ impl TaktApp {
                             "id": id.0, "kind": "Midi", "name": name, "start": start.0,
                             "length": length.0, "note_count": notes.len(), "loop_enabled": loop_enabled
                         }),
-                        Clip::Audio { id, name, start, source_length, loop_enabled, .. } => json!({
+                        Clip::Audio { id, name, start, source_length, loop_enabled, fade_in_ticks, fade_out_ticks, .. } => json!({
+                            "speed": self.clip_speed(t.id, *id).map(|s| s.0), "semitones": self.clip_speed(t.id, *id).map(|s| s.1),
+                            "takes": self.clip_takes(c).map_or(1, |t| t.0), "take": self.clip_takes(c).map_or(1, |t| t.1 + 1),
+                            "fade_in": fade_in_ticks.0, "fade_out": fade_out_ticks.0,
                             "id": id.0, "kind": "Audio", "name": name, "start": start.0,
                             "source_length_frames": source_length, "loop_enabled": loop_enabled
                         }),
@@ -382,6 +440,11 @@ impl TaktApp {
             "selected_clip": self.selected_clip.map(|id| id.0),
             "peak_l": self.peak_l,
             "peak_r": self.peak_r,
+            "loudness": {
+                "lufs": self.lufs,
+                "lufs_now": self.lufs_now,
+                "true_peak_db": 20.0 * self.true_peak.max(1e-5).log10(),
+            },
             "cpu_load": self.cpu_load,
             "xruns": self.xruns,
             "master": {

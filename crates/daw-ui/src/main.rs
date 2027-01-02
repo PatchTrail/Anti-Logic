@@ -14,6 +14,7 @@ mod audio_files;
 use app_devices::load_external_plugin;
 mod clean_vocal;
 mod clip_ops;
+mod clip_speed;
 mod export_job;
 mod headless;
 mod automation_view;
@@ -30,7 +31,9 @@ mod kit_library;
 mod kits;
 mod looper;
 mod manual;
+mod midi_input;
 mod midi_io;
+mod takes;
 mod neural_models;
 mod neural_worker;
 mod piano_roll;
@@ -104,6 +107,9 @@ struct TaktApp {
     playhead_samples: u64,
     peak_l: f32,
     peak_r: f32,
+    lufs: f32,
+    lufs_now: f32,
+    true_peak: f32,
     cpu_load: f32,
     xruns: u64,
     status_line: String,
@@ -157,6 +163,8 @@ struct TaktApp {
     mic_peak_hold: f32,
     mic_rec_active: bool,
     mic_rec_start_tick: Tick,
+    /// The loop at the moment recording began, in samples.
+    mic_rec_loop: Option<(u64, u64)>,
     mic_rec_target_track: Option<TrackId>,
     mic_auto_created_track: Option<TrackId>,
     mic_rec_buffer: Vec<f32>,
@@ -195,6 +203,8 @@ struct TaktApp {
     export_job: Option<export_job::ExportJob>,
     track_peaks: HashMap<TrackId, f32>,
     ai_task: Option<ai_task::AiTask>,
+    speed_draft: Option<clip_speed::SpeedDraft>,
+    midi_inputs: Option<midi_input::MidiInputs>,
     last_task_notice: String,
     /// Result of the last export, for the AI Bridge.
     last_export: Option<serde_json::Value>,
@@ -306,6 +316,9 @@ impl TaktApp {
             playhead_samples: 0,
             peak_l: 0.0,
             peak_r: 0.0,
+            lufs: daw_engine::SILENCE_LUFS,
+            lufs_now: daw_engine::SILENCE_LUFS,
+            true_peak: 0.0,
             cpu_load: 0.0,
             xruns: 0,
             status_line,
@@ -356,6 +369,7 @@ impl TaktApp {
             mic_peak_hold: 0.0,
             mic_rec_active: false,
             mic_rec_start_tick: Tick::ZERO,
+            mic_rec_loop: None,
             mic_rec_target_track: None,
             mic_auto_created_track: None,
             mic_rec_buffer: Vec::new(),
@@ -401,6 +415,8 @@ impl TaktApp {
             export_job: None,
             track_peaks: HashMap::new(),
             ai_task: None,
+            speed_draft: None,
+            midi_inputs: None,
             last_task_notice: String::new(),
             last_export: None,
             editor_baselines: HashMap::new(),
@@ -450,6 +466,9 @@ impl TaktApp {
             app.start_agent_bridge_cli(port, tok);
         } else {
             app.sync_agent_bridge();
+        }
+        if app.app_config.midi_input {
+            app.midi_inputs = Some(midi_input::MidiInputs::start());
         }
         app.auto_frame_piano_roll();
         app
@@ -2122,33 +2141,37 @@ impl TaktApp {
                 }
             }
             Message::SplitClipAtPlayhead(tid, cid) => {
-                self.clip_menu = None;
-                if self.is_track_locked(tid) {
-                    self.notice = "Track is locked — unlock it to split clips".into();
-                    return iced::Task::none();
+                let at = self.current_tick();
+                if let Err(e) = self.split_clip(tid, cid, at) {
+                    self.notice = e;
                 }
-                let ph = self.current_tick();
-                let tm = self.tempo_map.clone();
-                let before = self.project.clone();
-                let mut did_split = false;
-                if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid)
-                    && let Some(pos) = t.clips.iter().position(|c| c.id() == cid)
-                    && let Some((left, right)) = clip_ops::split_clip_at_tick(&t.clips[pos], ph, &mut self.ids, &tm, self.sample_rate)
+            }
+            Message::CrossfadeClip(tid, cid) => {
+                if let Err(e) = self.crossfade_clip(tid, cid, clip_ops::CROSSFADE_SECS) {
+                    self.notice = e;
+                }
+            }
+            Message::DraftClipSpeed(draft) => self.speed_draft = Some(draft),
+            Message::ApplyClipSpeed(tid, cid) => {
+                if let Some(d) = self.speed_draft.filter(|d| d.clip == cid)
+                    && let Err(e) = self.set_clip_speed(tid, cid, d.speed, d.semitones)
                 {
-                    let rid = right.id();
-                    t.clips[pos] = left;
-                    t.clips.insert(pos + 1, right);
-                    self.selected_track = Some(tid);
-                    self.selected_clip = Some(rid);
-                    did_split = true;
+                    self.notice = e;
                 }
-                if did_split {
-                    self.heal_selection();
-                    self.commit_edit("Split Clip", before);
-                    self.invalidate_timeline();
-                    self.notice = "Split clip at playhead (Undo to revert)".into();
-                } else {
-                    self.notice = "Move playhead inside the clip to split it".into();
+            }
+            Message::PickTake(tid, cid, n) => {
+                if let Err(e) = self.pick_take(tid, cid, n) {
+                    self.notice = e;
+                }
+            }
+            Message::ResetClipSpeed(tid, cid) => {
+                if let Err(e) = self.set_clip_speed(tid, cid, 1.0, 0.0) {
+                    self.notice = e;
+                }
+            }
+            Message::FitClipToBars(tid, cid) => {
+                if let Err(e) = self.fit_clip_to_bars(tid, cid) {
+                    self.notice = e;
                 }
             }
             Message::PickWorkerPath => self.pick_neural_worker(),
@@ -2192,6 +2215,7 @@ impl TaktApp {
                 });
             }
             Message::InstallSeparation => self.install_separation_engine(),
+            Message::SetMidiInput(on) => self.set_midi_input(on),
             Message::SetVoiceModel(model) => {
                 self.app_config.voice_model = model;
                 let _ = config::save_config(&self.app_config);

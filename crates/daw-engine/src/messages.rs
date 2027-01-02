@@ -93,6 +93,10 @@ pub struct TelemetryMsg {
     pub is_playing: bool,
     pub master_peak_l: f32,
     pub master_peak_r: f32,
+    /// Loudness since playback started, of the last 0.4 s, and the highest true peak (1.0 = full scale).
+    pub lufs: f32,
+    pub lufs_now: f32,
+    pub true_peak: f32,
     pub cpu_load: f32, // 0.0..=1.0+
     pub xruns: u64,
 }

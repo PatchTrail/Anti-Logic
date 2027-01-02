@@ -15,6 +15,7 @@ daw-core.workspace = true
 daw-engine.workspace = true
 daw-audio.workspace = true
 daw-plugins.workspace = true
+daw-stretch.workspace = true
 iced.workspace = true
 rtrb.workspace = true
 rfd.workspace = true
@@ -27,6 +28,7 @@ hound.workspace = true
 rustysynth.workspace = true
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 midly.workspace = true
+midir.workspace = true
 # Noise removal (MIT/Apache-2.0, model included). It needs exactly this tract version.
 deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract", "default-model"] }
 ndarray = "0.15"

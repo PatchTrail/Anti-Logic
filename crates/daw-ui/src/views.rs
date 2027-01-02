@@ -559,6 +559,7 @@ impl TaktApp {
                     .style(theme::card_style),
                 );
         }
+        let (loudness_text, loudness_color) = loudness_hint(self.lufs, self.true_peak);
         inspector_col = inspector_col
             .push(space::vertical())
             .push(
@@ -583,7 +584,18 @@ impl TaktApp {
                         })
                         .width(Length::Fill)
                         .height(Length::Fixed(24.0)),
-                        text("Combined peak of all active tracks").size(8.5).color(theme::TEXT_MUTED),
+                        row![
+                            text("Song loudness").size(9.5).color(theme::TEXT_SECONDARY),
+                            space::horizontal(),
+                            text(if self.lufs <= daw_engine::SILENCE_LUFS {
+                                "--".to_string()
+                            } else {
+                                format!("{:.1} LUFS", self.lufs)
+                            })
+                            .size(10)
+                            .color(theme::LCD_TEAL),
+                        ],
+                        text(loudness_text).size(8.5).color(loudness_color),
                     ]
                     .spacing(3),
                 )
@@ -1927,6 +1939,10 @@ impl TaktApp {
                                 );
                             }
                             acard = acard.push(clean_row);
+                            if let Some(takes) = self.takes_row(tid, cid) {
+                                acard = acard.push(takes);
+                            }
+                            acard = acard.push(self.clip_speed_row(tid, cid));
                             acard = acard.push(with_tooltip(
                                 button(text("Add Vocal Polish").size(10.5))
                                     .style(theme::btn_control)
@@ -2677,6 +2693,15 @@ impl TaktApp {
                         .width(Length::Fill)
                         .on_press(Message::SplitClipAtPlayhead(tid, cid)),
                 );
+            if is_audio {
+                mcol = mcol.push(
+                    button(text("Crossfade into Next Clip").size(11.0))
+                        .style(theme::btn_neutral)
+                        .padding([5, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::CrossfadeClip(tid, cid)),
+                );
+            }
             if !is_audio {
                 mcol = mcol.push(
                     button(text("Quantize").size(11.0))
@@ -2964,6 +2989,7 @@ impl TaktApp {
                     self.listening_shortcut,
                     &self.installed_models,
                     &self.mic_devices,
+                    self.midi_inputs.as_ref().map_or(&[], |m| m.devices()),
                     self.selected_mic_label(),
                     &self.layout_name_draft,
                     &self.plugin_path_draft,

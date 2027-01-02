@@ -67,6 +67,21 @@ pub(crate) fn peak_db_label(peak: f32) -> String {
     }
 }
 
+/// What the loudness of a song means, next to the -14 LUFS that Spotify and YouTube play at.
+pub(crate) fn loudness_hint(lufs: f32, true_peak: f32) -> (&'static str, iced::Color) {
+    if true_peak > 1.0 {
+        ("Peaks too high: may distort. Turn the master down.", theme::ACCENT_RED)
+    } else if lufs <= daw_engine::SILENCE_LUFS {
+        ("Play the song to measure it", theme::TEXT_MUTED)
+    } else if lufs > -9.0 {
+        ("Very loud: streaming services will turn it down", theme::ACCENT_YELLOW)
+    } else if lufs >= -16.0 {
+        ("Good level for Spotify and YouTube", theme::ACCENT_GREEN)
+    } else {
+        ("Quiet next to songs on Spotify or YouTube", theme::TEXT_MUTED)
+    }
+}
+
 pub(crate) fn track_icon_kind(track: &Track) -> IconKind {
     match track.instrument.as_ref().map(|d| &d.kind) {
         Some(DeviceKind::BuiltinSynth(_)) => IconKind::SynthWave,

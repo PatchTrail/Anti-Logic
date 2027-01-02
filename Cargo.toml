@@ -6,6 +6,7 @@ members = [
     "crates/daw-audio",
     "crates/daw-plugins",
     "crates/daw-scan",
+    "crates/daw-stretch",
     "crates/daw-ui",
     "spikes/phase0",
 ]
@@ -53,10 +54,12 @@ raw-window-handle = "0.6.2"
 x11rb = { version = "0.14.0", features = ["allow-unsafe-code"] }
 tempfile = "3.27.0"
 midly = "0.5.3"
+midir = "0.11.2"
 
 daw-core = { path = "crates/daw-core" }
 daw-engine = { path = "crates/daw-engine" }
 daw-audio = { path = "crates/daw-audio" }
+daw-stretch = { path = "crates/daw-stretch" }
 daw-plugins = { path = "crates/daw-plugins" }
 
 [profile.dev]

@@ -1,7 +1,8 @@
 //! Timeline clip editing helpers (`duplicate`, `split at playhead`) and CPU-only
 //! monophonic **Hum / Melody -> MIDI** extraction built on `daw_engine::YinPitchDetector`.
 
-use daw_core::{Clip, IdGen, MidiNote, TempoMap, Tick};
+use crate::TaktApp;
+use daw_core::{AutomationCurve, Clip, ClipId, IdGen, MidiNote, TempoMap, Tick, TrackId};
 use daw_engine::{AudioBuffer, PitchDetector, YinPitchDetector};
 
 /// Clone a MIDI or Audio clip directly after itself using fresh unique IDs.
@@ -458,6 +459,168 @@ fn split_clip_automation(
     (left, right)
 }
 
+/// Length of the crossfade made where two clips only touch.
+pub(crate) const CROSSFADE_SECS: f64 = 0.1;
+
+/// Make `a` blend into `b`, the next clip. Clips that touch first get some of the audio hidden
+/// beyond their edges, so that there is something to blend.
+pub(crate) fn crossfade_pair(
+    a: &mut Clip,
+    b: &mut Clip,
+    (a_frames, b_frames): (u64, u64),
+    secs: f64,
+    tm: &TempoMap,
+    sr: u32,
+) -> Result<(), String> {
+    let span = |c: &Clip| match c {
+        Clip::Audio { start, source_length, .. } => {
+            let s = tm.tick_to_samples(*start, sr);
+            (s, s + source_length)
+        }
+        Clip::Midi { .. } => (0, 0),
+    };
+    if a.loop_enabled() {
+        return Err("Stop looping the first clip before crossfading".into());
+    }
+    if span(b).0 > span(a).1 + u64::from(sr / 50) {
+        return Err("Move the two clips together first".into());
+    }
+    let continues = match (&*a, &*b) {
+        (
+            Clip::Audio { asset, source_offset, reversed: false, .. },
+            Clip::Audio { asset: asset_b, source_offset: offset_b, reversed: false, .. },
+        ) => asset == asset_b && (source_offset + (span(b).0 - span(a).0)).abs_diff(*offset_b) < 64,
+        _ => false,
+    };
+    let goal = (secs * f64::from(sr)) as i64;
+    let missing = |a: &Clip, b: &Clip| (goal - (span(a).1 as i64 - span(b).0 as i64)).max(0);
+    let trim = |c: &mut Clip, frames: u64, to: u64, left: bool| {
+        if let Clip::Audio { start, source_offset, source_length, reversed, .. } = c {
+            let tick = tm.samples_to_tick(to, sr);
+            (*start, *source_offset, *source_length) = crate::timeline::trim_audio_clip(
+                *start, *source_offset, *source_length, frames, tick, tm, sr, left, *reversed,
+            );
+        }
+    };
+    // Half from each side; if one side has nothing hidden, the other gives all of it.
+    let half = missing(a, b) / 2;
+    let to = span(a).1 + half as u64;
+    if half > 0 {
+        trim(a, a_frames, to, false);
+        let (to, old) = (span(b).0.saturating_sub(missing(a, b) as u64), b.start());
+        trim(b, b_frames, to, true);
+        shift_clip_automation(b, Tick(old.0 - b.start().0));
+    }
+    if missing(a, b) > 2 {
+        let to = span(a).1 + missing(a, b) as u64;
+        trim(a, a_frames, to, false);
+    }
+    let (a_span, b_span) = (span(a), span(b));
+    let overlap = a_span.1.saturating_sub(b_span.0);
+    if overlap < u64::from(sr / 200) {
+        return Err("Nothing to blend here: drag one clip over the end of the other first".into());
+    }
+    if overlap >= (a_span.1 - a_span.0).min(b_span.1 - b_span.0) {
+        return Err("One clip covers the other completely. Leave some of both uncovered".into());
+    }
+    let ticks = |from: u64, to: u64| Tick(tm.samples_to_tick(to, sr).0 - tm.samples_to_tick(from, sr).0);
+    a.set_fades(a.fade_in_ticks(), ticks(b_span.0, a_span.1), ticks(a_span.0, a_span.1));
+    b.set_fades(ticks(b_span.0, a_span.1), b.fade_out_ticks(), ticks(b_span.0, b_span.1));
+    // The same recording on both sides adds up exactly with straight lines. Different sounds
+    // would dip in the middle, so they get fuller curves.
+    let curve = if continues { AutomationCurve::Linear } else { AutomationCurve::EaseOut };
+    a.set_fade_out_curve(curve);
+    b.set_fade_in_curve(curve);
+    Ok(())
+}
+
+/// Keep clip automation in place when the clip's start moves earlier.
+fn shift_clip_automation(clip: &mut Clip, by: Tick) {
+    if let Clip::Audio { automation, .. } = clip {
+        for point in automation.iter_mut().flat_map(|l| &mut l.points) {
+            point.tick.0 += by.0;
+        }
+    }
+}
+
+impl TaktApp {
+    pub(crate) fn split_clip(&mut self, tid: TrackId, cid: ClipId, at: Tick) -> Result<(ClipId, ClipId), String> {
+        self.clip_menu = None;
+        if self.is_track_locked(tid) {
+            return Err("Track is locked — unlock it to split clips".into());
+        }
+        let before = self.project.clone();
+        let track = self.project.tracks.iter_mut().find(|t| t.id == tid).ok_or("Track not found")?;
+        let pos = track.clips.iter().position(|c| c.id() == cid).ok_or("Clip not found")?;
+        let (left, right) =
+            split_clip_at_tick(&track.clips[pos], at, &mut self.ids, &self.tempo_map, self.sample_rate)
+                .ok_or("Move playhead inside the clip to split it")?;
+        let (lid, rid) = (left.id(), right.id());
+        track.clips[pos] = left;
+        track.clips.insert(pos + 1, right);
+        self.selected_track = Some(tid);
+        self.selected_clip = Some(rid);
+        self.heal_selection();
+        self.commit_edit("Split Clip", before);
+        self.invalidate_timeline();
+        self.notice = "Split clip at playhead (Undo to revert)".into();
+        Ok((lid, rid))
+    }
+
+    /// Blend the clip into the one after it.
+    pub(crate) fn crossfade_clip(&mut self, tid: TrackId, cid: ClipId, secs: f64) -> Result<(), String> {
+        self.clip_menu = None;
+        if self.is_track_locked(tid) {
+            return Err("Track is locked — unlock it first".into());
+        }
+        let before = self.project.clone();
+        let track = self.project.tracks.iter_mut().find(|t| t.id == tid).ok_or("Track not found")?;
+        let first = track.clips.iter().position(|c| c.id() == cid).ok_or("Clip not found")?;
+        let from = track.clips[first].start();
+        let next = (0..track.clips.len())
+            .filter(|i| *i != first && matches!(track.clips[*i], Clip::Audio { .. }) && track.clips[*i].start() > from)
+            .min_by_key(|i| track.clips[*i].start())
+            .ok_or("There is no audio clip after this one to blend into")?;
+        let frames = |c: &Clip| match c {
+            Clip::Audio { asset, .. } => self.audio_assets.get(asset).map_or(0, |b| b.len() as u64),
+            Clip::Midi { .. } => 0,
+        };
+        let (mut a, mut b) = (track.clips[first].clone(), track.clips[next].clone());
+        if !matches!(a, Clip::Audio { .. }) {
+            return Err("Crossfades are for audio clips".into());
+        }
+        let sizes = (frames(&a), frames(&b));
+        crossfade_pair(&mut a, &mut b, sizes, secs, &self.tempo_map, self.sample_rate)?;
+        track.clips[first] = a;
+        track.clips[next] = b;
+        self.commit_edit("Crossfade", before);
+        self.invalidate_timeline();
+        self.notice = "Crossfade added. Drag the fade dots to change it.".into();
+        Ok(())
+    }
+}
+
+/// An audio clip for tests: `offset..offset + len` of asset `asset`.
+#[cfg(test)]
+pub(crate) fn test_audio_clip(id: u64, asset: u64, start: i64, offset: u64, len: u64) -> Clip {
+    Clip::Audio {
+        id: ClipId(id),
+        name: "Take".into(),
+        start: Tick(start),
+        asset: daw_core::AssetId(asset),
+        source_offset: offset,
+        source_length: len,
+        fade_in_ticks: Tick::ZERO,
+        fade_out_ticks: Tick::ZERO,
+        fade_in_curve: AutomationCurve::Linear,
+        fade_out_curve: AutomationCurve::Linear,
+        loop_enabled: false,
+        gain_db: 0.0,
+        automation: Vec::new(),
+        reversed: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +775,51 @@ mod tests {
         assert!(lr && rr);
         assert_eq!((lo, ll), (25_000, 24_000));
         assert_eq!((ro, rl), (1_000, 24_000));
+    }
+
+    /// Two clips on one track, rendered by the engine without any effects.
+    fn play(a: Clip, b: Clip, audio: &[f32], frames: usize) -> Vec<f32> {
+        use std::sync::Arc;
+        let mut p = daw_core::Project::new_starter();
+        p.tracks.truncate(1);
+        p.tracks[0].instrument = None;
+        p.tracks[0].clips = vec![a, b];
+        let buf = daw_engine::AudioBuffer { left: audio.into(), right: audio.into() };
+        let assets = std::collections::HashMap::from([(daw_core::AssetId(7), buf)]);
+        let snap = daw_engine::ArrangementSnapshot::compile(&p, 48_000, &assets, &Default::default());
+        let mut eng = daw_engine::AudioEngine::new(48_000, Arc::new(Default::default()), None, None, None);
+        eng.set_snapshot_direct(Arc::new(snap));
+        eng.set_playing(true);
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            eng.process_planar(l, r);
+        }
+        l
+    }
+
+    #[test]
+    fn a_split_and_crossfaded_recording_sounds_untouched() {
+        let tm = TempoMap::from_events(&[daw_core::TempoEvent::new(Tick::ZERO, 120.0)]);
+        let audio: Vec<f32> = (0..96_000).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+        let whole = test_audio_clip(1, 7, 0, 0, 96_000);
+        let (mut a, mut b) = split_clip_at_tick(&whole, Tick(1920), &mut IdGen::new(50), &tm, 48_000).unwrap();
+        crossfade_pair(&mut a, &mut b, (96_000, 96_000), 0.1, &tm, 48_000).unwrap();
+        let (joined, plain) = (play(a, b, &audio, 90_000), play(whole, test_audio_clip(9, 7, 999_999, 0, 10), &audio, 90_000));
+        let off = joined.iter().zip(&plain).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        assert!(plain[40_000..60_000].iter().any(|v| v.abs() > 0.1));
+        assert!(off < 0.01, "differs by {off}");
+    }
+
+    #[test]
+    fn crossfades_need_clips_that_meet_and_audio_to_blend() {
+        let tm = TempoMap::from_events(&[daw_core::TempoEvent::new(Tick::ZERO, 120.0)]);
+        let run = |a: &mut Clip, b: &mut Clip| crossfade_pair(a, b, (48_000, 48_000), 0.1, &tm, 48_000);
+        // 48000 frames are 1920 ticks here. Nothing is hidden beyond the edges of a whole recording.
+        assert!(run(&mut test_audio_clip(1, 7, 0, 0, 48_000), &mut test_audio_clip(2, 7, 1920, 0, 48_000)).is_err());
+        assert!(run(&mut test_audio_clip(1, 7, 0, 0, 48_000), &mut test_audio_clip(2, 7, 3000, 0, 48_000)).is_err());
+        let (mut a, mut b) = (test_audio_clip(1, 7, 0, 0, 48_000), test_audio_clip(2, 7, 1440, 0, 48_000));
+        run(&mut a, &mut b).unwrap();
+        assert_eq!((a.fade_out_ticks(), b.fade_in_ticks()), (Tick(480), Tick(480)));
+        assert_eq!(a.fade_out_curve(), AutomationCurve::EaseOut);
     }
 }

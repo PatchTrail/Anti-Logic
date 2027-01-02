@@ -582,6 +582,13 @@ impl ArrangementSnapshot {
             audio_clips.sort_by_key(|c| c.start_sample);
             for i in 0..audio_clips.len().saturating_sub(1) {
                 let next_start = audio_clips[i + 1].start_sample;
+                // Two clips that fade out and in over the whole overlap blend: a crossfade.
+                // A tick is up to about 60 samples long.
+                let overlap = audio_clips[i].end_sample.saturating_sub(next_start) as f32 - 64.0;
+                let blend = audio_clips[i].fade_out_samples.min(audio_clips[i + 1].fade_in_samples);
+                if overlap > 0.0 && blend >= overlap {
+                    continue;
+                }
                 if audio_clips[i].end_sample > next_start {
                     audio_clips[i].overlap_fade_start = Some(next_start);
                 }

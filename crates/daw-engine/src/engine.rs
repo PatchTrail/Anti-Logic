@@ -312,6 +312,10 @@ pub struct AudioEngine {
     retired_tx: Option<Producer<RetiredItem>>,
     // Headphone-safe live microphone monitor ring (reusable across unlimited arm/disarm cycles)
     monitor_ring: Option<Arc<MonitorRing>>,
+    midi_inbox: Option<Arc<crate::MidiInbox>>,
+    loudness: crate::LoudnessMeter,
+    /// The track each key of a MIDI device was pressed for: it also gets the end of the note.
+    midi_held: [Option<TrackId>; 128],
 }
 
 impl AudioEngine {
@@ -373,6 +377,9 @@ impl AudioEngine {
             telemetry_tx,
             retired_tx,
             monitor_ring: None,
+            midi_inbox: None,
+            loudness: crate::LoudnessMeter::new(sample_rate),
+            midi_held: [None; 128],
         }
     }
 
@@ -381,6 +388,34 @@ impl AudioEngine {
     }
 
     /// Attach a lock-free reusable monitor ring before moving the engine onto the audio thread.
+    pub fn set_midi_inbox(&mut self, inbox: Arc<crate::MidiInbox>) {
+        self.midi_inbox = Some(inbox);
+    }
+
+    fn play_midi_devices(&mut self) {
+        let Some(inbox) = self.midi_inbox.take() else {
+            return;
+        };
+        while let Some(msg) = inbox.pop() {
+            let track = match msg {
+                LiveMidiMsg::NoteOn { pitch, .. } => {
+                    let track = inbox.track();
+                    self.midi_held[usize::from(pitch & 127)] = track;
+                    track
+                }
+                LiveMidiMsg::NoteOff { pitch } => self.midi_held[usize::from(pitch & 127)].take(),
+                _ => inbox.track(),
+            };
+            if let Some(track) = track {
+                self.send_live_midi_to_track(track, msg);
+            }
+        }
+        if inbox.take_lost() {
+            self.panic_all_notes();
+        }
+        self.midi_inbox = Some(inbox);
+    }
+
     pub fn set_monitor_ring(&mut self, ring: Arc<MonitorRing>) {
         self.monitor_ring = Some(ring);
     }
@@ -543,7 +578,12 @@ impl AudioEngine {
                     self.apply_processor_payload(device, payload);
                 }
                 EngineCommand::Transport(t) => match t {
-                    TransportCmd::Play => self.is_playing = true,
+                    TransportCmd::Play => {
+                        if !self.is_playing {
+                            self.loudness.reset();
+                        }
+                        self.is_playing = true;
+                    }
                     TransportCmd::Stop => {
                         self.is_playing = false;
                         self.reset_transport_state();
@@ -1114,6 +1154,7 @@ impl AudioEngine {
     {
         self.flush_retired();
         self.drain_commands();
+        self.play_midi_devices();
 
         let mut offset = 0usize;
         let mut peak_l = 0.0f32;
@@ -1664,6 +1705,11 @@ impl AudioEngine {
                 peak_r = peak_r.max(r.abs());
             }
 
+            // The click is not part of the song. Exports measure for themselves.
+            if self.is_playing && !self.metronome_enabled && self.telemetry_tx.is_some() {
+                self.loudness.process(&self.mix_buf_l[..frames], &self.mix_buf_r[..frames]);
+            }
+
             write_out(offset, &self.mix_buf_l[..frames], &self.mix_buf_r[..frames]);
 
             // Advance playhead & handle loop wrap cleanly.
@@ -1697,6 +1743,9 @@ impl AudioEngine {
                 is_playing: self.is_playing,
                 master_peak_l: peak_l,
                 master_peak_r: peak_r,
+                lufs: self.loudness.integrated(),
+                lufs_now: self.loudness.momentary(),
+                true_peak: self.loudness.true_peak(),
                 cpu_load: self.last_cpu_load,
                 xruns: self.last_xruns,
             });
@@ -1836,6 +1885,36 @@ mod tests {
         let mut r = vec![0.0f32; 26_000];
         eng.process_planar(&mut l, &mut r);
         assert_eq!(eng.playhead_samples(), 2_000, "playhead must wrap cleanly at loop end");
+    }
+
+    #[test]
+    fn midi_device_notes_end_on_the_track_they_started_on() {
+        let mut project = Project::new_starter();
+        project.tracks.iter_mut().for_each(|t| t.clips.clear());
+        let synth = |t: &daw_core::Track| matches!(t.instrument.as_ref().map(|d| &d.kind), Some(DeviceKind::BuiltinSynth(_)));
+        let track = project.tracks.iter().find(|t| synth(t)).unwrap().id;
+        let snap = ArrangementSnapshot::compile(&project, 48_000, &HashMap::new(), &HashMap::new());
+        let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+        eng.set_snapshot_direct(Arc::new(snap));
+        let inbox = Arc::new(crate::MidiInbox::default());
+        eng.set_midi_inbox(inbox.clone());
+        let mut peak = |blocks: usize| {
+            let mut loudest = 0.0f32;
+            for _ in 0..blocks {
+                let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+                eng.process_planar(&mut l, &mut r);
+                loudest = l.iter().fold(0.0, |m, x| m.max(x.abs()));
+            }
+            loudest
+        };
+        inbox.push(LiveMidiMsg::NoteOn { pitch: 60, velocity: 110 });
+        assert!(peak(40) < 1e-4, "no track is selected yet");
+        inbox.set_track(Some(track));
+        inbox.push(LiveMidiMsg::NoteOn { pitch: 60, velocity: 110 });
+        assert!(peak(40) > 0.005);
+        inbox.set_track(None); // another track was selected while the key is held
+        inbox.push(LiveMidiMsg::NoteOff { pitch: 60 });
+        assert!(peak(3_000) < 1e-3, "the note hangs");
     }
 
     #[test]

@@ -15,6 +15,10 @@ A free music-making app (DAW) for Linux, written in Rust — **formerly Takt DAW
 - **Share songs that play everywhere:** **File > Save Copy for Sharing** adds a recording of every track that uses plugins. People without those plugins hear the song as you made it.
 - **Freeze:** Play a heavy track from a recording of itself to save processing power. Editing the track unfreezes it.
 - **SoundFont drum kits play as drums:** SoundFont (`.sf2`) drum kits in bank 128 now trigger drum sounds instead of piano notes.
+- **Takes:** Record a part several times in a loop, then pick the best take for each moment.
+- **Loudness meter:** Shows how loud your song is next to Spotify and YouTube, in LUFS and in plain words.
+- **MIDI keyboards:** Plug in a MIDI keyboard or controller and play the selected track right away, with velocity, sustain pedal and pitch bend.
+- **Crossfades, Speed & Pitch:** Blend one audio clip into the next, and change a clip's speed or pitch without changing the other. **Fit to Bars** makes loops line up. Uses Signalsmith Stretch (MIT); the original recording is always kept.
 - **Vocal Tune:** New pitch correction (`+Tune`) that runs on the processor, keeps the character of the voice, and goes from **Natural** to **Robot**. Songs made with the older Pitch Correct keep their sound.
 - **Pitch Correct stays in time:** The built-in **Pitch Correct** effect of earlier songs now delays its dry signal and reports its latency, so vocals stay locked with your other tracks.
 - **Plugin window changes are tracked:** Changes you make inside **VST3** and **LV2** plugin windows now trigger the unsaved-changes prompt before you close or switch projects.

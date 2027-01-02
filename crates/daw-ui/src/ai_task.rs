@@ -69,6 +69,7 @@ pub(crate) struct DecodedStem {
 pub(crate) enum TaskDone {
     Installed,
     Stems(Vec<DecodedStem>),
+    /// One finished recording: cleaned, or with another speed or pitch.
     Cleaned(DecodedAudio),
     Frozen(Vec<freeze::FrozenRender>),
     /// A copy was saved; the open project is unchanged.
@@ -84,6 +85,15 @@ pub(crate) enum TaskTarget {
         /// What the clip played when the job started.
         playing: AssetId,
         version: daw_core::CleanVersion,
+        session_dir: PathBuf,
+        rel_path: String,
+    },
+    Stretch {
+        track: TrackId,
+        clip: daw_core::ClipId,
+        /// What the clip played when the job started.
+        playing: AssetId,
+        version: daw_core::StretchVersion,
         session_dir: PathBuf,
         rel_path: String,
     },
@@ -243,6 +253,15 @@ impl TaktApp {
                     self.notice = "Cleaning finished, but its project is no longer open.".into();
                 }
             }
+            (Ok(TaskDone::Cleaned(audio)), TaskTarget::Stretch { track, clip, playing, version, session_dir, rel_path }) => {
+                let known = self.project.assets.iter().any(|a| a.id == version.original);
+                if known && self.project_folder.as_ref() == Some(&session_dir) {
+                    self.finish_stretch(track, clip, playing, version, rel_path, audio);
+                } else {
+                    let _ = session_dir.join(&rel_path).parent().map(std::fs::remove_dir_all);
+                    self.notice = "The speed change finished, but its project is no longer open.".into();
+                }
+            }
             (Ok(TaskDone::Saved(text)), TaskTarget::Freeze { job_dir, .. }) => {
                 let _ = std::fs::remove_dir_all(&job_dir); // now inside the copy
                 self.notice = text;
@@ -261,7 +280,7 @@ impl TaktApp {
                     TaskTarget::Stems { job_dir, .. } | TaskTarget::Freeze { job_dir, .. } => {
                         let _ = std::fs::remove_dir_all(job_dir);
                     }
-                    TaskTarget::Clean { session_dir, rel_path, .. } => {
+                    TaskTarget::Clean { session_dir, rel_path, .. } | TaskTarget::Stretch { session_dir, rel_path, .. } => {
                         let _ = session_dir.join(rel_path).parent().map(std::fs::remove_dir_all);
                     }
                     TaskTarget::Install => {}

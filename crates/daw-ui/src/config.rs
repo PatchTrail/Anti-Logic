@@ -119,6 +119,8 @@ pub struct AppConfig {
     pub neural_models_dir: Option<PathBuf>,
     pub neural_worker_cmd: Option<PathBuf>,
     pub voice_model: VoiceModel,
+    /// Connect MIDI keyboards and controllers by themselves.
+    pub midi_input: bool,
     pub export_dir: Option<PathBuf>,
     pub preferred_input_device: Option<String>,
     pub mic_input_gain_db: f32,
@@ -172,6 +174,7 @@ impl Default for AppConfig {
             default_quantize_idx: 0,
             recent_projects: Vec::new(),
             voice_model: VoiceModel::default(),
+            midi_input: true,
             saved_layouts: Vec::new(),
         }
     }

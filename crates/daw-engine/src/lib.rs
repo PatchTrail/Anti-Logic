@@ -7,9 +7,13 @@ pub mod dsp_synth;
 pub mod engine;
 pub mod messages;
 pub mod smoothing;
+pub mod loudness;
+pub mod midi_inbox;
 pub mod snapshot;
 pub mod vocal_tune;
 
+pub use loudness::{LoudnessMeter, SILENCE_LUFS};
+pub use midi_inbox::MidiInbox;
 pub use dsp_drums::*;
 pub use dsp_fx::*;
 pub use dsp_pitch::*;

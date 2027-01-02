@@ -88,6 +88,35 @@ Anti-Logic includes noise removal powered by DeepFilterNet. It runs on your proc
 - **Hear Before / Hear After:** Your original recording is kept inside the project. Click **`Hear Before`** or **`Hear After`** to compare them and pick the one you like. Switching switches every clip on that track that uses that recording.
 - **Add Vocal Polish:** Click **`Add Vocal Polish`** in **`Instrument & FX`** to add a low-cut filter (80 Hz), EQ, and compressor to the track. They are ordinary effects, so you can adjust or remove them anytime.
 
+### Takes: Record Several Times, Keep the Best Parts
+
+Turn on **Cycle** over the part you want to sing or play, arm the mic and press record. Every round of the loop becomes its own **take**. Recording again over an earlier recording does the same.
+
+1. Click the clip and open **`Instrument & FX`**. The **Take** buttons **1, 2, 3…** switch between the takes.
+2. To mix them, put the playhead where you want to change, press **`S`** to cut, click a piece and choose its take. The joins are smoothed by themselves.
+
+All takes stay in the project, so you can change your mind later.
+
+### Loudness Meter
+
+**Song loudness**, below the level meter on the left, shows how loud the song is to the ear, in LUFS, measured from the moment you pressed play. Spotify and YouTube play songs at about **-14 LUFS**: louder songs are turned down, so there is nothing to gain from going far above it. The line below tells you in words whether the level is fine. Measuring pauses while the metronome is on. After an export, the loudness of the whole song is shown.
+
+### MIDI Keyboards & Controllers
+
+Plug in a MIDI keyboard or controller, also while Anti-Logic is running. It connects by itself and plays the **selected track**.
+
+- **Record:** Press record as usual. Notes are placed at the moment you pressed the keys, with how hard you played them.
+- **Sustain pedal** works with every instrument. **Pitch bend** works with the built-in synth, SoundFonts and plugins while you play, but is not recorded yet.
+- **On / Off** and the list of connected devices are in **`Prefs` > `Audio & Theme`**. Some Windows drivers let only one program use a device at a time, so turn it off if another program needs it.
+- On Linux and macOS, other programs can send notes to the port named **`Anti-Logic`**.
+
+### Crossfades, Speed & Pitch
+
+- **Crossfade:** Right-click an audio clip and choose **`Crossfade into Next Clip`** to blend it smoothly into the clip after it. Clips that overlap blend over the whole overlap. Clips that only touch, for example after a split, get a short blend from the audio hidden beyond their edges. Drag the fade dots to change it.
+- **Speed and Pitch:** Select an audio clip and open **`Instrument & FX`**. **`Speed`** (50% to 200%) does not change the pitch, and **`Pitch`** (12 semitones up or down) does not change the length. Changes take effect when you let go of the slider.
+- **Fit to Bars:** Changes the speed a little so that the clip fills whole bars. Handy for loops that drift out of time.
+- **Reset** returns to the original recording, which always stays in the project.
+
 ### Split Vocals & Instruments (one-time install)
 
 You can split a song or clip into **Vocals / Music** or **Vocals / Drums / Bass / Other**.
@@ -222,12 +251,18 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/track/load_fxp` | `track_id`, `fxp_path` (required) | `ok`, `track_id`, `bytes`, `restored` | Loads a Surge XT `.fxp` patch (`sub3` chunk) into a Surge XT track. |
 | `POST /v1/track/vocal_polish` | `track_id` (required) | `ok` | Adds low-cut filter, EQ, and compressor. Returns `409` if locked or missing. |
 | `POST /v1/group/mix` | `group` (name, required); opt: `gain_db` (`-48..6`), `muted` | `ok`, `group`, `gain_db`, `muted` | Volume and mute of a track group. |
+| `GET /v1/mic`, `POST /v1/mic` | opt: `armed`, `device` | `armed`, `connected`, `recording`, `device`, `devices`, `level` | Arms the microphone and picks the device. Record with `/v1/transport` `record`. |
+| `GET /v1/midi`, `POST /v1/midi` | opt: `enabled` | `ok`, `enabled`, `devices` | Shows connected MIDI devices, and turns MIDI input on or off. |
 | `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences. |
 | `POST /v1/track/freeze` | `track_id` (required) | Task JSON (same as `GET /v1/task`) | Freezes the track, or unfreezes it if it is frozen. Returns `409` if the track is empty or a task is running. |
 | `POST /v1/project/share_copy` | `path` (required) | Task JSON (same as `GET /v1/task`) | Saves a copy with recordings of all plugin tracks. |
 | `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]` | `ok`, `note_count` | Edits MIDI notes in a clip. Respects Track Lock. |
 | `POST /v1/import_audio` | `path` (required) | `ok`, `track_id`, `clip_id` | Imports an audio file onto a new track at the playhead. |
 | `POST /v1/clip/clean` | `track_id`, `clip_id` (required); opt: `strength` (`"light"`, `"normal"` default, `"strong"`) | Task JSON (same as `GET /v1/task`) | Starts background noise removal. Returns `409` if locked or busy. |
+| `POST /v1/clip/split` | `track_id`, `clip_id` (required); opt: `tick` (default: playhead) | `ok`, `left_clip_id`, `right_clip_id` | Cuts a clip in two. |
+| `POST /v1/clip/crossfade` | `track_id`, `clip_id` (required); opt: `seconds` (default `0.1`, for clips that only touch) | `ok` | Blends an audio clip into the next one. |
+| `POST /v1/clip/take` | `track_id`, `clip_id`, `take` (counted from 1) | `ok` | Lets a clip play another take. Clips in `/v1/state` show `take` and `takes`. |
+| `POST /v1/clip/speed` | `track_id`, `clip_id` (required); `speed` (`0.5` to `2.0`), `semitones` (`-12` to `12`), or `fit_to_bars: true` | Task JSON (same as `GET /v1/task`) | Changes speed and pitch in the background. `1.0` and `0` return to the original. |
 | `POST /v1/clip/clean/toggle` | `track_id`, `clip_id` (required) | Task JSON (same as `GET /v1/task`) | Switches between original and cleaned recording. Returns `409` if locked or not yet cleaned. |
 | `POST /v1/clip/separate` | `track_id`, `clip_id` (required); opt: `parts` (`2` default, or `4`), `voice_model` (`"kim"`, `"viperx"`, `"demucs"`; default: the one chosen in Prefs) | Task JSON (same as `GET /v1/task`) | Starts background separation (`2` = Vocals/Music, `4` = Vocals/Drums/Bass/Other). Returns `409` if not installed or busy. |
 | `GET /v1/task` | — | Running: `running`, `title`, `status`, `percent`. Idle: `running`, `last_result`, `separation_installed` | Checks Clean Vocal, Split, or Separation Install progress. |

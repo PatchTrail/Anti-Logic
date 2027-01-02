@@ -18,6 +18,7 @@ pub(crate) fn render_settings<'a>(
     listening_shortcut: Option<crate::keymap::ShortcutAction>,
     installed_models: &'a [crate::neural_models::InstalledModel],
     mic_devices: &'a [String],
+    midi_devices: &[String],
     selected_mic: String,
     layout_name_draft: &'a str,
     plugin_path_draft: &'a str,
@@ -119,6 +120,25 @@ pub(crate) fn render_settings<'a>(
                     .width(Length::Fixed(180.0))
                     .style(theme::slider_style(theme::LCD_TEAL)),
                 text("(shifts recorded takes)").size(9.0).color(theme::TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text("MIDI Keyboards:").size(11).color(theme::TEXT_SECONDARY),
+                button(text(if cfg.midi_input { "On" } else { "Off" }).size(10.0))
+                    .style(theme::btn_tab(cfg.midi_input))
+                    .padding([3, 10])
+                    .on_press(Message::SetMidiInput(!cfg.midi_input)),
+                text(if !cfg.midi_input {
+                    "Keyboards and controllers are ignored".to_string()
+                } else if midi_devices.is_empty() {
+                    "None connected. Plug one in and it plays the selected track.".to_string()
+                } else {
+                    format!("Connected: {}", midi_devices.join(", "))
+                })
+                .size(10.0)
+                .color(if cfg.midi_input && !midi_devices.is_empty() { theme::ACCENT_GREEN } else { theme::TEXT_MUTED })
+                .width(Length::Fill),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -533,7 +553,7 @@ pub(crate) fn render_settings<'a>(
         crate::types::SettingsTab::Neural => column![separation_card, agent_card, models_card].spacing(8).into(),
     };
     let target_h = match active_tab {
-        crate::types::SettingsTab::Audio => 360.0,
+        crate::types::SettingsTab::Audio => 390.0,
         crate::types::SettingsTab::Paths => 250.0,
         crate::types::SettingsTab::Layouts => 260.0,
         crate::types::SettingsTab::Shortcuts => 610.0,

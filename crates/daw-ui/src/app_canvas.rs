@@ -212,6 +212,10 @@ impl TaktApp {
     }
 
     pub(crate) fn record_note_on(&mut self, pitch: u8, velocity: u8) {
+        self.record_note_on_at(pitch, velocity, self.current_tick());
+    }
+
+    pub(crate) fn record_note_on_at(&mut self, pitch: u8, velocity: u8, tick: Tick) {
         let Some(tid) = self.selected_track else {
             return;
         };
@@ -228,7 +232,6 @@ impl TaktApp {
         if is_audio {
             return;
         }
-        let tick = self.current_tick();
         let clip_id = if let Some(cid) = self.selected_clip
             && self
                 .project
@@ -271,6 +274,10 @@ impl TaktApp {
     }
 
     pub(crate) fn record_note_off(&mut self, pitch: u8) {
+        self.record_note_off_at(pitch, self.current_tick());
+    }
+
+    pub(crate) fn record_note_off_at(&mut self, pitch: u8, end_abs: Tick) {
         let Some((cid, start_abs, velocity)) = self.recording_notes.remove(&pitch) else {
             return;
         };
@@ -279,7 +286,6 @@ impl TaktApp {
         let Some(tid) = owner.filter(|t| !t.locked).map(|t| t.id) else {
             return;
         };
-        let end_abs = self.current_tick();
         let loop_len_opt = if self.project.loop_enabled
             && self.project.loop_end.0 > self.project.loop_start.0
         {
@@ -1262,6 +1268,7 @@ impl TaktApp {
                         self.playhead_samples = t.playhead_samples;
                         self.peak_l = t.master_peak_l.max(self.peak_l * 0.85);
                         self.peak_r = t.master_peak_r.max(self.peak_r * 0.85);
+                        (self.lufs, self.lufs_now, self.true_peak) = (t.lufs, t.lufs_now, t.true_peak);
                         self.cpu_load = t.cpu_load;
                         self.xruns = t.xruns;
                     } else {
@@ -1284,6 +1291,7 @@ impl TaktApp {
                         info.rt_priority
                     );
                 }
+                self.poll_midi_inputs();
                 // Pump main-thread callbacks, timers, throttled POSIX FDs, and X11 wrapper chrome.
                 let mut need_save = false;
                 let mut show_controls = false;

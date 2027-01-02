@@ -282,6 +282,10 @@ impl TaktApp {
             a.monitor_ring().set_target_track(Some(target_tid));
         }
         self.mic_rec_start_tick = self.current_tick();
+        self.mic_rec_loop = self.project.loop_enabled.then(|| {
+            let at = |t| self.tempo_map.tick_to_samples(t, self.sample_rate);
+            (at(self.project.loop_start), at(self.project.loop_end))
+        });
         self.mic_rec_buffer.clear();
         self.mic_live_bins.clear();
         self.mic_rec_active = true;
@@ -392,7 +396,6 @@ impl TaktApp {
         let frames = prepared.buffer.len() as u64;
         let before = self.project.clone();
         let aid = self.ids.asset();
-        let cid = self.ids.clip();
         let target_tid = self
             .mic_rec_target_track
             .filter(|id| {
@@ -431,38 +434,51 @@ impl TaktApp {
         self.audio_assets.insert(aid, prepared.buffer);
         self.peaks.insert(aid, prepared.peaks);
 
-        let (aligned_start, src_off, src_len) = align_mic_take_timing(
-            self.mic_rec_start_tick,
-            self.app_config.mic_latency_offset_ms,
-            &self.tempo_map,
-            self.sample_rate,
-            frames,
-        );
-        if let Some(track) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
-            track.clips.push(Clip::Audio {
-                id: cid,
-                name: format!("Mic Take {take_num}"),
-                start: aligned_start,
-                asset: aid,
-                source_offset: src_off,
-                source_length: src_len,
-                fade_in_ticks: Tick::ZERO,
-                fade_out_ticks: Tick::ZERO,
-                fade_in_curve: AutomationCurve::Linear,
-                fade_out_curve: AutomationCurve::Linear,
-                loop_enabled: false,
-                gain_db: 0.0,
-                automation: Vec::new(),
-                reversed: false,
-            });
-        }
+        let started = self.tempo_map.tick_to_samples(self.mic_rec_start_tick, self.sample_rate);
+        let delay = (f64::from(self.app_config.mic_latency_offset_ms) * 0.001 * f64::from(self.sample_rate)) as i64;
+        let rounds = match self.mic_rec_loop {
+            Some((from, to)) if (from..to).contains(&started) => {
+                takes::loop_takes(aid, frames, started as i64 + delay, (from, to), self.sample_rate)
+            }
+            _ => Vec::new(),
+        };
+        let take_name = format!("Mic Take {take_num}");
+        let (takes, origin) = if rounds.len() > 1 {
+            (rounds, self.mic_rec_loop.map_or(0, |l| l.0 as i64))
+        } else {
+            let (start, from, frames) = align_mic_take_timing(
+                self.mic_rec_start_tick,
+                self.app_config.mic_latency_offset_ms,
+                &self.tempo_map,
+                self.sample_rate,
+                frames,
+            );
+            let start = self.tempo_map.tick_to_samples(start, self.sample_rate) as i64;
+            (vec![daw_core::Take { asset: aid, from, frames, at: 0 }], start)
+        };
+        let rounds = takes.len();
+        let Some(cid) = self.place_recording(tid, takes, origin, &take_name) else {
+            return;
+        };
+        let count = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .find(|c| c.id() == cid)
+            .and_then(|c| self.clip_takes(c))
+            .map_or(1, |(n, _)| n);
         self.selected_track = Some(tid);
         self.selected_clip = Some(cid);
         self.heal_selection();
         self.sync_drafts();
         self.commit_edit("Record Mic Audio", before);
         self.invalidate_timeline();
-        if dropped_delta > 0 {
+        if count > 1 {
+            self.notice = format!(
+                "Recorded {rounds} take(s), {count} in total. Cut the clip and pick the best take for each part in Instrument & FX"
+            );
+        } else if dropped_delta > 0 {
             self.notice = format!(
                 "Saved Mic Take {take_num} ({:.1}s, peak {}, {dropped_delta} dropped samples)",
                 prepared.duration_sec,

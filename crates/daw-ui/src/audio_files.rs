@@ -37,6 +37,9 @@ pub struct BounceReport {
     pub sample_rate: u32,
     pub peak: f32,
     pub rms: f32,
+    /// Loudness of the whole song, and its highest peak including between samples.
+    pub lufs: f32,
+    pub true_peak: f32,
 }
 
 pub const EXPORT_CANCELLED: &str = "Export cancelled";
@@ -533,6 +536,7 @@ pub fn bounce_project_to_wav(
     let mut rendered = 0u64;
     let mut peak = 0.0f32;
     let mut sum_sq = 0.0f64;
+    let mut loudness = daw_engine::LoudnessMeter::new(sample_rate);
 
     // Plugin delay compensation starts every track late by the same amount; leave that out so
     // exports and track stems begin exactly at bar 1.
@@ -550,6 +554,7 @@ pub fn bounce_project_to_wav(
         progress.set_within(rendered as f64 / total_frames as f64);
         let take = (total_frames - rendered).min(block as u64) as usize;
         engine.process_planar(&mut left[..take], &mut right[..take]);
+        loudness.process(&left[..take], &right[..take]);
         for i in 0..take {
             let l = left[i];
             let r = right[i];
@@ -576,6 +581,8 @@ pub fn bounce_project_to_wav(
         sample_rate,
         peak,
         rms,
+        lufs: loudness.integrated(),
+        true_peak: loudness.true_peak(),
     })
 }
 

@@ -29,6 +29,12 @@ pub struct Project {
     /// Recordings that exist both as recorded and with the noise removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clean_versions: Vec<CleanVersion>,
+    /// Recordings that were also made slower, faster, higher or lower.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretch_versions: Vec<StretchVersion>,
+    /// Several recordings of the same part, to pick the best moments from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub take_sets: Vec<TakeSet>,
     /// Tracks recorded to audio, to save processing or for people without the plugins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frozen_tracks: Vec<FrozenTrack>,
@@ -96,6 +102,30 @@ pub struct CleanVersion {
     pub cleaned: AssetId,
     /// Most noise reduction allowed, in dB.
     pub strength_db: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TakeSet {
+    pub takes: Vec<Take>,
+}
+
+/// `from..from + frames` of a recording, played `at` frames after the start of its set.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub asset: AssetId,
+    pub from: u64,
+    pub frames: u64,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StretchVersion {
+    pub original: AssetId,
+    pub stretched: AssetId,
+    /// 2.0 = twice as fast.
+    pub speed: f64,
+    #[serde(default)]
+    pub semitones: f32,
 }
 
 fn default_project_name() -> String {
@@ -209,6 +239,8 @@ impl Project {
             }],
             master: ChannelStrip::default(),
             clean_versions: Vec::new(),
+            stretch_versions: Vec::new(),
+            take_sets: Vec::new(),
             frozen_tracks: Vec::new(),
             mix_recording: None,
             groups: Vec::new(),
