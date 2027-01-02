@@ -130,6 +130,8 @@ impl Project {
                     notes: starter_notes,
                     pitch_bend: Vec::new(),
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 }],
                 automation: Vec::new(),
                 color_index: 0,
@@ -227,34 +229,37 @@ impl Project {
                         length,
                         fade_in_ticks,
                         fade_out_ticks,
+                        gain_db,
+                        automation,
                         ..
                     } => {
                         if length.0 < 0 || fade_in_ticks.0 < 0 || fade_out_ticks.0 < 0 {
                             return Err(format!("MIDI clip '{name}' has negative length or fade"));
                         }
+                        if !gain_db.is_finite() {
+                            return Err(format!("MIDI clip '{name}' has non-finite gain_db"));
+                        }
+                        validate_automation_lanes(&format!("MIDI clip '{name}'"), automation)?;
                     }
                     Clip::Audio {
                         name,
                         fade_in_ticks,
                         fade_out_ticks,
+                        gain_db,
+                        automation,
                         ..
                     } => {
                         if fade_in_ticks.0 < 0 || fade_out_ticks.0 < 0 {
                             return Err(format!("Audio clip '{name}' has negative fade"));
                         }
+                        if !gain_db.is_finite() {
+                            return Err(format!("Audio clip '{name}' has non-finite gain_db"));
+                        }
+                        validate_automation_lanes(&format!("Audio clip '{name}'"), automation)?;
                     }
                 }
             }
-            for lane in &track.automation {
-                for pt in &lane.points {
-                    if !pt.value.is_finite() {
-                        return Err(format!("Track '{}' has non-finite automation point", track.name));
-                    }
-                }
-                if lane.points.windows(2).any(|w| w[0].tick > w[1].tick) {
-                    return Err(format!("Track '{}' has unsorted automation lane", track.name));
-                }
-            }
+            validate_automation_lanes(&format!("Track '{}'", track.name), &track.automation)?;
             if let Some(inst) = &track.instrument {
                 if !seen_devices.insert(inst.id) {
                     return Err(format!("Duplicate device ID {}", inst.id));
@@ -334,6 +339,20 @@ impl Project {
     pub fn any_solo(&self) -> bool {
         self.tracks.iter().any(|t| t.solo)
     }
+}
+
+fn validate_automation_lanes(owner: &str, lanes: &[AutomationLane]) -> Result<(), String> {
+    for lane in lanes {
+        for pt in &lane.points {
+            if !pt.value.is_finite() {
+                return Err(format!("{owner} has non-finite automation point"));
+            }
+        }
+        if lane.points.windows(2).any(|w| w[0].tick > w[1].tick) {
+            return Err(format!("{owner} has unsorted automation lane"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_device(device: &Device) -> Result<(), String> {
@@ -811,6 +830,8 @@ impl EffectParams {
 pub enum ParamId {
     TrackGain(TrackId),
     TrackPan(TrackId),
+    ClipGain(ClipId),
+    ClipPan(ClipId),
     Device { device: DeviceId, param: u32 },
     DrumPad { device: DeviceId, pad: u8, param: u32 },
 }
@@ -840,6 +861,12 @@ pub enum Clip {
         /// Repeat this clip forward until the next clip on the same track or song end.
         #[serde(default)]
         loop_enabled: bool,
+        /// Static clip gain offset in dB (pre-FX on audio; scales note velocity on MIDI).
+        #[serde(default)]
+        gain_db: f32,
+        /// Clip-local automation lanes (ticks relative to the clip's origin).
+        #[serde(default)]
+        automation: Vec<AutomationLane>,
     },
     Audio {
         id: ClipId,
@@ -860,6 +887,12 @@ pub enum Clip {
         /// Repeat this clip forward until the next clip on the same track or song end.
         #[serde(default)]
         loop_enabled: bool,
+        /// Static clip gain offset in dB (applied pre-FX).
+        #[serde(default)]
+        gain_db: f32,
+        /// Clip-local automation lanes (ticks relative to the clip's start).
+        #[serde(default)]
+        automation: Vec<AutomationLane>,
     },
 }
 
@@ -968,6 +1001,47 @@ impl Clip {
             }
         }
     }
+
+    pub fn gain_db(&self) -> f32 {
+        match self {
+            Self::Midi { gain_db, .. } | Self::Audio { gain_db, .. } => *gain_db,
+        }
+    }
+
+    pub fn set_gain_db(&mut self, db: f32) {
+        let clamped = if db.is_finite() { db.clamp(-48.0, 12.0) } else { 0.0 };
+        match self {
+            Self::Midi { gain_db, .. } | Self::Audio { gain_db, .. } => *gain_db = clamped,
+        }
+    }
+
+    pub fn automation(&self) -> &[AutomationLane] {
+        match self {
+            Self::Midi { automation, .. } | Self::Audio { automation, .. } => automation,
+        }
+    }
+
+    pub fn automation_mut(&mut self) -> &mut Vec<AutomationLane> {
+        match self {
+            Self::Midi { automation, .. } | Self::Audio { automation, .. } => automation,
+        }
+    }
+}
+
+/// Clone clip-local automation lanes while retargeting `ClipGain`/`ClipPan` IDs to `new_clip`.
+pub fn remap_clip_automation(lanes: &[AutomationLane], new_clip: ClipId) -> Vec<AutomationLane> {
+    lanes
+        .iter()
+        .map(|lane| AutomationLane {
+            target: match &lane.target {
+                ParamId::ClipGain(_) => ParamId::ClipGain(new_clip),
+                ParamId::ClipPan(_) => ParamId::ClipPan(new_clip),
+                other => other.clone(),
+            },
+            points: lane.points.clone(),
+            mode: lane.mode,
+        })
+        .collect()
 }
 
 /// Reject absolute paths, drive prefixes, backslashes, NUL bytes, or `..` traversal
@@ -1059,10 +1133,21 @@ pub struct AutomationPoint {
     pub curve: AutomationCurve,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AutomationMode {
+    /// Legacy default: lane values replace the track fader value exactly.
+    #[default]
+    Absolute,
+    /// Additive mode: lane values offset the track fader (`fader + lane`).
+    Relative,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutomationLane {
     pub target: ParamId,
     pub points: Vec<AutomationPoint>,
+    #[serde(default)]
+    pub mode: AutomationMode,
 }
 
 impl AutomationLane {
@@ -1182,10 +1267,44 @@ mod tests {
                 AutomationPoint { tick: Tick(100), value: 10.0, curve: AutomationCurve::Step },
                 AutomationPoint { tick: Tick(200), value: 20.0, curve: AutomationCurve::Linear },
             ],
+            mode: AutomationMode::Absolute,
         };
         assert_eq!(lane.evaluate(Tick(50)), Some(5.0));
         assert_eq!(lane.evaluate(Tick(150)), Some(10.0));
         assert_eq!(lane.evaluate(Tick(250)), Some(20.0));
+    }
+
+    #[test]
+    fn legacy_json_without_clip_automation_or_mode_deserializes_with_neutral_defaults() {
+        let mut p = Project::new_starter();
+        let tid = p.tracks[0].id;
+        p.tracks[0].automation.push(AutomationLane {
+            target: ParamId::TrackGain(tid),
+            points: vec![AutomationPoint {
+                tick: Tick::ZERO,
+                value: -6.0,
+                curve: AutomationCurve::Linear,
+            }],
+            mode: AutomationMode::Absolute,
+        });
+        let mut val: serde_json::Value = serde_json::to_value(&p).unwrap();
+        // Strip new fields to emulate a v1 project written before rc.11.
+        if let Some(clip_obj) = val["tracks"][0]["clips"][0]
+            .as_object_mut()
+            .and_then(|m| m.get_mut("Midi"))
+            .and_then(|m| m.as_object_mut())
+        {
+            clip_obj.remove("gain_db");
+            clip_obj.remove("automation");
+        }
+        if let Some(lane_obj) = val["tracks"][0]["automation"][0].as_object_mut() {
+            lane_obj.remove("mode");
+        }
+        let legacy_json = serde_json::to_string(&val).unwrap();
+        let loaded = Project::from_json(&legacy_json).expect("legacy JSON must load cleanly");
+        assert_eq!(loaded.tracks[0].clips[0].gain_db(), 0.0);
+        assert!(loaded.tracks[0].clips[0].automation().is_empty());
+        assert_eq!(loaded.tracks[0].automation[0].mode, AutomationMode::Absolute);
     }
 
     #[test]
@@ -1233,6 +1352,8 @@ mod tests {
                 fade_in_curve: AutomationCurve::Linear,
                 fade_out_curve: AutomationCurve::Linear,
                 loop_enabled: false,
+                gain_db: 0.0,
+                automation: Vec::new(),
             }],
             automation: Vec::new(),
             color_index: 0,
@@ -1256,6 +1377,8 @@ mod tests {
             notes: Vec::new(),
             pitch_bend: Vec::new(),
             loop_enabled: looped,
+            gain_db: 0.0,
+            automation: Vec::new(),
         };
         let t_same = Track {
             id: TrackId(1),
@@ -1311,6 +1434,7 @@ mod tests {
                 AutomationPoint { tick: Tick(3840), value: 0.0, curve: AutomationCurve::Linear },
                 AutomationPoint { tick: Tick(0), value: -12.0, curve: AutomationCurve::Linear },
             ],
+            mode: AutomationMode::Absolute,
         });
         assert!(p.validate().is_err());
         assert_eq!(p.tracks[0].automation[0].evaluate(Tick(1920)), Some(-6.0));

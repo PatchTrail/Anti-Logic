@@ -50,6 +50,7 @@ impl TaktApp {
                     .map(|c| c.id());
                 self.selected_notes.clear();
                 self.piano_isolate_notes = false;
+                self.clip_preview_raw = false;
                 self.sync_drafts();
                 self.audio_assets.clear();
                 self.peaks.clear();
@@ -160,6 +161,7 @@ impl TaktApp {
             .map(|c| c.id());
         self.selected_notes.clear();
         self.piano_isolate_notes = false;
+        self.clip_preview_raw = false;
         self.audio_assets.clear();
         self.peaks.clear();
         self.soundfonts.clear();
@@ -206,6 +208,7 @@ impl TaktApp {
             .map(|c| c.id());
         self.selected_notes.clear();
         self.piano_isolate_notes = false;
+        self.clip_preview_raw = false;
         self.sync_drafts();
         self.hydrate_all_devices();
         self.push_snapshot();

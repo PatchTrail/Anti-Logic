@@ -364,6 +364,43 @@ impl TaktApp {
         out
     }
 
+    pub(crate) fn clip_automation_choices(&self) -> Vec<AutoTargetChoice> {
+        let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) else {
+            return Vec::new();
+        };
+        let Some(clip) = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.id == tid)
+            .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+        else {
+            return Vec::new();
+        };
+        match clip {
+            daw_core::Clip::Audio { .. } => vec![
+                AutoTargetChoice {
+                    label: "Clip Gain (dB, pre-FX)".into(),
+                    target: ParamId::ClipGain(cid),
+                    min_bits: (-48.0f32).to_bits(),
+                    max_bits: (12.0f32).to_bits(),
+                },
+                AutoTargetChoice {
+                    label: "Clip Pan (pre-FX)".into(),
+                    target: ParamId::ClipPan(cid),
+                    min_bits: (-1.0f32).to_bits(),
+                    max_bits: (1.0f32).to_bits(),
+                },
+            ],
+            daw_core::Clip::Midi { .. } => vec![AutoTargetChoice {
+                label: "Clip Gain (dB, velocity)".into(),
+                target: ParamId::ClipGain(cid),
+                min_bits: (-48.0f32).to_bits(),
+                max_bits: (12.0f32).to_bits(),
+            }],
+        }
+    }
+
     pub(crate) fn effective_drum_bank_b(&self) -> bool {
         if self.drawer_open && self.drawer_tab == DrawerTab::Instrument {
             self.drum_active_bank_b ^ self.kb_modifiers.shift()
@@ -816,6 +853,8 @@ mod tests {
                         fade_in_curve: daw_core::AutomationCurve::Linear,
                         fade_out_curve: daw_core::AutomationCurve::Linear,
                         loop_enabled: false,
+                        gain_db: 0.0,
+                        automation: Vec::new(),
                     },
                     Clip::Audio {
                         id: ac_id,
@@ -829,6 +868,8 @@ mod tests {
                         fade_in_curve: daw_core::AutomationCurve::Linear,
                         fade_out_curve: daw_core::AutomationCurve::Linear,
                         loop_enabled: false,
+                        gain_db: 0.0,
+                        automation: Vec::new(),
                     },
                 ],
                 automation: Vec::new(),

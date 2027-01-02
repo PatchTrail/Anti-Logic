@@ -769,6 +769,10 @@ impl TaktApp {
                     .map(|c| c.id());
                 self.selected_notes.clear();
                 self.piano_isolate_notes = false;
+                if self.clip_preview_raw {
+                    self.clip_preview_raw = false;
+                    self.compile_and_send_snapshot();
+                }
                 self.auto_frame_piano_roll();
                 // Auto-scroll timeline vertically so the newly selected track lane is visible
                 if let Some(idx) = self.project.tracks.iter().position(|t| t.id == tid) {
@@ -834,24 +838,31 @@ impl TaktApp {
                             notes,
                             pitch_bend,
                             loop_enabled,
+                            gain_db,
+                            automation,
                             ..
-                        } => Clip::Midi {
-                            id: self.ids.clip(),
-                            name: name.clone(),
-                            start: *start,
-                            length: *length,
-                            content_offset_ticks: *content_offset_ticks,
-                            fade_in_ticks: *fade_in_ticks,
-                            fade_out_ticks: *fade_out_ticks,
-                            fade_in_curve: *fade_in_curve,
-                            fade_out_curve: *fade_out_curve,
-                            notes: notes
-                                .iter()
-                                .map(|n| MidiNote { id: self.ids.note(), ..*n })
-                                .collect(),
-                            pitch_bend: pitch_bend.clone(),
-                            loop_enabled: *loop_enabled,
-                        },
+                        } => {
+                            let new_cid = self.ids.clip();
+                            Clip::Midi {
+                                id: new_cid,
+                                name: name.clone(),
+                                start: *start,
+                                length: *length,
+                                content_offset_ticks: *content_offset_ticks,
+                                fade_in_ticks: *fade_in_ticks,
+                                fade_out_ticks: *fade_out_ticks,
+                                fade_in_curve: *fade_in_curve,
+                                fade_out_curve: *fade_out_curve,
+                                notes: notes
+                                    .iter()
+                                    .map(|n| MidiNote { id: self.ids.note(), ..*n })
+                                    .collect(),
+                                pitch_bend: pitch_bend.clone(),
+                                loop_enabled: *loop_enabled,
+                                gain_db: *gain_db,
+                                automation: daw_core::remap_clip_automation(automation, new_cid),
+                            }
+                        }
                         Clip::Audio {
                             name,
                             start,
@@ -863,42 +874,51 @@ impl TaktApp {
                             fade_in_curve,
                             fade_out_curve,
                             loop_enabled,
+                            gain_db,
+                            automation,
                             ..
-                        } => Clip::Audio {
-                            id: self.ids.clip(),
-                            name: name.clone(),
-                            start: *start,
-                            asset: *asset,
-                            source_offset: *source_offset,
-                            source_length: *source_length,
-                            fade_in_ticks: *fade_in_ticks,
-                            fade_out_ticks: *fade_out_ticks,
-                            fade_in_curve: *fade_in_curve,
-                            fade_out_curve: *fade_out_curve,
-                            loop_enabled: *loop_enabled,
-                        },
+                        } => {
+                            let new_cid = self.ids.clip();
+                            Clip::Audio {
+                                id: new_cid,
+                                name: name.clone(),
+                                start: *start,
+                                asset: *asset,
+                                source_offset: *source_offset,
+                                source_length: *source_length,
+                                fade_in_ticks: *fade_in_ticks,
+                                fade_out_ticks: *fade_out_ticks,
+                                fade_in_curve: *fade_in_curve,
+                                fade_out_curve: *fade_out_curve,
+                                loop_enabled: *loop_enabled,
+                                gain_db: *gain_db,
+                                automation: daw_core::remap_clip_automation(automation, new_cid),
+                            }
+                        }
                     })
                     .collect();
                 let new_auto: Vec<AutomationLane> = orig
                     .automation
                     .iter()
                     .map(|lane| {
-                        let target = match lane.target {
+                        let target = match &lane.target {
                             ParamId::TrackGain(_) => ParamId::TrackGain(new_tid),
                             ParamId::TrackPan(_) => ParamId::TrackPan(new_tid),
                             ParamId::Device { device, param } => ParamId::Device {
-                                device: dev_map.get(&device).copied().unwrap_or(device),
-                                param,
+                                device: dev_map.get(device).copied().unwrap_or(*device),
+                                param: *param,
                             },
                             ParamId::DrumPad { device, pad, param } => ParamId::DrumPad {
-                                device: dev_map.get(&device).copied().unwrap_or(device),
-                                pad,
-                                param,
+                                device: dev_map.get(device).copied().unwrap_or(*device),
+                                pad: *pad,
+                                param: *param,
                             },
+                            other => other.clone(),
                         };
                         AutomationLane {
                             target,
                             points: lane.points.clone(),
+                            mode: lane.mode,
                         }
                     })
                     .collect();

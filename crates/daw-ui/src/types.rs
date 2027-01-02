@@ -15,6 +15,12 @@ pub(crate) enum DrawerTab {
     Instrument,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutomationScope {
+    Track,
+    Clip,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AutoTargetChoice {
     pub(crate) label: String,
@@ -354,8 +360,13 @@ pub(crate) enum Message {
     InsertChordProgression(crate::chords::ChordMoodPreset),
     SelectChordMood(crate::chords::ChordMoodPreset),
     // Automation
+    SelectAutoScope(AutomationScope),
     SelectAutoTarget(AutoTargetChoice),
     SelectAutoCurve(String),
+    ToggleAutoMode,
+    ClipGainChanged(f32),
+    ResetClipGain,
+    ToggleClipPreviewRaw,
     ApplyAutoPreset(crate::automation_view::AutoPreset),
     // Canvas messages
     Timeline(TimelineMsg),

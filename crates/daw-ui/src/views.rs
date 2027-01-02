@@ -1052,88 +1052,328 @@ impl TaktApp {
                     }
                 }
                 DrawerTab::Automation => {
-                    let choices = self.automation_choices();
-                    if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
-                        let sel_idx = self.auto_target_idx.min(choices.len() - 1);
-                        let sel = choices[sel_idx].clone();
-                        let lane = self
-                            .project
-                            .tracks
-                            .iter()
-                            .find(|t| t.id == tid)
-                            .and_then(|t| t.automation.iter().find(|l| l.target == sel.target));
-                        let total_beats = self
-                            .project
-                            .end_tick(&self.tempo_map, self.sample_rate)
-                            .as_beats_f64()
-                            .max(16.0) as f32;
-                        let curve_opts = vec![
-                            "Linear".to_string(),
-                            "Step".to_string(),
-                            "EaseIn".to_string(),
-                            "EaseOut".to_string(),
-                        ];
-                        let cur_curve = format!("{:?}", self.auto_curve);
-                        let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
-                            self.inspector_w + 14.0
-                        } else {
-                            0.0
-                        };
-                        let avail_w = (self.win_size.width - insp - 96.0).max(200.0);
-                        let fit_ppb = (avail_w / total_beats).clamp(2.0, 120.0);
-                        let controls = row![
-                            text("Target").size(11).color(theme::TEXT_MUTED),
-                            pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
-                                .style(theme::pick_list_style)
-                                .menu_style(theme::menu_style)
-                                .text_size(11),
-                            text("Curve").size(11).color(theme::TEXT_MUTED),
-                            pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve)
-                                .style(theme::pick_list_style)
-                                .menu_style(theme::menu_style)
-                                .text_size(11),
-                            container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(18.0)).style(theme::divider_v_style),
-                            button(text("Fade In").size(10.5))
-                                .style(theme::btn_control)
-                                .padding([3, 8])
-                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeIn)),
-                            button(text("Fade Out").size(10.5))
-                                .style(theme::btn_control)
-                                .padding([3, 8])
-                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeOut)),
-                            button(text("Swell").size(10.5))
-                                .style(theme::btn_control)
-                                .padding([3, 8])
-                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Swell)),
-                            button(text("Clear").size(10.5))
-                                .style(theme::btn_neutral)
-                                .padding([3, 8])
-                                .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Clear)),
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center);
-                        let canvas = Element::from(
-                            Canvas::new(AutomationCanvas {
-                                track_id: tid,
-                                target: sel.target,
-                                lane,
-                                min_val: f32::from_bits(sel.min_bits),
-                                max_val: f32::from_bits(sel.max_bits),
-                                total_beats,
-                                px_per_beat: fit_ppb,
-                                playhead_tick,
-                                time_sig: self.project.time_sig,
-                                default_curve: self.auto_curve,
-                            })
-                            .width(Length::Fill)
-                            .height(Length::Fill),
+                    let Some(tid) = self.selected_track else {
+                        return container(
+                            text("Select a track to edit automation.").color(theme::TEXT_MUTED),
                         )
-                        .map(Message::Automation);
-                        column![controls, canvas].spacing(6).height(Length::Fill).into()
+                        .padding(16)
+                        .into();
+                    };
+                    let track_ref = self.project.tracks.iter().find(|t| t.id == tid);
+                    let bpm_now = self.tempo_map.bpm_at_tick(playhead_tick);
+                    let insp = if self.inspector_open && matches!(self.inspector_mode, PanelMode::Docked) {
+                        self.inspector_w + 14.0
                     } else {
-                        container(text("Select a track to edit automation.").color(theme::TEXT_MUTED))
-                            .padding(16)
-                            .into()
+                        0.0
+                    };
+                    let avail_w = (self.win_size.width - insp - 96.0).max(200.0);
+                    let curve_opts = vec![
+                        "Linear".to_string(),
+                        "Step".to_string(),
+                        "EaseIn".to_string(),
+                        "EaseOut".to_string(),
+                    ];
+                    let cur_curve = format!("{:?}", self.auto_curve);
+
+                    let scope_btn = |label: &'static str, scope: AutomationScope| {
+                        let active = self.auto_scope == scope;
+                        button(text(label).size(10.5))
+                            .style(if active { theme::btn_blue } else { theme::btn_neutral })
+                            .padding([3, 10])
+                            .on_press(Message::SelectAutoScope(scope))
+                    };
+
+                    let mut controls = row![
+                        scope_btn("Track", AutomationScope::Track),
+                        scope_btn("Clip", AutomationScope::Clip),
+                        container(space::horizontal().width(1))
+                            .width(Length::Fixed(1.0))
+                            .height(Length::Fixed(18.0))
+                            .style(theme::divider_v_style),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center);
+
+                    match self.auto_scope {
+                        AutomationScope::Track => {
+                            let choices = self.automation_choices();
+                            if choices.is_empty() {
+                                return container(
+                                    text("Select a track to edit automation.").color(theme::TEXT_MUTED),
+                                )
+                                .padding(16)
+                                .into();
+                            }
+                            let sel_idx = self.auto_target_idx.min(choices.len() - 1);
+                            let sel = choices[sel_idx].clone();
+                            let lane = track_ref
+                                .and_then(|t| t.automation.iter().find(|l| l.target == sel.target));
+                            let is_fader_target = matches!(
+                                sel.target,
+                                ParamId::TrackGain(_) | ParamId::TrackPan(_)
+                            );
+                            let mode_label = match lane.map(|l| l.mode).unwrap_or_default() {
+                                daw_core::AutomationMode::Absolute => "Mode: Abs",
+                                daw_core::AutomationMode::Relative => "Mode: +Fader",
+                            };
+                            let unit_label = if matches!(sel.target, ParamId::TrackGain(_)) {
+                                " dB"
+                            } else {
+                                ""
+                            };
+                            let total_beats = self
+                                .project
+                                .end_tick(&self.tempo_map, self.sample_rate)
+                                .as_beats_f64()
+                                .max(16.0) as f32;
+                            let fit_ppb = (avail_w / total_beats).clamp(2.0, 120.0);
+
+                            controls = controls
+                                .push(text("Target").size(11).color(theme::TEXT_MUTED))
+                                .push(
+                                    pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
+                                        .style(theme::pick_list_style)
+                                        .menu_style(theme::menu_style)
+                                        .text_size(11),
+                                );
+                            if is_fader_target {
+                                controls = controls.push(with_tooltip(
+                                    button(text(mode_label).size(10.5))
+                                        .style(if lane.is_some_and(|l| l.mode == daw_core::AutomationMode::Relative) {
+                                            theme::btn_blue
+                                        } else {
+                                            theme::btn_control
+                                        })
+                                        .padding([3, 8])
+                                        .on_press(Message::ToggleAutoMode),
+                                    "Abs sets the exact fader value (legacy default). +Fader adds onto the track fader.",
+                                ));
+                            }
+                            controls = controls
+                                .push(text("Curve").size(11).color(theme::TEXT_MUTED))
+                                .push(
+                                    pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve)
+                                        .style(theme::pick_list_style)
+                                        .menu_style(theme::menu_style)
+                                        .text_size(11),
+                                )
+                                .push(
+                                    container(space::horizontal().width(1))
+                                        .width(Length::Fixed(1.0))
+                                        .height(Length::Fixed(18.0))
+                                        .style(theme::divider_v_style),
+                                )
+                                .push(
+                                    button(text("Fade In").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([3, 8])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeIn)),
+                                )
+                                .push(
+                                    button(text("Fade Out").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([3, 8])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeOut)),
+                                )
+                                .push(
+                                    button(text("Swell").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([3, 8])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Swell)),
+                                )
+                                .push(
+                                    button(text("Clear").size(10.5))
+                                        .style(theme::btn_neutral)
+                                        .padding([3, 8])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Clear)),
+                                );
+                            if self.clip_preview_raw {
+                                controls = controls.push(
+                                    button(text("Stop Preview").size(10.5))
+                                        .style(theme::btn_yellow)
+                                        .padding([3, 8])
+                                        .on_press(Message::ToggleClipPreviewRaw),
+                                );
+                            }
+                            let canvas = Element::from(
+                                Canvas::new(AutomationCanvas {
+                                    track_id: tid,
+                                    clip_id: None,
+                                    target: sel.target,
+                                    lane,
+                                    ghost_lane: None,
+                                    ghost_flat_value: None,
+                                    clip_origin_tick: Tick::ZERO,
+                                    bpm: bpm_now,
+                                    unit_label,
+                                    min_val: f32::from_bits(sel.min_bits),
+                                    max_val: f32::from_bits(sel.max_bits),
+                                    total_beats,
+                                    px_per_beat: fit_ppb,
+                                    playhead_tick,
+                                    time_sig: self.project.time_sig,
+                                    default_curve: self.auto_curve,
+                                })
+                                .width(Length::Fill)
+                                .height(Length::Fill),
+                            )
+                            .map(Message::Automation);
+                            column![controls, canvas].spacing(6).height(Length::Fill).into()
+                        }
+                        AutomationScope::Clip => {
+                            let choices = self.clip_automation_choices();
+                            let clip_ref = self.selected_clip.and_then(|cid| {
+                                track_ref.and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                            });
+                            let Some(clip) = clip_ref else {
+                                return column![
+                                    controls,
+                                    container(
+                                        text("Select a clip on the Timeline to edit its automation and preview it without track edits.")
+                                            .color(theme::TEXT_MUTED)
+                                    )
+                                    .padding(16),
+                                ]
+                                .spacing(6)
+                                .height(Length::Fill)
+                                .into();
+                            };
+                            let cid = clip.id();
+                            let clip_gain = clip.gain_db();
+                            let clip_name = if clip.name().is_empty() {
+                                "Clip".to_string()
+                            } else {
+                                clip.name().chars().take(20).collect()
+                            };
+                            let sel_idx = self.auto_clip_target_idx.min(choices.len() - 1);
+                            let sel = choices[sel_idx].clone();
+                            let lane = clip.automation().iter().find(|l| l.target == sel.target);
+                            let (ghost_lane, ghost_flat_value, unit_label) = if self.clip_preview_raw {
+                                (
+                                    None,
+                                    None,
+                                    if matches!(sel.target, ParamId::ClipGain(_)) { " dB" } else { "" },
+                                )
+                            } else if matches!(sel.target, ParamId::ClipGain(_)) {
+                                let gl = track_ref.and_then(|t| {
+                                    t.automation.iter().find(|l| {
+                                        matches!(l.target, ParamId::TrackGain(_))
+                                            && l.mode == daw_core::AutomationMode::Absolute
+                                            && !l.points.is_empty()
+                                    })
+                                });
+                                let flat = gl
+                                    .is_none()
+                                    .then(|| track_ref.map(|t| t.strip.gain_db))
+                                    .flatten();
+                                (gl, flat, " dB")
+                            } else {
+                                let gl = track_ref.and_then(|t| {
+                                    t.automation.iter().find(|l| {
+                                        matches!(l.target, ParamId::TrackPan(_))
+                                            && l.mode == daw_core::AutomationMode::Absolute
+                                            && !l.points.is_empty()
+                                    })
+                                });
+                                let flat = gl
+                                    .is_none()
+                                    .then(|| track_ref.map(|t| t.strip.pan))
+                                    .flatten();
+                                (gl, flat, "")
+                            };
+                            let clip_len_ticks = self.clip_duration_ticks(clip);
+                            let total_beats = clip_len_ticks.as_beats_f64().max(1.0) as f32;
+                            let fit_ppb = (avail_w / total_beats).clamp(2.0, 240.0);
+
+                            controls = controls
+                                .push(text(clip_name).size(11).color(theme::TEXT_PRIMARY))
+                                .push(
+                                    pick_list(choices, Some(sel.clone()), Message::SelectAutoTarget)
+                                        .style(theme::pick_list_style)
+                                        .menu_style(theme::menu_style)
+                                        .text_size(11),
+                                )
+                                .push(text("Gain").size(10.5).color(theme::TEXT_MUTED))
+                                .push(
+                                    slider(-24.0..=12.0, clip_gain.clamp(-24.0, 12.0), Message::ClipGainChanged)
+                                        .step(0.5_f32)
+                                        .width(Length::Fixed(78.0))
+                                        .style(theme::slider_style(theme::ACCENT_YELLOW)),
+                                )
+                                .push(with_tooltip(
+                                    button(text(format!("{clip_gain:+.1} dB")).size(10.0))
+                                        .style(theme::btn_neutral)
+                                        .padding([2, 6])
+                                        .on_press(Message::ResetClipGain),
+                                    "Click to reset clip gain to 0.0 dB",
+                                ))
+                                .push(
+                                    pick_list(curve_opts, Some(cur_curve), Message::SelectAutoCurve)
+                                        .style(theme::pick_list_style)
+                                        .menu_style(theme::menu_style)
+                                        .text_size(11),
+                                )
+                                .push(
+                                    button(text("Fade In").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([3, 7])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeIn)),
+                                )
+                                .push(
+                                    button(text("Fade Out").size(10.5))
+                                        .style(theme::btn_control)
+                                        .padding([3, 7])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::FadeOut)),
+                                )
+                                .push(
+                                    button(text("Clear").size(10.5))
+                                        .style(theme::btn_neutral)
+                                        .padding([3, 7])
+                                        .on_press(Message::ApplyAutoPreset(automation_view::AutoPreset::Clear)),
+                                )
+                                .push(with_tooltip(
+                                    button(
+                                        text(if self.clip_preview_raw {
+                                            "Previewing Clip"
+                                        } else {
+                                            "Preview Clip"
+                                        })
+                                        .size(10.5),
+                                    )
+                                    .style(if self.clip_preview_raw {
+                                        theme::btn_yellow
+                                    } else {
+                                        theme::btn_control
+                                    })
+                                    .padding([3, 9])
+                                    .on_press(Message::ToggleClipPreviewRaw),
+                                    "Hear only this clip with its own edits — track volume, pan, automation & FX are bypassed.",
+                                ));
+                            let canvas = Element::from(
+                                Canvas::new(AutomationCanvas {
+                                    track_id: tid,
+                                    clip_id: Some(cid),
+                                    target: sel.target,
+                                    lane,
+                                    ghost_lane,
+                                    ghost_flat_value,
+                                    clip_origin_tick: clip.start(),
+                                    bpm: bpm_now,
+                                    unit_label,
+                                    min_val: f32::from_bits(sel.min_bits),
+                                    max_val: f32::from_bits(sel.max_bits),
+                                    total_beats,
+                                    px_per_beat: fit_ppb,
+                                    playhead_tick,
+                                    time_sig: self.project.time_sig,
+                                    default_curve: self.auto_curve,
+                                })
+                                .width(Length::Fill)
+                                .height(Length::Fill),
+                            )
+                            .map(Message::Automation);
+                            column![controls, canvas].spacing(6).height(Length::Fill).into()
+                        }
                     }
                 }
                 DrawerTab::Instrument => {

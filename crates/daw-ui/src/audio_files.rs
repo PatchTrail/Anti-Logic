@@ -770,6 +770,8 @@ mod tests {
                 fade_in_curve: AutomationCurve::Linear,
                 fade_out_curve: AutomationCurve::Linear,
                 loop_enabled: false,
+                gain_db: 0.0,
+                automation: Vec::new(),
             }],
             automation: vec![AutomationLane {
                 target: ParamId::TrackGain(audio_tid),
@@ -777,6 +779,7 @@ mod tests {
                     AutomationPoint { tick: Tick::ZERO, value: -12.0, curve: AutomationCurve::Linear },
                     AutomationPoint { tick: Tick::from_beats(4), value: 0.0, curve: AutomationCurve::Linear },
                 ],
+                mode: daw_core::AutomationMode::Absolute,
             }],
             color_index: 1,
             locked: false,

@@ -3,7 +3,7 @@
 //! translucent curve fill, and choosing curve interpolation shapes (`Step`, `Linear`, `EaseIn`, `EaseOut`).
 
 use crate::theme;
-use daw_core::{AutomationCurve, AutomationLane, AutomationPoint, ParamId, Tick, TrackId};
+use daw_core::{AutomationCurve, AutomationLane, AutomationPoint, ClipId, ParamId, Tick, TrackId};
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path, Stroke, Text};
 use iced::{Color, Point, Rectangle, Renderer, Theme};
@@ -15,6 +15,7 @@ const PAD_V: f32 = 16.0;
 pub enum AutomationMsg {
     AddOrMovePoint {
         track: TrackId,
+        clip: Option<ClipId>,
         target: ParamId,
         tick: Tick,
         value: f32,
@@ -22,6 +23,7 @@ pub enum AutomationMsg {
     },
     DeletePoint {
         track: TrackId,
+        clip: Option<ClipId>,
         target: ParamId,
         index: usize,
     },
@@ -72,8 +74,17 @@ pub fn build_fade_preset(
 
 pub struct AutomationCanvas<'a> {
     pub track_id: TrackId,
+    pub clip_id: Option<ClipId>,
     pub target: ParamId,
     pub lane: Option<&'a AutomationLane>,
+    /// Optional dim reference curve (e.g. parent Track automation behind a Clip curve).
+    pub ghost_lane: Option<&'a AutomationLane>,
+    /// Optional flat reference value when parent track has no curve (e.g. track fader dB).
+    pub ghost_flat_value: Option<f32>,
+    /// Clip origin tick when editing clip-local automation (shifts ghost curve & playhead).
+    pub clip_origin_tick: Tick,
+    pub bpm: f64,
+    pub unit_label: &'static str,
     pub min_val: f32,
     pub max_val: f32,
     pub total_beats: f32,
@@ -143,6 +154,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                     return Some(
                         Action::publish(AutomationMsg::DeletePoint {
                             track: self.track_id,
+                            clip: self.clip_id,
                             target: self.target.clone(),
                             index: idx,
                         })
@@ -164,6 +176,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 return Some(
                     Action::publish(AutomationMsg::AddOrMovePoint {
                         track: self.track_id,
+                        clip: self.clip_id,
                         target: self.target.clone(),
                         tick,
                         value,
@@ -180,6 +193,7 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                     let value = self.y_to_val(pos.y, bounds);
                     return Some(Action::publish(AutomationMsg::AddOrMovePoint {
                         track: self.track_id,
+                        clip: self.clip_id,
                         target: self.target.clone(),
                         tick,
                         value,
@@ -199,11 +213,11 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::BG_WELL);
@@ -227,6 +241,24 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 position: Point::new(6.0, y - 6.0),
                 color: theme::TEXT_MUTED,
                 size: 10.0.into(),
+                ..Text::default()
+            });
+        }
+
+        // Subtle unity / center line (0 dB or 0.0 pan) when the range crosses zero
+        if self.min_val < -0.01 && self.max_val > 0.01 {
+            let y0 = self.val_to_y(0.0, bounds);
+            frame.stroke(
+                &Path::line(Point::new(PAD_LEFT, y0), Point::new(bounds.width, y0)),
+                Stroke::default()
+                    .with_color(Color::from_rgba(0.60, 0.72, 0.88, 0.28))
+                    .with_width(1.0),
+            );
+            frame.fill_text(Text {
+                content: "0.0".into(),
+                position: Point::new(6.0, y0 - 6.0),
+                color: Color::from_rgba(0.68, 0.78, 0.92, 0.7),
+                size: 9.5.into(),
                 ..Text::default()
             });
         }
@@ -270,6 +302,53 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             &Path::line(Point::new(PAD_LEFT, 0.0), Point::new(PAD_LEFT, bounds.height)),
             Stroke::default().with_color(theme::BORDER_DARK).with_width(1.2),
         );
+
+        // Optional parent Track reference line behind Clip automation (hidden during Raw Clip Preview)
+        if let Some(gl) = self.ghost_lane
+            && !gl.points.is_empty()
+        {
+            let ghost_color = Color::from_rgba(0.45, 0.72, 0.96, 0.55);
+            let samples = 64usize;
+            let total_t = (self.total_beats * 960.0).max(1.0);
+            let mut prev: Option<Point> = None;
+            for s in 0..=samples {
+                let frac = s as f32 / samples as f32;
+                let abs_tick = Tick(self.clip_origin_tick.0 + (frac * total_t).round() as i64);
+                if let Some(v) = gl.evaluate(abs_tick) {
+                    let x = PAD_LEFT + frac * self.total_beats * self.px_per_beat;
+                    let y = self.val_to_y(v, bounds);
+                    let p = Point::new(x, y);
+                    if let Some(p0) = prev
+                        && s % 2 == 1
+                    {
+                        frame.stroke(
+                            &Path::line(p0, p),
+                            Stroke::default().with_color(ghost_color).with_width(1.4),
+                        );
+                    }
+                    prev = Some(p);
+                }
+            }
+            frame.fill_text(Text {
+                content: "Track".into(),
+                position: Point::new(PAD_LEFT + 6.0, PAD_V + 2.0),
+                color: Color::from_rgba(0.55, 0.78, 0.98, 0.72),
+                size: 9.5.into(),
+                ..Text::default()
+            });
+        } else if let Some(fv) = self.ghost_flat_value {
+            let y = self.val_to_y(fv, bounds);
+            let ghost_color = Color::from_rgba(0.45, 0.72, 0.96, 0.38);
+            let mut x = PAD_LEFT;
+            while x < bounds.width {
+                let x2 = (x + 8.0).min(bounds.width);
+                frame.stroke(
+                    &Path::line(Point::new(x, y), Point::new(x2, y)),
+                    Stroke::default().with_color(ghost_color).with_width(1.2),
+                );
+                x += 14.0;
+            }
+        }
 
         // Curve with translucent yellow-amber fill underneath (Logic Pro automation style)
         if let Some(lane) = self.lane
@@ -334,10 +413,17 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
                 frame.fill(&Path::circle(Point::new(px, py), 1.8), Color::WHITE);
             }
         } else {
-            let hint = format!(
-                "Click anywhere to add fade nodes (curve: {:?} | right-click to delete) — or click Fade In / Fade Out / Swell above",
-                self.default_curve
-            );
+            let hint = if self.clip_id.is_some() {
+                format!(
+                    "Click to add clip points (curve: {:?} | right-click delete) — moves with this clip",
+                    self.default_curve
+                )
+            } else {
+                format!(
+                    "Click anywhere to add fade nodes (curve: {:?} | right-click to delete) — or click Fade In / Fade Out / Swell above",
+                    self.default_curve
+                )
+            };
             frame.fill_text(Text {
                 content: hint,
                 position: Point::new(PAD_LEFT + 14.0, bounds.height * 0.5 - 6.0),
@@ -347,13 +433,50 @@ impl<'a> canvas::Program<AutomationMsg> for AutomationCanvas<'a> {
             });
         }
 
-        // Live playhead line synced with the Timeline
-        let ph_x = self.tick_to_x(self.playhead_tick);
-        if ph_x >= PAD_LEFT && ph_x <= bounds.width {
-            frame.stroke(
-                &Path::line(Point::new(ph_x, 0.0), Point::new(ph_x, bounds.height)),
-                Stroke::default().with_color(Color::from_rgb(0.92, 0.94, 0.96)).with_width(1.4),
+        // Live playhead line synced with the Timeline (shifted to clip-local time when editing a clip)
+        let local_ph = if self.clip_id.is_some() {
+            let rel = self.playhead_tick.0 - self.clip_origin_tick.0;
+            let clip_len_ticks = (self.total_beats * 960.0).round() as i64;
+            (rel >= 0 && rel <= clip_len_ticks).then_some(Tick(rel))
+        } else {
+            Some(self.playhead_tick)
+        };
+        if let Some(ph_t) = local_ph {
+            let ph_x = self.tick_to_x(ph_t);
+            if ph_x >= PAD_LEFT && ph_x <= bounds.width {
+                frame.stroke(
+                    &Path::line(Point::new(ph_x, 0.0), Point::new(ph_x, bounds.height)),
+                    Stroke::default().with_color(Color::from_rgb(0.92, 0.94, 0.96)).with_width(1.4),
+                );
+            }
+        }
+
+        // Live hover / drag readout pill: `(seconds, value)` so edits feel exact
+        if let Some(pos) = cursor.position_in(bounds)
+            && pos.x >= PAD_LEFT
+        {
+            let t = self.x_to_tick(pos.x);
+            let v = self.y_to_val(pos.y, bounds);
+            let sec = t.as_beats_f64() * 60.0 / self.bpm.max(20.0);
+            let unit = self.unit_label;
+            let label = if state.dragging.is_some() {
+                format!("Drag: {sec:.2}s  |  {v:+.1}{unit}")
+            } else {
+                format!("{sec:.2}s  |  {v:+.1}{unit}")
+            };
+            let rx = (bounds.width - 150.0).max(PAD_LEFT + 6.0);
+            frame.fill_rectangle(
+                Point::new(rx, 4.0),
+                iced::Size::new(142.0, 17.0),
+                Color::from_rgba(0.08, 0.09, 0.11, 0.85),
             );
+            frame.fill_text(Text {
+                content: label,
+                position: Point::new(rx + 6.0, 6.0),
+                color: if state.dragging.is_some() { theme::ACCENT_YELLOW } else { theme::TEXT_PRIMARY },
+                size: 10.0.into(),
+                ..Text::default()
+            });
         }
 
         vec![frame.into_geometry()]

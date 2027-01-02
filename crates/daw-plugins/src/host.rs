@@ -888,6 +888,7 @@ mod tests {
                 daw_core::AutomationPoint { tick: Tick::ZERO, value: fx_params[0].min as f32, curve: daw_core::AutomationCurve::Linear },
                 daw_core::AutomationPoint { tick: Tick::from_beats(1), value: fx_params[0].max as f32, curve: daw_core::AutomationCurve::Linear },
             ],
+            mode: daw_core::AutomationMode::Absolute,
         });
         if let Clip::Midi { notes, .. } = &mut proj.tracks[0].clips[0] {
             *notes = vec![MidiNote {

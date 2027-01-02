@@ -15,8 +15,8 @@ use crate::messages::{
 use crate::smoothing::SmoothedParam;
 use crate::snapshot::{ArrangementSnapshot, InstrumentConfig, ScheduledEventKind};
 use daw_core::{
-    ClipId, DeviceId, DeviceKind, EffectParams, NoteId, ParamId,
-    SoundFontParamId, TrackId, db_to_linear, pan_gains,
+    AutomationMode, ClipId, DeviceId, DeviceKind, EffectParams, NoteId, ParamId,
+    SoundFontParamId, Tick, TrackId, db_to_linear, pan_gains,
 };
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
@@ -888,6 +888,8 @@ impl AudioEngine {
                     d.set_pad_param(pad, param, value);
                 }
             }
+            // Evaluated per clip during snapshot compilation (MIDI) and audio clip rendering (step 4).
+            ParamId::ClipGain(_) | ParamId::ClipPan(_) => {}
         }
     }
 
@@ -1201,10 +1203,19 @@ impl AudioEngine {
                             if let Some(val) = lane.evaluate(tick_now) {
                                 match lane.target {
                                     ParamId::TrackGain(tid) if tid == track.id => {
-                                        auto_gain_db = Some(val);
+                                        auto_gain_db = Some(match lane.mode {
+                                            AutomationMode::Absolute => val,
+                                            AutomationMode::Relative => track.gain_db + val,
+                                        });
                                     }
                                     ParamId::TrackPan(tid) if tid == track.id => {
-                                        auto_pan = Some(val.clamp(-1.0, 1.0));
+                                        auto_pan = Some(
+                                            match lane.mode {
+                                                AutomationMode::Absolute => val,
+                                                AutomationMode::Relative => track.pan + val,
+                                            }
+                                            .clamp(-1.0, 1.0),
+                                        );
                                     }
                                     _ => self.apply_param_rt(lane.target.clone(), val),
                                 }
@@ -1260,6 +1271,75 @@ impl AudioEngine {
                             let buf_len = clip.buffer.len();
                             let clip_len_f = clip.end_sample.saturating_sub(clip.start_sample) as f32;
                             let has_fade = clip.fade_in_samples > 0.0 || clip.fade_out_samples > 0.0;
+                            let has_clip_gain = clip.gain_db != 0.0 || clip.clip_gain_lane.is_some();
+                            let has_clip_pan = clip.clip_pan_lane.is_some();
+                            let (cg_start, cg_step, cpl_start, cpl_step, cpr_start, cpr_step, start_i) =
+                                if has_clip_gain || has_clip_pan {
+                                    let s0 = cur_pos.max(clip.start_sample);
+                                    let s1 = block_end.min(clip.end_sample);
+                                    let start_i = s0.saturating_sub(cur_pos) as f32;
+                                    let span_f = s1.saturating_sub(s0).max(1) as f32;
+                                    let t0 = Tick(
+                                        (snap
+                                            .tempo_map
+                                            .samples_to_tick(
+                                                clip.orig_start_sample + (s0 - clip.start_sample),
+                                                snap.sample_rate,
+                                            )
+                                            .0
+                                            - clip.orig_start_tick.0)
+                                            .max(0),
+                                    );
+                                    let t1 = Tick(
+                                        (snap
+                                            .tempo_map
+                                            .samples_to_tick(
+                                                clip.orig_start_sample + (s1 - clip.start_sample),
+                                                snap.sample_rate,
+                                            )
+                                            .0
+                                            - clip.orig_start_tick.0)
+                                            .max(0),
+                                    );
+                                    let (g0, g1) = if has_clip_gain {
+                                        let a0 = clip
+                                            .clip_gain_lane
+                                            .as_ref()
+                                            .and_then(|l| l.evaluate(t0))
+                                            .unwrap_or(0.0);
+                                        let a1 = clip
+                                            .clip_gain_lane
+                                            .as_ref()
+                                            .and_then(|l| l.evaluate(t1))
+                                            .unwrap_or(0.0);
+                                        (db_to_linear(clip.gain_db + a0), db_to_linear(clip.gain_db + a1))
+                                    } else {
+                                        (1.0, 1.0)
+                                    };
+                                    let ((pl0, pr0), (pl1, pr1)) = if let Some(plane) = &clip.clip_pan_lane {
+                                        let p0 = plane.evaluate(t0).unwrap_or(0.0).clamp(-1.0, 1.0);
+                                        let p1 = plane.evaluate(t1).unwrap_or(0.0).clamp(-1.0, 1.0);
+                                        let (l0, r0) = pan_gains(p0);
+                                        let (l1, r1) = pan_gains(p1);
+                                        (
+                                            (l0 * std::f32::consts::SQRT_2, r0 * std::f32::consts::SQRT_2),
+                                            (l1 * std::f32::consts::SQRT_2, r1 * std::f32::consts::SQRT_2),
+                                        )
+                                    } else {
+                                        ((1.0, 1.0), (1.0, 1.0))
+                                    };
+                                    (
+                                        g0,
+                                        (g1 - g0) / span_f,
+                                        pl0,
+                                        (pl1 - pl0) / span_f,
+                                        pr0,
+                                        (pr1 - pr0) / span_f,
+                                        start_i,
+                                    )
+                                } else {
+                                    (1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0)
+                                };
                             for i in 0..frames {
                                 let abs_s = cur_pos + i as u64;
                                 if abs_s < clip.start_sample || abs_s >= clip.end_sample {
@@ -1290,8 +1370,17 @@ impl AudioEngine {
                                     }
                                     env *= 1.0 - (d / fade_len);
                                 }
-                                self.track_buf_l[i] += clip.buffer.left[src_idx] * env;
-                                self.track_buf_r[i] += clip.buffer.right[src_idx] * env;
+                                if has_clip_gain || has_clip_pan {
+                                    let fi = (i as f32 - start_i).max(0.0);
+                                    let cg = cg_start + cg_step * fi;
+                                    let cl = cpl_start + cpl_step * fi;
+                                    let cr = cpr_start + cpr_step * fi;
+                                    self.track_buf_l[i] += clip.buffer.left[src_idx] * env * cg * cl;
+                                    self.track_buf_r[i] += clip.buffer.right[src_idx] * env * cg * cr;
+                                } else {
+                                    self.track_buf_l[i] += clip.buffer.left[src_idx] * env;
+                                    self.track_buf_r[i] += clip.buffer.right[src_idx] * env;
+                                }
                             }
                         }
                     }
@@ -1781,6 +1870,7 @@ mod tests {
                 AutomationPoint { tick: Tick::ZERO, value: -90.0, curve: AutomationCurve::Step },
                 AutomationPoint { tick: Tick(3840), value: -90.0, curve: AutomationCurve::Step },
             ],
+            mode: AutomationMode::Absolute,
         });
         let (ml, mr) = render_rms(&muted_auto);
         assert!(
@@ -1795,11 +1885,117 @@ mod tests {
                 AutomationPoint { tick: Tick::ZERO, value: 1.0, curve: AutomationCurve::Step },
                 AutomationPoint { tick: Tick(3840), value: 1.0, curve: AutomationCurve::Step },
             ],
+            mode: AutomationMode::Absolute,
         });
         let (pl, pr) = render_rms(&pan_right);
         assert!(
             pr > pl * 5.0,
             "TrackPan automation at +1.0 must pan hard right (got L={pl:.4} R={pr:.4})"
+        );
+
+        // Relative mode adds onto the track fader instead of replacing it.
+        let mut rel_quiet = base.clone();
+        rel_quiet.tracks[0].strip.gain_db = -12.0;
+        rel_quiet.tracks[0].automation.push(AutomationLane {
+            target: ParamId::TrackGain(tid),
+            points: vec![AutomationPoint { tick: Tick::ZERO, value: -6.0, curve: AutomationCurve::Step }],
+            mode: AutomationMode::Relative,
+        });
+        let mut abs_equiv = base.clone();
+        abs_equiv.tracks[0].strip.gain_db = -18.0;
+        let (rl, rr) = render_rms(&rel_quiet);
+        let (al, ar) = render_rms(&abs_equiv);
+        assert!(
+            (rl - al).abs() < 0.003 && (rr - ar).abs() < 0.003,
+            "Relative -6 dB on -12 dB fader must match -18 dB absolute (got {rl:.4}/{rr:.4} vs {al:.4}/{ar:.4})"
+        );
+    }
+
+    #[test]
+    fn audio_clip_gain_and_automation_layer_pre_fx_with_track_gain() {
+        use crate::snapshot::AudioBuffer;
+        use daw_core::{Asset, AssetId, AssetKind, AssetLocation, AutomationCurve, AutomationLane, AutomationPoint, Track};
+        use std::collections::HashMap;
+
+        let sr = 48_000u32;
+        let aid = AssetId(42);
+        let cid = ClipId(42);
+        let tid = TrackId(42);
+        let mut assets = HashMap::new();
+        assets.insert(aid, AudioBuffer::from_mono(vec![0.25f32; 24_000]));
+
+        let make_proj = |clip_gain_db: f32, clip_auto: Vec<AutomationLane>, track_gain_db: f32| {
+            let mut p = Project::new_starter();
+            p.tracks.clear();
+            p.assets.push(Asset {
+                id: aid,
+                location: AssetLocation::Project { path: "dc.wav".into() },
+                kind: AssetKind::Audio { sample_rate: sr, frames: 24_000 },
+            });
+            p.tracks.push(Track {
+                id: tid,
+                name: "Audio".into(),
+                strip: daw_core::ChannelStrip { gain_db: track_gain_db, ..Default::default() },
+                solo: false,
+                instrument: None,
+                clips: vec![Clip::Audio {
+                    id: cid,
+                    name: "DC".into(),
+                    start: Tick::ZERO,
+                    asset: aid,
+                    source_offset: 0,
+                    source_length: 24_000,
+                    fade_in_ticks: Tick::ZERO,
+                    fade_out_ticks: Tick::ZERO,
+                    fade_in_curve: AutomationCurve::Linear,
+                    fade_out_curve: AutomationCurve::Linear,
+                    loop_enabled: false,
+                    gain_db: clip_gain_db,
+                    automation: clip_auto,
+                }],
+                automation: Vec::new(),
+                color_index: 0,
+                locked: false,
+            });
+            p
+        };
+
+        let render_mean = |p: &Project| {
+            let mut eng = AudioEngine::new(sr, Arc::new(AtomicBool::new(false)), None, None, None);
+            let snap = Arc::new(ArrangementSnapshot::compile(p, sr, &assets, &HashMap::new()));
+            eng.set_snapshot_direct(snap);
+            eng.set_playing(true);
+            let mut l = vec![0.0f32; 8_000];
+            let mut r = vec![0.0f32; 8_000];
+            eng.process_planar(&mut l, &mut r);
+            let ml = l[4_000..].iter().sum::<f32>() / 4_000.0;
+            let mr = r[4_000..].iter().sum::<f32>() / 4_000.0;
+            (ml, mr)
+        };
+
+        let (base_l, base_r) = render_mean(&make_proj(0.0, Vec::new(), 0.0));
+        let (comb_l, comb_r) = render_mean(&make_proj(
+            -6.0,
+            vec![
+                AutomationLane {
+                    target: ParamId::ClipGain(cid),
+                    points: vec![AutomationPoint { tick: Tick::ZERO, value: -6.0, curve: AutomationCurve::Step }],
+                    mode: AutomationMode::Relative,
+                },
+                AutomationLane {
+                    target: ParamId::ClipPan(cid),
+                    points: vec![AutomationPoint { tick: Tick::ZERO, value: 1.0, curve: AutomationCurve::Step }],
+                    mode: AutomationMode::Relative,
+                },
+            ],
+            -6.0,
+        ));
+        // Total gain: -6 (clip static) + -6 (clip lane) + -6 (track fader) = -18 dB, panned hard right
+        assert!(comb_l.abs() < 0.002, "hard-right clip pan must silence L (got {comb_l:.5})");
+        let expected_r = base_r * db_to_linear(-18.0) * std::f32::consts::SQRT_2;
+        assert!(
+            (comb_r - expected_r).abs() < 0.01,
+            "expected additive -18 dB hard-right {expected_r:.4}, got {comb_r:.4} (base {base_l:.4}/{base_r:.4})"
         );
     }
 
@@ -2043,6 +2239,8 @@ mod tests {
                 notes: drum_notes,
                 pitch_bend: Vec::new(),
                 loop_enabled: false,
+                gain_db: 0.0,
+                automation: Vec::new(),
             }],
             automation: Vec::new(),
             color_index: 0,
@@ -2078,6 +2276,8 @@ mod tests {
                 }],
                 pitch_bend: Vec::new(),
                 loop_enabled: false,
+                gain_db: 0.0,
+                automation: Vec::new(),
             }],
             automation: Vec::new(),
             color_index: 1,
@@ -2192,6 +2392,8 @@ mod tests {
                     notes: vec![MidiNote { id: NoteId(i + 1), pitch: 60, start: Tick::ZERO, length: Tick(2000), velocity: 120, muted: false }],
                     pitch_bend: Vec::new(),
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 }],
                 automation: Vec::new(),
                 color_index: 0,

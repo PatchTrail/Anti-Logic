@@ -191,7 +191,10 @@ struct TaktApp {
     clap_instances: HashMap<DeviceId, HostedPlugin>,
     clap_params: HashMap<DeviceId, Vec<ClapParamInfo>>,
     device_latencies: HashMap<DeviceId, u32>,
+    auto_scope: AutomationScope,
     auto_target_idx: usize,
+    auto_clip_target_idx: usize,
+    clip_preview_raw: bool,
     auto_curve: AutomationCurve,
     tempo_map: TempoMap,
     bpm_draft: String,
@@ -388,7 +391,10 @@ impl TaktApp {
             clap_instances: HashMap::new(),
             clap_params: HashMap::new(),
             device_latencies: HashMap::new(),
+            auto_scope: AutomationScope::Track,
             auto_target_idx: 0,
+            auto_clip_target_idx: 0,
+            clip_preview_raw: false,
             auto_curve: AutomationCurve::Linear,
             tempo_map,
             bpm_draft,
@@ -630,6 +636,8 @@ impl TaktApp {
                                 notes: Vec::new(),
                                 pitch_bend: Vec::new(),
                                 loop_enabled: false,
+                                gain_db: 0.0,
+                                automation: Vec::new(),
                             });
                             self.selected_clip = Some(cid);
                         }
@@ -1046,6 +1054,8 @@ impl TaktApp {
                                     fade_in_curve: AutomationCurve::Linear,
                                     fade_out_curve: AutomationCurve::Linear,
                                     loop_enabled: false,
+                                    gain_db: 0.0,
+                                    automation: Vec::new(),
                                 }],
                                 automation: Vec::new(),
                                 color_index: (idx % 6) as u8,
@@ -1097,10 +1107,121 @@ impl TaktApp {
                     let _ = tx.send(dlg.save_file());
                 });
             }
-            Message::SelectAutoTarget(choice) => {
+            Message::SelectAutoScope(scope) => {
+                self.auto_scope = scope;
+            }
+            Message::SelectAutoTarget(choice) => match self.auto_scope {
+                AutomationScope::Track => {
+                    let choices = self.automation_choices();
+                    if let Some(pos) = choices.iter().position(|c| c.target == choice.target) {
+                        self.auto_target_idx = pos;
+                    }
+                }
+                AutomationScope::Clip => {
+                    let choices = self.clip_automation_choices();
+                    if let Some(pos) = choices.iter().position(|c| c.target == choice.target) {
+                        self.auto_clip_target_idx = pos;
+                    }
+                }
+            },
+            Message::ToggleAutoMode => {
                 let choices = self.automation_choices();
-                if let Some(pos) = choices.iter().position(|c| c.target == choice.target) {
-                    self.auto_target_idx = pos;
+                if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to edit automation".into();
+                        return iced::Task::none();
+                    }
+                    let sel = &choices[self.auto_target_idx.min(choices.len() - 1)];
+                    if !matches!(sel.target, ParamId::TrackGain(_) | ParamId::TrackPan(_)) {
+                        return iced::Task::none();
+                    }
+                    let before = self.project.clone();
+                    let new_mode = if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        let lane = if let Some(l) = t.automation.iter_mut().find(|l| l.target == sel.target) {
+                            l
+                        } else {
+                            t.automation.push(AutomationLane {
+                                target: sel.target.clone(),
+                                points: Vec::new(),
+                                mode: daw_core::AutomationMode::Absolute,
+                            });
+                            t.automation.last_mut().unwrap()
+                        };
+                        lane.mode = match lane.mode {
+                            daw_core::AutomationMode::Absolute => daw_core::AutomationMode::Relative,
+                            daw_core::AutomationMode::Relative => daw_core::AutomationMode::Absolute,
+                        };
+                        lane.mode
+                    } else {
+                        return iced::Task::none();
+                    };
+                    self.commit_edit("Toggle Automation Mode", before);
+                    self.notice = match new_mode {
+                        daw_core::AutomationMode::Absolute => "Track automation: Absolute (sets exact fader value)".into(),
+                        daw_core::AutomationMode::Relative => "Track automation: +Fader (adds onto track fader)".into(),
+                    };
+                }
+            }
+            Message::ClipGainChanged(db) => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to edit clip gain".into();
+                        return iced::Task::none();
+                    }
+                    self.undo.begin_group("Edit Clip Gain", &self.project);
+                    if let Some(c) = self.find_clip_mut(tid, cid) {
+                        c.set_gain_db(db);
+                    }
+                    self.push_snapshot();
+                    self.notice = format!("Clip Gain: {db:+.1} dB (pre-FX)");
+                }
+            }
+            Message::ResetClipGain => {
+                if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    if self.is_track_locked(tid) {
+                        self.notice = "Track is locked — unlock it to edit clip gain".into();
+                        return iced::Task::none();
+                    }
+                    let before = self.project.clone();
+                    if let Some(c) = self.find_clip_mut(tid, cid) {
+                        c.set_gain_db(0.0);
+                    }
+                    self.commit_edit("Reset Clip Gain", before);
+                    self.notice = "Clip Gain reset to 0.0 dB".into();
+                }
+            }
+            Message::ToggleClipPreviewRaw => {
+                if self.clip_preview_raw {
+                    self.clip_preview_raw = false;
+                    self.compile_and_send_snapshot();
+                    self.notice = "Clip Preview off — playing full track mix".into();
+                } else if let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip) {
+                    let clip_start_opt = self
+                        .project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == tid)
+                        .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                        .map(|c| (c.start(), self.clip_duration_ticks(c)));
+                    if let Some((c_start, c_len)) = clip_start_opt {
+                        self.clip_preview_raw = true;
+                        self.compile_and_send_snapshot();
+                        if !self.playing {
+                            let ph = self.current_tick();
+                            if ph < c_start || ph > Tick(c_start.0 + c_len.0) {
+                                let s = self.tempo_map.tick_to_samples(c_start, self.sample_rate);
+                                self.playhead_samples = s;
+                                if let Some(a) = &mut self.audio {
+                                    a.send_transport(TransportCmd::Seek(s));
+                                }
+                            }
+                            self.playing = true;
+                            if let Some(a) = &mut self.audio {
+                                a.send_transport(TransportCmd::Play);
+                            }
+                        }
+                        self.notice = "Previewing clip only — track volume, pan, automation & FX bypassed".into();
+                    }
                 }
             }
             Message::SelectAutoCurve(label) => {
@@ -1111,64 +1232,124 @@ impl TaktApp {
                     _ => AutomationCurve::Linear,
                 };
             }
-            Message::ApplyAutoPreset(preset) => {
-                let choices = self.automation_choices();
-                if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
-                    if self.is_track_locked(tid) {
-                        self.notice = "Track is locked — unlock it to edit automation".into();
-                        return iced::Task::none();
+            Message::ApplyAutoPreset(preset) => match self.auto_scope {
+                AutomationScope::Track => {
+                    let choices = self.automation_choices();
+                    if let (Some(tid), false) = (self.selected_track, choices.is_empty()) {
+                        if self.is_track_locked(tid) {
+                            self.notice = "Track is locked — unlock it to edit automation".into();
+                            return iced::Task::none();
+                        }
+                        let sel = &choices[self.auto_target_idx.min(choices.len() - 1)];
+                        let min_val = f32::from_bits(sel.min_bits);
+                        let max_val = f32::from_bits(sel.max_bits);
+                        let total_ticks = self
+                            .project
+                            .end_tick(&self.tempo_map, self.sample_rate)
+                            .0
+                            .max(daw_core::ticks_per_bar(self.project.time_sig) * 4);
+                        let bar_ticks = daw_core::ticks_per_bar(self.project.time_sig);
+                        let target_val = if matches!(sel.target, ParamId::TrackGain(_)) {
+                            self.project
+                                .tracks
+                                .iter()
+                                .find(|t| t.id == tid)
+                                .map(|t| t.strip.gain_db.clamp(min_val, max_val))
+                                .unwrap_or(max_val)
+                        } else {
+                            max_val
+                        };
+                        let pts = automation_view::build_fade_preset(
+                            preset,
+                            min_val,
+                            target_val,
+                            total_ticks,
+                            bar_ticks,
+                        );
+                        let before = self.project.clone();
+                        if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                            if pts.is_empty() {
+                                t.automation.retain(|l| l.target != sel.target);
+                            } else if let Some(lane) = t.automation.iter_mut().find(|l| l.target == sel.target) {
+                                lane.points = pts;
+                            } else {
+                                t.automation.push(AutomationLane {
+                                    target: sel.target.clone(),
+                                    points: pts,
+                                    mode: daw_core::AutomationMode::Absolute,
+                                });
+                            }
+                        }
+                        self.commit_edit("Apply Automation Fade", before);
+                        self.notice = match preset {
+                            automation_view::AutoPreset::FadeIn => "Applied 4-bar Fade In (Undo to revert)".into(),
+                            automation_view::AutoPreset::FadeOut => "Applied 4-bar Fade Out (Undo to revert)".into(),
+                            automation_view::AutoPreset::Swell => "Applied Gentle Swell across song (Undo to revert)".into(),
+                            automation_view::AutoPreset::Clear => "Cleared automation lane (Undo to restore)".into(),
+                        };
                     }
-                    let sel = &choices[self.auto_target_idx.min(choices.len() - 1)];
-                    let min_val = f32::from_bits(sel.min_bits);
-                    let max_val = f32::from_bits(sel.max_bits);
-                    let total_ticks = self
-                        .project
-                        .end_tick(&self.tempo_map, self.sample_rate)
-                        .0
-                        .max(daw_core::ticks_per_bar(self.project.time_sig) * 4);
-                    let bar_ticks = daw_core::ticks_per_bar(self.project.time_sig);
-                    let target_val = if matches!(sel.target, ParamId::TrackGain(_)) {
-                        self.project
+                }
+                AutomationScope::Clip => {
+                    let choices = self.clip_automation_choices();
+                    if let (Some(tid), Some(cid), false) =
+                        (self.selected_track, self.selected_clip, choices.is_empty())
+                    {
+                        if self.is_track_locked(tid) {
+                            self.notice = "Track is locked — unlock it to edit clip automation".into();
+                            return iced::Task::none();
+                        }
+                        let sel = choices[self.auto_clip_target_idx.min(choices.len() - 1)].clone();
+                        let min_val = f32::from_bits(sel.min_bits);
+                        let target_val = if matches!(sel.target, ParamId::ClipGain(_)) {
+                            0.0
+                        } else {
+                            f32::from_bits(sel.max_bits)
+                        };
+                        let clip_len = self
+                            .project
                             .tracks
                             .iter()
                             .find(|t| t.id == tid)
-                            .map(|t| t.strip.gain_db.clamp(min_val, max_val))
-                            .unwrap_or(max_val)
-                    } else {
-                        max_val
-                    };
-                    let pts = automation_view::build_fade_preset(
-                        preset,
-                        min_val,
-                        target_val,
-                        total_ticks,
-                        bar_ticks,
-                    );
-                    let before = self.project.clone();
-                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
-                        if pts.is_empty() {
-                            t.automation.retain(|l| l.target != sel.target);
-                        } else if let Some(lane) = t.automation.iter_mut().find(|l| l.target == sel.target) {
-                            lane.points = pts;
-                        } else {
-                            t.automation.push(AutomationLane {
-                                target: sel.target.clone(),
-                                points: pts,
-                            });
+                            .and_then(|t| t.clips.iter().find(|c| c.id() == cid))
+                            .map(|c| self.clip_duration_ticks(c).0)
+                            .unwrap_or(3840);
+                        let fade_span = (clip_len / 4).max(240);
+                        let pts = automation_view::build_fade_preset(
+                            preset,
+                            min_val,
+                            target_val,
+                            clip_len,
+                            fade_span,
+                        );
+                        let before = self.project.clone();
+                        if let Some(c) = self.find_clip_mut(tid, cid) {
+                            let lanes = c.automation_mut();
+                            if pts.is_empty() {
+                                lanes.retain(|l| l.target != sel.target);
+                            } else if let Some(lane) = lanes.iter_mut().find(|l| l.target == sel.target) {
+                                lane.points = pts;
+                            } else {
+                                lanes.push(AutomationLane {
+                                    target: sel.target.clone(),
+                                    points: pts,
+                                    mode: daw_core::AutomationMode::Relative,
+                                });
+                            }
                         }
+                        self.commit_edit("Apply Clip Automation Fade", before);
+                        self.notice = match preset {
+                            automation_view::AutoPreset::FadeIn => "Applied clip Fade In (Undo to revert)".into(),
+                            automation_view::AutoPreset::FadeOut => "Applied clip Fade Out (Undo to revert)".into(),
+                            automation_view::AutoPreset::Swell => "Applied clip Swell (Undo to revert)".into(),
+                            automation_view::AutoPreset::Clear => "Cleared clip automation lane (Undo to restore)".into(),
+                        };
                     }
-                    self.commit_edit("Apply Automation Fade", before);
-                    self.notice = match preset {
-                        automation_view::AutoPreset::FadeIn => "Applied 4-bar Fade In (Undo to revert)".into(),
-                        automation_view::AutoPreset::FadeOut => "Applied 4-bar Fade Out (Undo to revert)".into(),
-                        automation_view::AutoPreset::Swell => "Applied Gentle Swell across song (Undo to revert)".into(),
-                        automation_view::AutoPreset::Clear => "Cleared automation lane (Undo to restore)".into(),
-                    };
                 }
-            }
+            },
             Message::Automation(amsg) => match amsg {
                 AutomationMsg::AddOrMovePoint {
                     track,
+                    clip,
                     target,
                     tick,
                     value,
@@ -1186,15 +1367,31 @@ impl TaktApp {
                     } else {
                         None
                     };
-                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track) {
-                        let lane = if let Some(l) = t.automation.iter_mut().find(|l| l.target == target) {
+                    let curve = self.auto_curve;
+                    let lanes_opt = if let Some(cid) = clip {
+                        self.find_clip_mut(track, cid).map(|c| c.automation_mut())
+                    } else {
+                        self.project
+                            .tracks
+                            .iter_mut()
+                            .find(|t| t.id == track)
+                            .map(|t| &mut t.automation)
+                    };
+                    if let Some(lanes) = lanes_opt {
+                        let default_mode = if clip.is_some() {
+                            daw_core::AutomationMode::Relative
+                        } else {
+                            daw_core::AutomationMode::Absolute
+                        };
+                        let lane = if let Some(l) = lanes.iter_mut().find(|l| l.target == target) {
                             l
                         } else {
-                            t.automation.push(AutomationLane {
+                            lanes.push(AutomationLane {
                                 target: target.clone(),
                                 points: Vec::new(),
+                                mode: default_mode,
                             });
-                            t.automation.last_mut().unwrap()
+                            lanes.last_mut().unwrap()
                         };
                         if let Some(i) = index
                             && let Some(pt) = lane.points.get_mut(i)
@@ -1205,7 +1402,7 @@ impl TaktApp {
                             lane.points.push(AutomationPoint {
                                 tick,
                                 value,
-                                curve: self.auto_curve,
+                                curve,
                             });
                         }
                         lane.sort_points();
@@ -1218,6 +1415,7 @@ impl TaktApp {
                 }
                 AutomationMsg::DeletePoint {
                     track,
+                    clip,
                     target,
                     index,
                 } => {
@@ -1226,8 +1424,17 @@ impl TaktApp {
                         return iced::Task::none();
                     }
                     let before = self.project.clone();
-                    if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == track)
-                        && let Some(l) = t.automation.iter_mut().find(|l| l.target == target)
+                    let lanes_opt = if let Some(cid) = clip {
+                        self.find_clip_mut(track, cid).map(|c| c.automation_mut())
+                    } else {
+                        self.project
+                            .tracks
+                            .iter_mut()
+                            .find(|t| t.id == track)
+                            .map(|t| &mut t.automation)
+                    };
+                    if let Some(lanes) = lanes_opt
+                        && let Some(l) = lanes.iter_mut().find(|l| l.target == target)
                         && index < l.points.len()
                     {
                         l.points.remove(index);

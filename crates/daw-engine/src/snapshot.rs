@@ -3,7 +3,7 @@
 
 use daw_core::{
     AssetId, AutomationCurve, AutomationLane, ChannelStrip, Clip, ClipId, DeviceId, DeviceKind,
-    DrumPad, NoteId, Project, SynthParams, TempoMap, Tick, TrackId,
+    DrumPad, NoteId, ParamId, Project, SynthParams, TempoMap, Tick, TrackId, db_to_linear,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -108,6 +108,9 @@ pub struct ScheduledAudioClip {
     pub clip_id: ClipId,
     pub start_sample: u64,
     pub end_sample: u64,
+    /// Original clip origin (used to convert clip-local sample offset to clip-local ticks across loops).
+    pub orig_start_sample: u64,
+    pub orig_start_tick: Tick,
     /// If a later audio clip starts before this clip finishes, this marks the takeover sample
     /// where the earlier clip performs a rapid smooth fade-out while leaving stored length intact.
     pub overlap_fade_start: Option<u64>,
@@ -115,6 +118,12 @@ pub struct ScheduledAudioClip {
     pub fade_out_samples: f32,
     pub fade_in_curve: AutomationCurve,
     pub fade_out_curve: AutomationCurve,
+    /// Static pre-FX clip gain offset in dB (`0.0` = no-op).
+    pub gain_db: f32,
+    /// Optional clip-local `ClipGain` lane (ticks relative to clip start, additive dB pre-FX).
+    pub clip_gain_lane: Option<AutomationLane>,
+    /// Optional clip-local `ClipPan` lane (ticks relative to clip start, additive pan pre-FX).
+    pub clip_pan_lane: Option<AutomationLane>,
     pub source_offset_frames: usize,
     pub buffer: AudioBuffer,
 }
@@ -269,6 +278,8 @@ impl ArrangementSnapshot {
                         notes,
                         pitch_bend,
                         loop_enabled,
+                        gain_db,
+                        automation,
                         ..
                     } => {
                         let win_start = content_offset_ticks.0.max(0);
@@ -276,6 +287,10 @@ impl ArrangementSnapshot {
                         let fi_f = fade_in_ticks.0.max(0) as f32;
                         let fo_f = fade_out_ticks.0.max(0) as f32;
                         let has_fade = fi_f > 0.0 || fo_f > 0.0;
+                        let clip_gain_lane = automation
+                            .iter()
+                            .find(|l| matches!(l.target, ParamId::ClipGain(_)));
+                        let has_clip_gain = *gain_db != 0.0 || clip_gain_lane.is_some();
                         let stop_tick = if *loop_enabled && clip_len > 0 {
                             daw_core::clip_loop_stop_tick(track, *id, *start, *length, song_end_tick)
                         } else {
@@ -307,18 +322,28 @@ impl ArrangementSnapshot {
                                 let rel_start = vis_lo - win_start;
                                 let abs_start = Tick(rep_start + rel_start);
                                 let abs_end = Tick(rep_start + (vis_hi - win_start));
-                                let vel = if has_fade {
-                                    let region_pos = (rep_start - start.0) as f32
-                                        + rel_start as f32
-                                        + ((vis_hi - vis_lo).min(480) as f32) * 0.5;
-                                    let g = clip_fade_gain(
-                                        region_pos,
-                                        total_span_f,
-                                        fi_f,
-                                        fo_f,
-                                        *fade_in_curve,
-                                        *fade_out_curve,
-                                    );
+                                let vel = if has_fade || has_clip_gain {
+                                    let mut g = if has_fade {
+                                        let region_pos = (rep_start - start.0) as f32
+                                            + rel_start as f32
+                                            + ((vis_hi - vis_lo).min(480) as f32) * 0.5;
+                                        clip_fade_gain(
+                                            region_pos,
+                                            total_span_f,
+                                            fi_f,
+                                            fo_f,
+                                            *fade_in_curve,
+                                            *fade_out_curve,
+                                        )
+                                    } else {
+                                        1.0
+                                    };
+                                    if has_clip_gain {
+                                        let auto_db = clip_gain_lane
+                                            .and_then(|l| l.evaluate(Tick(rel_start)))
+                                            .unwrap_or(0.0);
+                                        g *= db_to_linear(*gain_db + auto_db);
+                                    }
                                     (n.velocity as f32 * g).round().clamp(1.0, 127.0) as u8
                                 } else {
                                     n.velocity.clamp(1, 127)
@@ -377,6 +402,8 @@ impl ArrangementSnapshot {
                         fade_in_curve,
                         fade_out_curve,
                         loop_enabled,
+                        gain_db,
+                        automation,
                         ..
                     } => {
                         let Some(buf) = audio_assets.get(asset) else {
@@ -429,6 +456,14 @@ impl ArrangementSnapshot {
                         } else {
                             0.0
                         };
+                        let clip_gain_lane = automation
+                            .iter()
+                            .find(|l| matches!(l.target, ParamId::ClipGain(_)) && !l.points.is_empty())
+                            .cloned();
+                        let clip_pan_lane = automation
+                            .iter()
+                            .find(|l| matches!(l.target, ParamId::ClipPan(_)) && !l.points.is_empty())
+                            .cloned();
                         // Step unstretched audio clip repeats strictly in samples (matching Ableton Warp-Off /
                         // REAPER Timebase: Time) so tempo changes never insert gaps or chop repeats.
                         // Apply fade-in only on the first pass and fade-out only at the final stop.
@@ -452,11 +487,16 @@ impl ArrangementSnapshot {
                                 clip_id: *id,
                                 start_sample: rep_start_sample,
                                 end_sample: rep_end_sample,
+                                orig_start_sample: start_sample,
+                                orig_start_tick: *start,
                                 overlap_fade_start: None,
                                 fade_in_samples: if is_first { fade_in_samples } else { 0.0 },
                                 fade_out_samples: if is_last { fade_out_samples } else { 0.0 },
                                 fade_in_curve: *fade_in_curve,
                                 fade_out_curve: *fade_out_curve,
+                                gain_db: if gain_db.is_finite() { *gain_db } else { 0.0 },
+                                clip_gain_lane: clip_gain_lane.clone(),
+                                clip_pan_lane: clip_pan_lane.clone(),
                                 source_offset_frames: offset,
                                 buffer: buf.clone(),
                             });
@@ -576,6 +616,8 @@ mod tests {
             notes: vec![n1, n2],
             pitch_bend: Vec::new(),
             loop_enabled: false,
+            gain_db: 0.0,
+            automation: Vec::new(),
         }];
         let snap = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
         let note_ons: Vec<_> = snap.tracks[0]
@@ -639,6 +681,8 @@ mod tests {
                 notes: vec![beat_note(10, 0), beat_note(11, 2400)], // tick 0 and beat 2.5
                 pitch_bend: Vec::new(),
                 loop_enabled: true,
+                gain_db: 0.0,
+                automation: Vec::new(),
             },
             Clip::Midi {
                 id: ClipId(2),
@@ -653,6 +697,8 @@ mod tests {
                 notes: vec![beat_note(20, 0)],
                 pitch_bend: Vec::new(),
                 loop_enabled: false,
+                gain_db: 0.0,
+                automation: Vec::new(),
             },
         ];
         let snap = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
@@ -700,6 +746,8 @@ mod tests {
                     fade_in_curve: AutomationCurve::Linear,
                     fade_out_curve: AutomationCurve::Linear,
                     loop_enabled: true,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 },
                 Clip::Audio {
                     id: ClipId(2),
@@ -713,6 +761,8 @@ mod tests {
                     fade_in_curve: AutomationCurve::Linear,
                     fade_out_curve: AutomationCurve::Linear,
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 },
             ],
             automation: Vec::new(),
@@ -760,6 +810,8 @@ mod tests {
                     notes: vec![MidiNote { id: NoteId(1), pitch: 60, start: Tick::ZERO, length: Tick(480), velocity: 120, muted: false }],
                     pitch_bend: vec![(Tick(3840), 8000)],
                     loop_enabled: true,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 },
                 Clip::Midi {
                     id: ClipId(2),
@@ -774,6 +826,8 @@ mod tests {
                     notes: Vec::new(),
                     pitch_bend: Vec::new(),
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 },
             ],
             automation: Vec::new(),
@@ -798,5 +852,48 @@ mod tests {
         p.tracks[0].clips[1].set_start(Tick::from_bars(8, 4));
         let capped = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
         assert!(capped.tracks[0].events.len() <= 4096 * 2, "repeat cap must bound 1-tick loop expansion");
+    }
+
+    #[test]
+    fn midi_clip_gain_and_automation_scale_velocity_additively() {
+        use daw_core::{AutomationMode, AutomationPoint};
+        let mut p = Project::new_starter();
+        let cid = ClipId(77);
+        p.tracks[0].clips = vec![Clip::Midi {
+            id: cid,
+            name: "Dyn".into(),
+            start: Tick::ZERO,
+            length: Tick(3840),
+            content_offset_ticks: Tick::ZERO,
+            fade_in_ticks: Tick::ZERO,
+            fade_out_ticks: Tick::ZERO,
+            fade_in_curve: AutomationCurve::Linear,
+            fade_out_curve: AutomationCurve::Linear,
+            notes: vec![
+                MidiNote { id: NoteId(1), pitch: 60, start: Tick(0), length: Tick(480), velocity: 100, muted: false },
+                MidiNote { id: NoteId(2), pitch: 64, start: Tick(1920), length: Tick(480), velocity: 100, muted: false },
+            ],
+            pitch_bend: Vec::new(),
+            loop_enabled: false,
+            gain_db: -6.0206, // ~0.5x linear
+            automation: vec![AutomationLane {
+                target: ParamId::ClipGain(cid),
+                points: vec![
+                    AutomationPoint { tick: Tick(0), value: 0.0, curve: AutomationCurve::Step },
+                    AutomationPoint { tick: Tick(1920), value: -6.0206, curve: AutomationCurve::Step },
+                ],
+                mode: AutomationMode::Relative,
+            }],
+        }];
+        let snap = ArrangementSnapshot::compile(&p, 48_000, &HashMap::new(), &HashMap::new());
+        let vels: Vec<u8> = snap.tracks[0]
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                ScheduledEventKind::NoteOn { velocity, .. } => Some(velocity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vels, vec![50, 25], "expected -6 dB -> ~50 and -12 dB -> ~25");
     }
 }

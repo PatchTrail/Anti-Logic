@@ -49,12 +49,44 @@ impl TaktApp {
     pub(crate) fn compile_and_send_snapshot(&mut self) {
         self.tempo_map = self.project.build_tempo_map();
         let preview_proj;
-        let proj_ref = if self.piano_isolate_notes
+        let need_iso = self.piano_isolate_notes
             && !self.selected_notes.is_empty()
+            && self.selected_track.is_some()
+            && self.selected_clip.is_some();
+        let need_clip_raw = self.clip_preview_raw
+            && self
+                .selected_track
+                .zip(self.selected_clip)
+                .is_some_and(|(tid, cid)| {
+                    self.project
+                        .tracks
+                        .iter()
+                        .any(|t| t.id == tid && t.clips.iter().any(|c| c.id() == cid))
+                });
+        let proj_ref = if (need_iso || need_clip_raw)
             && let (Some(tid), Some(cid)) = (self.selected_track, self.selected_clip)
         {
             let mut p = self.project.clone();
-            if let Some(t) = p.tracks.iter_mut().find(|t| t.id == tid)
+            if need_clip_raw {
+                // Non-destructive raw clip audition: bypass track volume, pan, automation, and FX
+                // while keeping this clip's own gain, fades, and clip-local automation intact.
+                for t in &mut p.tracks {
+                    if t.id == tid {
+                        t.solo = true;
+                        t.strip.muted = false;
+                        t.strip.gain_db = 0.0;
+                        t.strip.pan = 0.0;
+                        t.strip.effects.clear();
+                        t.automation.clear();
+                        t.clips.retain(|c| c.id() == cid);
+                    } else {
+                        t.solo = false;
+                        t.strip.muted = true;
+                    }
+                }
+            }
+            if need_iso
+                && let Some(t) = p.tracks.iter_mut().find(|t| t.id == tid)
                 && let Some(Clip::Midi { notes, .. }) = t.clips.iter_mut().find(|c| c.id() == cid)
             {
                 notes.retain(|n| self.selected_notes.contains(&n.id));
@@ -99,6 +131,23 @@ impl TaktApp {
         self.project
             .build_tempo_map()
             .samples_to_tick(self.playhead_samples, self.sample_rate)
+    }
+
+    pub(crate) fn clip_duration_ticks(&self, clip: &Clip) -> Tick {
+        match clip {
+            Clip::Midi { length, .. } => Tick(length.0.max(1)),
+            Clip::Audio {
+                start,
+                source_length,
+                ..
+            } => {
+                let s0 = self.tempo_map.tick_to_samples(*start, self.sample_rate);
+                let end_t = self
+                    .tempo_map
+                    .samples_to_tick(s0 + *source_length, self.sample_rate);
+                Tick((end_t.0 - start.0).max(240))
+            }
+        }
     }
 
     pub(crate) fn find_clip_mut(&mut self, track_id: TrackId, clip_id: ClipId) -> Option<&mut Clip> {
@@ -156,6 +205,8 @@ impl TaktApp {
                     notes: Vec::new(),
                     pitch_bend: Vec::new(),
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 });
             }
             self.selected_clip = Some(cid);
@@ -252,6 +303,7 @@ impl TaktApp {
                             self.selected_clip = None;
                             self.selected_notes.clear();
                             self.piano_isolate_notes = false;
+                            self.clip_preview_raw = false;
                         }
                         self.commit_edit("Delete Clip", before);
                         self.invalidate_timeline();
@@ -282,6 +334,11 @@ impl TaktApp {
                 TimelineMsg::ToggleSolo(tid) => return self.update(Message::ToggleSolo(tid)),
                 TimelineMsg::ToggleLock(tid) => return self.update(Message::ToggleTrackLock(tid)),
                 TimelineMsg::SelectClip(tid, cid) => {
+                    let changed = self.selected_track != Some(tid) || self.selected_clip != Some(cid);
+                    let was_preview = self.clip_preview_raw && changed;
+                    if was_preview {
+                        self.clip_preview_raw = false;
+                    }
                     self.selected_track = Some(tid);
                     self.selected_clip = Some(cid);
                     self.clear_note_selection();
@@ -289,6 +346,9 @@ impl TaktApp {
                     self.drawer_open = true;
                     self.auto_frame_piano_roll();
                     self.sync_drafts();
+                    if was_preview {
+                        self.compile_and_send_snapshot();
+                    }
                     self.invalidate_timeline();
                 }
                 TimelineMsg::DragClipTo { track, clip, start } => {
@@ -502,6 +562,8 @@ impl TaktApp {
                             notes: Vec::new(),
                             pitch_bend: Vec::new(),
                             loop_enabled: false,
+                            gain_db: 0.0,
+                            automation: Vec::new(),
                         });
                     }
                     self.selected_track = Some(track);

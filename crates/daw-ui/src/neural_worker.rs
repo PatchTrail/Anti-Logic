@@ -304,6 +304,8 @@ impl TaktApp {
                     fade_in_curve: AutomationCurve::Linear,
                     fade_out_curve: AutomationCurve::Linear,
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 }],
                 automation: Vec::new(),
                 color_index,

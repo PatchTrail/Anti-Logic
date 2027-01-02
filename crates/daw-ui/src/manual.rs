@@ -197,7 +197,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
                 tip("Zoom, Scroll & Follow", "Use -, +, Fit, Ctrl+Wheel (horizontal zoom), Alt+Wheel (row span), Shift+Wheel or bottom scrollbar (pan), and independent Follow toggles in Timeline & Piano Roll."),
             ]),
             card("Automation & Clip Context Menu", vec![
-                tip("Automation Curves", "Pick Track Gain, Pan, Synth, Built-in FX, or Plugin parameters. Use Linear, Step, EaseIn, EaseOut, plus one-click Fade In, Fade Out, Swell, and Clear presets."),
+                tip("Automation Curves (Track & Clip)", "Switch between Track and Clip scope. Track lanes default to Abs (exact fader value, legacy-safe) or toggle 'Mode: +Fader' to add onto the track fader. Clip lanes move, duplicate, and split with the clip (audio pre-FX; MIDI velocity), show a faint 'Track' line behind them, and display live (seconds, dB) readouts."),
+                tip("Preview Clip (No Track Edit)", "In Clip automation scope, click 'Preview Clip' to hear only the selected clip with its own edits — track volume, pan, automation, and insert FX are bypassed non-destructively. Click 'Stop Preview' anytime to restore the full mix."),
                 tip("Right-Click Any Clip", "Loop Clip (Ctrl+L), Edit in Piano Roll, Duplicate, Split at Playhead, Quantize, independent Fade In / Fade Out curves, Convert Melody to MIDI (CPU), optional Demucs Stems / Basic Pitch MIDI, or Delete Clip."),
             ]),
         ]

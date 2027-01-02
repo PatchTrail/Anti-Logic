@@ -278,6 +278,8 @@ pub fn import_mid_into_project(
                     notes,
                     pitch_bend: Vec::new(),
                     loop_enabled: false,
+                    gain_db: 0.0,
+                    automation: Vec::new(),
                 }],
                 automation: Vec::new(),
                 color_index,

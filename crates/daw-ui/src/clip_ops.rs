@@ -18,8 +18,11 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             fade_out_curve,
             notes,
             pitch_bend,
+            gain_db,
+            automation,
             ..
         } => {
+            let new_cid = ids.clip();
             let cloned_notes = notes
                 .iter()
                 .map(|n| MidiNote {
@@ -32,7 +35,7 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
                 })
                 .collect();
             Clip::Midi {
-                id: ids.clip(),
+                id: new_cid,
                 name: format!("{name} (copy)"),
                 start: Tick(start.0 + length.0),
                 length: *length,
@@ -44,6 +47,8 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
                 notes: cloned_notes,
                 pitch_bend: pitch_bend.clone(),
                 loop_enabled: false,
+                gain_db: *gain_db,
+                automation: daw_core::remap_clip_automation(automation, new_cid),
             }
         }
         Clip::Audio {
@@ -56,20 +61,27 @@ pub(crate) fn duplicate_clip(clip: &Clip, ids: &mut IdGen, audio_len_ticks: Tick
             fade_out_ticks,
             fade_in_curve,
             fade_out_curve,
+            gain_db,
+            automation,
             ..
-        } => Clip::Audio {
-            id: ids.clip(),
-            name: format!("{name} (copy)"),
-            start: Tick(start.0 + audio_len_ticks.0.max(240)),
-            asset: *asset,
-            source_offset: *source_offset,
-            source_length: *source_length,
-            fade_in_ticks: *fade_in_ticks,
-            fade_out_ticks: *fade_out_ticks,
-            fade_in_curve: *fade_in_curve,
-            fade_out_curve: *fade_out_curve,
-            loop_enabled: false,
-        },
+        } => {
+            let new_cid = ids.clip();
+            Clip::Audio {
+                id: new_cid,
+                name: format!("{name} (copy)"),
+                start: Tick(start.0 + audio_len_ticks.0.max(240)),
+                asset: *asset,
+                source_offset: *source_offset,
+                source_length: *source_length,
+                fade_in_ticks: *fade_in_ticks,
+                fade_out_ticks: *fade_out_ticks,
+                fade_in_curve: *fade_in_curve,
+                fade_out_curve: *fade_out_curve,
+                loop_enabled: false,
+                gain_db: *gain_db,
+                automation: daw_core::remap_clip_automation(automation, new_cid),
+            }
+        }
     }
 }
 
@@ -93,6 +105,8 @@ pub(crate) fn split_clip_at_tick(
             fade_out_curve,
             notes,
             pitch_bend,
+            gain_db,
+            automation,
             ..
         } => {
             let end = Tick(start.0 + length.0);
@@ -136,8 +150,11 @@ pub(crate) fn split_clip_at_tick(
                 .filter(|(t, _)| t.0 >= rel_cut)
                 .map(|(t, v)| (Tick(t.0 - rel_cut), v))
                 .collect();
+            let left_id = ids.clip();
+            let right_id = ids.clip();
+            let (left_auto, right_auto) = split_clip_automation(automation, Tick(vis_cut), left_id, right_id);
             let left = Clip::Midi {
-                id: ids.clip(),
+                id: left_id,
                 name: name.clone(),
                 start: *start,
                 length: Tick(vis_cut),
@@ -149,10 +166,12 @@ pub(crate) fn split_clip_at_tick(
                 notes: left_notes,
                 pitch_bend: left_pb,
                 loop_enabled: false,
+                gain_db: *gain_db,
+                automation: left_auto,
             };
             let right_len = end.0 - split_tick.0;
             let right = Clip::Midi {
-                id: ids.clip(),
+                id: right_id,
                 name: name.clone(),
                 start: split_tick,
                 length: Tick(right_len),
@@ -164,6 +183,8 @@ pub(crate) fn split_clip_at_tick(
                 notes: right_notes,
                 pitch_bend: right_pb,
                 loop_enabled: false,
+                gain_db: *gain_db,
+                automation: right_auto,
             };
             Some((left, right))
         }
@@ -177,6 +198,8 @@ pub(crate) fn split_clip_at_tick(
             fade_out_ticks,
             fade_in_curve,
             fade_out_curve,
+            gain_db,
+            automation,
             ..
         } => {
             let start_s = tempo_map.tick_to_samples(*start, sample_rate);
@@ -189,8 +212,12 @@ pub(crate) fn split_clip_at_tick(
             let left_ticks = (split_tick.0 - start.0).max(0);
             let end_tick = tempo_map.samples_to_tick(start_s + *source_length, sample_rate);
             let right_ticks = (end_tick.0 - split_tick.0).max(0);
+            let left_id = ids.clip();
+            let right_id = ids.clip();
+            let (left_auto, right_auto) =
+                split_clip_automation(automation, Tick(left_ticks), left_id, right_id);
             let left = Clip::Audio {
-                id: ids.clip(),
+                id: left_id,
                 name: name.clone(),
                 start: *start,
                 asset: *asset,
@@ -201,9 +228,11 @@ pub(crate) fn split_clip_at_tick(
                 fade_in_curve: *fade_in_curve,
                 fade_out_curve: daw_core::AutomationCurve::Linear,
                 loop_enabled: false,
+                gain_db: *gain_db,
+                automation: left_auto,
             };
             let right = Clip::Audio {
-                id: ids.clip(),
+                id: right_id,
                 name: name.clone(),
                 start: split_tick,
                 asset: *asset,
@@ -214,6 +243,8 @@ pub(crate) fn split_clip_at_tick(
                 fade_in_curve: daw_core::AutomationCurve::Linear,
                 fade_out_curve: *fade_out_curve,
                 loop_enabled: false,
+                gain_db: *gain_db,
+                automation: right_auto,
             };
             Some((left, right))
         }
@@ -315,7 +346,81 @@ pub(crate) fn extract_melody_to_midi(
         notes,
         pitch_bend: Vec::new(),
         loop_enabled: false,
+        gain_db: 0.0,
+        automation: Vec::new(),
     }
+}
+
+fn split_clip_automation(
+    lanes: &[daw_core::AutomationLane],
+    cut_local: Tick,
+    left_id: daw_core::ClipId,
+    right_id: daw_core::ClipId,
+) -> (Vec<daw_core::AutomationLane>, Vec<daw_core::AutomationLane>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for lane in lanes {
+        let retarget = |cid: daw_core::ClipId| match &lane.target {
+            daw_core::ParamId::ClipGain(_) => daw_core::ParamId::ClipGain(cid),
+            daw_core::ParamId::ClipPan(_) => daw_core::ParamId::ClipPan(cid),
+            other => other.clone(),
+        };
+        let cut_val = lane.evaluate(cut_local);
+        let mut l_pts: Vec<_> = lane.points.iter().copied().filter(|p| p.tick < cut_local).collect();
+        let mut r_pts: Vec<_> = lane
+            .points
+            .iter()
+            .copied()
+            .filter(|p| p.tick >= cut_local)
+            .map(|p| daw_core::AutomationPoint { tick: Tick(p.tick.0 - cut_local.0), ..p })
+            .collect();
+        if let Some(cv) = cut_val {
+            if l_pts.is_empty() && !r_pts.is_empty() {
+                l_pts.push(daw_core::AutomationPoint {
+                    tick: Tick::ZERO,
+                    value: cv,
+                    curve: daw_core::AutomationCurve::Linear,
+                });
+            } else if !l_pts.is_empty() {
+                l_pts.push(daw_core::AutomationPoint {
+                    tick: cut_local,
+                    value: cv,
+                    curve: daw_core::AutomationCurve::Linear,
+                });
+            }
+            if r_pts.is_empty() && !l_pts.is_empty() {
+                r_pts.push(daw_core::AutomationPoint {
+                    tick: Tick::ZERO,
+                    value: cv,
+                    curve: daw_core::AutomationCurve::Linear,
+                });
+            } else if !r_pts.is_empty() && r_pts[0].tick != Tick::ZERO {
+                r_pts.insert(
+                    0,
+                    daw_core::AutomationPoint {
+                        tick: Tick::ZERO,
+                        value: cv,
+                        curve: daw_core::AutomationCurve::Linear,
+                    },
+                );
+            }
+        }
+        if !l_pts.is_empty() {
+            left.push(daw_core::AutomationLane {
+                target: retarget(left_id),
+                points: l_pts,
+                mode: lane.mode,
+            });
+        }
+        if !r_pts.is_empty() {
+            right.push(daw_core::AutomationLane {
+                target: retarget(right_id),
+                points: r_pts,
+                mode: lane.mode,
+            });
+        }
+    }
+    (left, right)
 }
 
 #[cfg(test)]
@@ -349,6 +454,8 @@ mod tests {
             }],
             pitch_bend: Vec::new(),
             loop_enabled: false,
+            gain_db: 0.0,
+            automation: Vec::new(),
         };
         let dup = duplicate_clip(&clip, &mut ids, Tick::ZERO);
         assert_eq!(dup.start(), Tick(3840));
@@ -383,5 +490,57 @@ mod tests {
         let Clip::Midi { notes, .. } = clip else { panic!() };
         let pitches: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
         assert_eq!(pitches, vec![69, 72], "expected A4 (69) then C5 (72), got {notes:?}");
+    }
+
+    #[test]
+    fn duplicate_and_split_remap_and_split_clip_automation() {
+        let mut ids = IdGen::new(10);
+        let tm = TempoMap::from_events(&[TempoEvent::new(Tick::ZERO, 120.0)]);
+        let cid = ids.clip();
+        let clip = Clip::Midi {
+            id: cid,
+            name: "Auto".into(),
+            start: Tick(0),
+            length: Tick(3840),
+            content_offset_ticks: Tick::ZERO,
+            fade_in_ticks: Tick::ZERO,
+            fade_out_ticks: Tick::ZERO,
+            fade_in_curve: daw_core::AutomationCurve::Linear,
+            fade_out_curve: daw_core::AutomationCurve::Linear,
+            notes: Vec::new(),
+            pitch_bend: Vec::new(),
+            loop_enabled: false,
+            gain_db: -3.5,
+            automation: vec![daw_core::AutomationLane {
+                target: daw_core::ParamId::ClipGain(cid),
+                points: vec![
+                    daw_core::AutomationPoint { tick: Tick(0), value: -12.0, curve: daw_core::AutomationCurve::Linear },
+                    daw_core::AutomationPoint { tick: Tick(3840), value: 0.0, curve: daw_core::AutomationCurve::Linear },
+                ],
+                mode: daw_core::AutomationMode::Relative,
+            }],
+        };
+        let dup = duplicate_clip(&clip, &mut ids, Tick::ZERO);
+        assert_eq!(dup.gain_db(), -3.5);
+        assert_eq!(dup.automation()[0].target, daw_core::ParamId::ClipGain(dup.id()));
+
+        let (l, r) = split_clip_at_tick(&clip, Tick(1920), &mut ids, &tm, 48_000).unwrap();
+        assert_eq!(l.gain_db(), -3.5);
+        assert_eq!(r.gain_db(), -3.5);
+        assert_eq!(l.automation()[0].target, daw_core::ParamId::ClipGain(l.id()));
+        assert_eq!(r.automation()[0].target, daw_core::ParamId::ClipGain(r.id()));
+        assert!((l.automation()[0].evaluate(Tick(1920)).unwrap() - (-6.0)).abs() < 1e-4);
+        assert!((r.automation()[0].evaluate(Tick(0)).unwrap() - (-6.0)).abs() < 1e-4);
+
+        // Leading held value: single point after the cut still preserves value on left half.
+        let mut late_pt = clip.clone();
+        late_pt.automation_mut()[0].points = vec![daw_core::AutomationPoint {
+            tick: Tick(2880),
+            value: -9.0,
+            curve: daw_core::AutomationCurve::Step,
+        }];
+        let (ll, rr) = split_clip_at_tick(&late_pt, Tick(1920), &mut ids, &tm, 48_000).unwrap();
+        assert_eq!(ll.automation()[0].evaluate(Tick(0)), Some(-9.0));
+        assert_eq!(rr.automation()[0].evaluate(Tick(960)), Some(-9.0));
     }
 }
