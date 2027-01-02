@@ -23,7 +23,7 @@ pub struct ScannedPlugin {
 }
 
 /// Default CLAP search directories:
-/// - Unix: `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`
+/// - Unix: `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, `CLAP_PATH`
 /// - Windows: `%COMMONPROGRAMFILES%\CLAP`, `%LOCALAPPDATA%\Programs\Common\CLAP`, `CLAP_PATH`
 pub fn clap_search_paths() -> Vec<PathBuf> {
     let mut dirs = BTreeSet::new();
@@ -33,6 +33,7 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
             dirs.insert(PathBuf::from(home).join(".clap"));
         }
         dirs.insert(PathBuf::from("/usr/lib/clap"));
+        dirs.insert(PathBuf::from("/usr/local/lib/clap"));
     }
     #[cfg(windows)]
     {
@@ -53,7 +54,7 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
 }
 
 /// Default VST3 search directories:
-/// - Unix: `~/.vst3`, `/usr/lib/vst3`, `VST3_PATH`
+/// - Unix: `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3`, `VST3_PATH`
 /// - Windows: `%COMMONPROGRAMFILES%\VST3`, `%LOCALAPPDATA%\Programs\Common\VST3`, `VST3_PATH`
 pub fn vst3_search_paths() -> Vec<PathBuf> {
     let mut dirs = BTreeSet::new();
@@ -63,6 +64,7 @@ pub fn vst3_search_paths() -> Vec<PathBuf> {
             dirs.insert(PathBuf::from(home).join(".vst3"));
         }
         dirs.insert(PathBuf::from("/usr/lib/vst3"));
+        dirs.insert(PathBuf::from("/usr/local/lib/vst3"));
     }
     #[cfg(windows)]
     {
@@ -151,7 +153,7 @@ fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>, seen: &mut std::colle
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some(ext) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
             out.push(path);
         } else if path.is_dir() {
             walk_dir(&path, ext, out, seen);
@@ -162,7 +164,7 @@ fn walk_dir(dir: &Path, ext: &str, out: &mut Vec<PathBuf>, seen: &mut std::colle
 /// Load and inspect a single `.clap`, `.vst3`, or `.lv2` bundle in the current process.
 /// Intended to be invoked inside the isolated `daw-scan` executable.
 pub fn scan_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String> {
-    match path.extension().and_then(|e| e.to_str()) {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("vst3") => return scan_vst3_bundle_in_process(path),
         Some("lv2") => return crate::lv2_host_impl::scan_lv2_bundle_in_process(path),
         _ => {}
@@ -257,7 +259,10 @@ fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String
 fn run_scanner(scanner_bin: &Path, bundle: &Path) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-    let mut child = Command::new(scanner_bin)
+    let mut cmd = Command::new(scanner_bin);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // no black window
+    let mut child = cmd
         .arg(bundle)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -300,6 +305,10 @@ fn parse_scan_output(stdout: &[u8]) -> Result<Vec<ScannedPlugin>, serde_json::Er
     })
 }
 
+fn file_name(bundle: &Path) -> std::borrow::Cow<'_, str> {
+    bundle.file_name().unwrap_or_default().to_string_lossy()
+}
+
 /// Scan every discovered `.clap`, `.vst3`, and `.lv2` bundle in isolated `daw-scan` child processes.
 pub fn scan_all_out_of_process(scanner_bin: &Path) -> (Vec<ScannedPlugin>, Vec<String>) {
     scan_all_out_of_process_with_paths(scanner_bin, &[], &[], &[])
@@ -331,18 +340,16 @@ pub fn scan_all_out_of_process_with_paths(
             Ok(out) if out.status.success() => {
                 match parse_scan_output(&out.stdout) {
                     Ok(mut list) => found.append(&mut list),
-                    Err(e) => failures.push(format!("{}: bad JSON ({e})", bundle.display())),
+                    Err(e) => failures.push(format!("{} (bad answer: {e})", file_name(&bundle))),
                 }
             }
             Ok(out) => {
-                failures.push(format!(
-                    "{}: scanner exited with {}",
-                    bundle.display(),
-                    out.status
-                ));
+                // 1 is the scanner's own "cannot load this"; anything else is the plugin crashing.
+                let why = if out.status.code() == Some(1) { "does not load" } else { "crashes" };
+                failures.push(format!("{} ({why})", file_name(&bundle)));
             }
             Err(e) => {
-                failures.push(format!("{}: failed to spawn scanner ({e})", bundle.display()));
+                failures.push(format!("{} ({e})", file_name(&bundle)));
             }
         }
     }

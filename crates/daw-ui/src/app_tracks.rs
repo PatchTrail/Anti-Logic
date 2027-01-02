@@ -85,7 +85,7 @@ impl TaktApp {
                 &vst3_paths,
                 &lv2_paths,
             );
-            let _ = tx.send((plugins, failures.len()));
+            let _ = tx.send((plugins, failures));
         });
         self.plugin_scan_rx = Some(rx);
         self.notice = "Scanning CLAP, VST3 & LV2 plugins...".into();

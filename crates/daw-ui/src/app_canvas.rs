@@ -1451,18 +1451,22 @@ impl TaktApp {
                 // Poll out-of-process background plugin scan without blocking the UI thread.
                 if let Some(rx) = &self.plugin_scan_rx {
                     match rx.try_recv() {
-                        Ok((plugins, fail_count)) => {
+                        Ok((plugins, failures)) => {
                             let _ = config::save_plugin_cache(&plugins);
                             let total = plugins.len();
                             self.scanned_plugins = plugins;
                             self.plugin_scan_rx = None;
                             let restored = self.rehydrate_missing_clap_devices();
-                            self.notice = match (fail_count == 0, restored > 0) {
-                                (true, false) => format!("Scanned {total} plugin(s) (CLAP, VST3 & LV2)"),
-                                (false, false) => format!("Found {total} plugin(s) ({fail_count} skipped)"),
-                                (true, true) => format!("Scanned {total} plugin(s) · restored {restored} active plugin(s)"),
-                                (false, true) => format!("Found {total} plugin(s) ({fail_count} skipped) · restored {restored} active plugin(s)"),
-                            };
+                            self.notice = format!("Found {total} plugins.");
+                            if restored > 0 {
+                                self.notice.push_str(&format!(" This song got back {restored} that were missing."));
+                            }
+                            if !failures.is_empty() {
+                                let (shown, more) = (failures.len().min(3), failures.len().saturating_sub(3));
+                                self.notice.push_str(&format!(" Could not use: {}", failures[..shown].join(", ")));
+                                self.notice.push_str(&if more > 0 { format!(" and {more} more.") } else { ".".into() });
+                            }
+                            self.plugin_scan_failures = failures;
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             self.plugin_scan_rx = None;

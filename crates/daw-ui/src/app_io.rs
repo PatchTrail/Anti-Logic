@@ -36,6 +36,7 @@ impl TaktApp {
         self.clap_instances.clear();
         self.clap_params.clear();
         self.device_latencies.clear();
+        self.plugin_errors.clear();
     }
 
     /// Open a project. Returns `false` (leaving the current project untouched) when it cannot be read.
@@ -119,7 +120,7 @@ impl TaktApp {
         self.invalidate_timeline();
         self.notice = format!(
             "Imported {} ({} Hz -> {} Hz)",
-            src.display(),
+            src.file_name().unwrap_or_default().to_string_lossy(),
             decoded.source_sample_rate,
             self.sample_rate
         );
@@ -165,6 +166,8 @@ impl TaktApp {
                 let recorded = self.recordings_in_use_for_missing_plugins();
                 self.notice = if load_warnings.is_empty() && recorded > 0 {
                     "Opened. Some of its plugins are not on this computer, so you hear the author's recording of them.".into()
+                } else if let Some(silent) = self.silent_plugins().filter(|_| load_warnings.is_empty()) {
+                    format!("Opened, but you cannot hear these plugins: {silent}. The plugin's card tells why.")
                 } else if load_warnings.is_empty() {
                     format!("Opened {}", dir.file_name().unwrap_or_default().to_string_lossy())
                 } else {

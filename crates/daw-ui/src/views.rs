@@ -1823,10 +1823,10 @@ impl TaktApp {
                                     card = card.push(
                                         container(
                                             row![
-                                                text("This plugin is not installed here. Its settings are kept in the song.")
+                                                text(self.plugin_problem(dev_id))
                                                     .size(11.5)
-                                                    .color(theme::ACCENT_YELLOW),
-                                                space::horizontal(),
+                                                    .color(theme::ACCENT_YELLOW)
+                                                    .width(Length::Fill),
                                                 button(text("Rescan").size(11.0))
                                                     .style(theme::btn_control)
                                                     .padding([3, 8])
@@ -2095,7 +2095,7 @@ impl TaktApp {
                                     ]
                                     .spacing(4);
                                     if !loaded {
-                                        card = card.push(text("Not installed (settings kept)").size(11.5).color(theme::ACCENT_YELLOW));
+                                        card = card.push(text(self.plugin_problem(fx_id)).size(11.5).color(theme::ACCENT_YELLOW));
                                     } else if let Some(params) = self.clap_params.get(&fx_id) {
                                         let fx_limit = if self.clap_show_all_params { params.len() } else { 6 };
                                         for p in params.iter().take(fx_limit) {
@@ -2226,8 +2226,7 @@ impl TaktApp {
                                         if !loaded {
                                             card = card.push(
                                                 row![
-                                                    text("Plugin not installed (settings kept)").size(11.5).color(theme::ACCENT_YELLOW),
-                                                    space::horizontal(),
+                                                    text(self.plugin_problem(fx_id)).size(11.5).color(theme::ACCENT_YELLOW).width(Length::Fill),
                                                     button(text("Rescan").size(11.0))
                                                         .style(theme::btn_control)
                                                         .padding([2, 7])

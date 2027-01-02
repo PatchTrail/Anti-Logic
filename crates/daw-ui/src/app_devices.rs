@@ -64,25 +64,29 @@ fn hydrate_clap_device(
     device_latencies: &mut HashMap<DeviceId, u32>,
     clap_params: &mut HashMap<DeviceId, Vec<ClapParamInfo>>,
     clap_instances: &mut HashMap<DeviceId, HostedPlugin>,
+    errors: &mut HashMap<DeviceId, String>,
     audio: &mut AudioHost,
 ) {
     let DeviceKind::Clap { plugin_id, state, param_values, .. } = &dev.kind else {
         return;
     };
-    if let Some(meta) = scanned_plugins.iter().find(|p| p.id == *plugin_id).cloned()
-        && let Ok((hosted, params, proc)) = load_external_plugin(
-            &meta,
-            is_instrument_slot && meta.is_instrument,
-            sample_rate,
-            state,
-            param_values,
-        )
-    {
-        device_latencies.insert(dev.id, proc.latency_samples());
-        audio.install_processor(dev.id, LiveProcessorPayload::External(proc));
-        clap_params.insert(dev.id, params);
-        clap_instances.insert(dev.id, hosted);
-    } else if !clap_instances.contains_key(&dev.id) {
+    errors.remove(&dev.id);
+    if let Some(meta) = scanned_plugins.iter().find(|p| p.id == *plugin_id) {
+        let instrument = is_instrument_slot && meta.is_instrument;
+        match load_external_plugin(meta, instrument, sample_rate, state, param_values) {
+            Ok((hosted, params, proc)) => {
+                device_latencies.insert(dev.id, proc.latency_samples());
+                audio.install_processor(dev.id, LiveProcessorPayload::External(proc));
+                clap_params.insert(dev.id, params);
+                clap_instances.insert(dev.id, hosted);
+                return;
+            }
+            Err(e) => {
+                errors.insert(dev.id, e);
+            }
+        }
+    }
+    if !clap_instances.contains_key(&dev.id) {
         device_latencies.remove(&dev.id);
         clap_params.remove(&dev.id);
     }
@@ -219,6 +223,7 @@ impl TaktApp {
                             &mut self.device_latencies,
                             &mut self.clap_params,
                             &mut self.clap_instances,
+                            &mut self.plugin_errors,
                             a,
                         );
                     }
@@ -249,6 +254,7 @@ impl TaktApp {
                             &mut self.device_latencies,
                             &mut self.clap_params,
                             &mut self.clap_instances,
+                            &mut self.plugin_errors,
                             a,
                         );
                     }
@@ -280,6 +286,7 @@ impl TaktApp {
                         &mut self.device_latencies,
                         &mut self.clap_params,
                         &mut self.clap_instances,
+                        &mut self.plugin_errors,
                         a,
                     );
                 }
@@ -587,6 +594,7 @@ impl TaktApp {
                             &mut self.device_latencies,
                             &mut self.clap_params,
                             &mut self.clap_instances,
+                            &mut self.plugin_errors,
                             a,
                         );
                     }
@@ -613,6 +621,7 @@ impl TaktApp {
                             &mut self.device_latencies,
                             &mut self.clap_params,
                             &mut self.clap_instances,
+                            &mut self.plugin_errors,
                             a,
                         );
                     }
@@ -640,11 +649,35 @@ impl TaktApp {
                         &mut self.device_latencies,
                         &mut self.clap_params,
                         &mut self.clap_instances,
+                        &mut self.plugin_errors,
                         a,
                     );
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Names of the song's active plugins that are not running, if any.
+    pub(crate) fn silent_plugins(&self) -> Option<String> {
+        let mut names: Vec<&str> = Vec::new();
+        for dev in self.project.devices() {
+            if let DeviceKind::Clap { plugin_name, .. } = &dev.kind
+                && !dev.bypassed
+                && !self.clap_instances.contains_key(&dev.id)
+                && !names.contains(&plugin_name.as_str())
+            {
+                names.push(plugin_name);
+            }
+        }
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+
+    /// Why a plugin of the song is silent.
+    pub(crate) fn plugin_problem(&self, id: DeviceId) -> String {
+        match self.plugin_errors.get(&id) {
+            Some(e) => format!("This plugin did not start. Its settings are kept in the song. {e}"),
+            None => "This plugin is not installed here. Its settings are kept in the song.".into(),
         }
     }
 
@@ -734,6 +767,7 @@ impl TaktApp {
                     &mut self.device_latencies,
                     &mut self.clap_params,
                     &mut self.clap_instances,
+                    &mut self.plugin_errors,
                     a,
                 );
                 if self.clap_instances.contains_key(&inst.id) {
@@ -752,6 +786,7 @@ impl TaktApp {
                         &mut self.device_latencies,
                         &mut self.clap_params,
                         &mut self.clap_instances,
+                        &mut self.plugin_errors,
                         a,
                     );
                     if self.clap_instances.contains_key(&fx.id) {
@@ -772,6 +807,7 @@ impl TaktApp {
                     &mut self.device_latencies,
                     &mut self.clap_params,
                     &mut self.clap_instances,
+                    &mut self.plugin_errors,
                     a,
                 );
                 if self.clap_instances.contains_key(&fx.id) {

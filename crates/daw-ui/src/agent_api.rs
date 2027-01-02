@@ -136,7 +136,7 @@ impl TaktApp {
                         })
                     })
                     .collect();
-                (200, json!({ "count": list.len(), "plugins": list }))
+                (200, json!({ "count": list.len(), "plugins": list, "not_usable": self.plugin_scan_failures }))
             }
             ("POST", "/v1/plugins/scan") => {
                 let _ = self.update(Message::ScanClapPlugins);
