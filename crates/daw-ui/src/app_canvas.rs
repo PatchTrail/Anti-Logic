@@ -149,6 +149,7 @@ impl TaktApp {
             &self.audio_assets,
             &self.device_latencies,
         ));
+        self.song_latency = snap.song_latency() as u64;
         if let Some(a) = &mut self.audio {
             a.send_snapshot(snap);
         }
@@ -172,11 +173,7 @@ impl TaktApp {
     /// Remove this session's recovery file. An earlier crashed session's file that the user has not
     /// answered for yet is left alone.
     pub(crate) fn clear_own_recovery(&self) {
-        if self.pending_recovery.is_none()
-            && let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir())
-        {
-            project_io::clear_recovery(&rec);
-        }
+        project_io::clear_recovery(&project_io::own_recovery_file(&project_io::default_autosave_dir()));
     }
 
     /// Re-validate everything that points into the project after it was replaced or the selection
@@ -306,7 +303,7 @@ impl TaktApp {
     }
 
     pub(crate) fn record_note_off(&mut self, pitch: u8) {
-        self.record_note_off_at(pitch, self.current_tick());
+        self.record_note_off_at(pitch, self.heard_tick());
     }
 
     pub(crate) fn record_note_off_at(&mut self, pitch: u8, end_abs: Tick) {
@@ -376,7 +373,7 @@ impl TaktApp {
         let Some((tid, Clip::Midi { id, .. })) = found else {
             return;
         };
-        let (cid, now) = (*id, self.current_tick());
+        let (cid, now) = (*id, self.heard_tick());
         if std::mem::take(&mut self.wheel_held) {
             wheel.push((now, 0));
         }
@@ -1278,7 +1275,7 @@ impl TaktApp {
                                     a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: self.kb.velocity });
                                 }
                                 if let Some(tid) = target.filter(|_| self.recording && self.playing) {
-                                    self.record_note_on_at(tid, pitch, self.kb.velocity, self.current_tick());
+                                    self.record_note_on_at(tid, pitch, self.kb.velocity, self.heard_tick());
                                     // One-shot drum hits have no KeyReleased match in TypingKeyboard,
                                     // so commit the note immediately to avoid stranding it in recording_notes.
                                     self.record_note_off(pitch);
@@ -1491,8 +1488,7 @@ impl TaktApp {
                     match rx.try_recv() {
                         Ok(Some(path)) => {
                             self.save_dialog_rx = None;
-                            self.capture_all_clap_states();
-                            match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
+                            match self.save_to(&path) {
                                 Ok(saved) => {
                                     if self.project_folder.is_none() {
                                         self.project_folder = project_io::create_session_dir(&saved.display().to_string()).ok();

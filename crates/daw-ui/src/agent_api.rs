@@ -994,6 +994,7 @@ impl TaktApp {
             return (400, json!({ "error": "Not a Surge XT .fxp (missing sub3 chunk)" }));
         };
         let chunk = raw[pos..].to_vec();
+        self.capture_all_clap_states(); // for Undo
         let before = self.project.clone();
         let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) else {
             return (404, json!({ "error": "Track not found" }));
@@ -1094,7 +1095,6 @@ impl TaktApp {
     }
 
     fn agent_project_save(&mut self, body: &Value) -> (u16, Value) {
-        self.capture_all_clap_states();
         let target = body
             .get("path")
             .and_then(Value::as_str)
@@ -1103,7 +1103,7 @@ impl TaktApp {
         let Some(path) = target else {
             return (400, json!({ "error": "Project has no path yet — pass 'path'" }));
         };
-        match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
+        match self.save_to(&path) {
             Ok(saved_path) => {
                 self.project_file = Some(saved_path.clone());
                 self.dirty = false;

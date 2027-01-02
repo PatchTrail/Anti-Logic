@@ -317,7 +317,7 @@ pub const DEFAULT_SESSION_RETENTION: std::time::Duration = std::time::Duration::
 /// Collect all `project_folder` paths referenced by `recovery.json` and `recovery.bak.1..5`.
 fn referenced_recovery_folders(autosave_dir: &Path) -> std::collections::BTreeSet<PathBuf> {
     let mut keep = std::collections::BTreeSet::new();
-    let mut candidates = vec![autosave_dir.join(RECOVERY_FILE)];
+    let mut candidates = recovery_files(autosave_dir);
     for idx in 1..=MAX_RECOVERY_BACKUPS {
         candidates.push(autosave_dir.join(format!("recovery.bak.{idx}")));
     }
@@ -697,11 +697,13 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
     if !actual_sum.eq_ignore_ascii_case(&manifest.project_checksum_fnv64) {
         return Err("Project checksum mismatch — this .alo file may be corrupted or modified externally".to_string());
     }
-    let project: Project = serde_json::from_slice(&project_raw)
+    let mut project: Project = serde_json::from_slice(&project_raw)
         .map_err(|e| format!("Invalid project structure inside .alo archive: {e}"))?;
     validate_asset_paths(&project)?;
     project.validate()?;
 
+    let entry_names: Vec<String> = archive.file_names().flatten().filter(|n| !n.ends_with('/')).map(|n| n.to_string()).collect();
+    let places = extraction_paths(entry_names.iter().map(String::as_str));
     let session_dir = create_session_dir(&path.display().to_string())?;
     let extract_res = (|| -> Result<(), String> {
         let mut total_extracted: u64 = 0;
@@ -737,7 +739,7 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
                     "Embedded asset '{name}' rejected: suspicious compression ratio ({declared_size} bytes from {comp_size} compressed)"
                 ));
             }
-            let out_path = session_dir.join(&name);
+            let out_path = session_dir.join(places.get(&name).unwrap_or(&name));
             if let Some(p) = out_path.parent() {
                 fs::create_dir_all(p)
                     .map_err(|e| format!("Failed to create extracted dir: {e}"))?;
@@ -795,6 +797,13 @@ fn load_alo_zip_v2(path: &Path) -> Result<LoadedProject, String> {
         let _ = fs::remove_dir_all(&session_dir);
         return Err(e);
     }
+    for asset in &mut project.assets {
+        if let AssetLocation::Project { path } = &mut asset.location
+            && let Some(place) = places.get(path)
+        {
+            path.clone_from(place);
+        }
+    }
 
     let missing_assets = collect_missing_assets(&session_dir, &project);
     Ok(LoadedProject {
@@ -815,10 +824,8 @@ pub fn save_project_folder(folder: &Path, project: &Project) -> Result<(), Strin
         .to_json()
         .map_err(|e| format!("Failed to serialize project: {e}"))?;
     write_file_atomic(&folder.join(PROJECT_FILE), json.as_bytes())?;
-    let recovery = folder.join(RECOVERY_FILE);
-    if recovery.exists() {
-        let _ = fs::remove_file(recovery);
-    }
+    clear_recovery(&folder.join(RECOVERY_FILE));
+    clear_recovery(&own_recovery_file(folder));
     Ok(())
 }
 
@@ -846,7 +853,8 @@ pub fn autosave_recovery_with_context(
     };
     let json = serde_json::to_string_pretty(&env)
         .map_err(|e| format!("Failed to serialize autosave: {e}"))?;
-    let path = autosave_dir.join(RECOVERY_FILE);
+    let path = own_recovery_file(autosave_dir);
+    hold_recovery_lock(&path);
     // Keep up to MAX_RECOVERY_BACKUPS rolling snapshots (`recovery.bak.1`..`recovery.bak.5`).
     if path.is_file() {
         for idx in (1..MAX_RECOVERY_BACKUPS).rev() {
@@ -862,10 +870,46 @@ pub fn autosave_recovery_with_context(
     Ok(path)
 }
 
-/// Return the path to an existing `recovery.json` inside `dir`, if present.
+/// Recovery file of this running app. Every open window has its own.
+pub fn own_recovery_file(dir: &Path) -> PathBuf {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        format!("recovery-{}-{started}.json", std::process::id())
+    });
+    dir.join(name)
+}
+
+/// Shows other windows that the app which writes `recovery` is still running. The system lets go of
+/// the lock when the app ends, however that happens.
+fn hold_recovery_lock(recovery: &Path) {
+    static HELD: std::sync::Mutex<Vec<(PathBuf, File)>> = std::sync::Mutex::new(Vec::new());
+    let path = recovery.with_extension("lock");
+    let mut held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !held.iter().any(|(p, _)| *p == path)
+        && let Ok(f) = File::create(&path)
+        && f.try_lock().is_ok()
+    {
+        held.push((path, f));
+    }
+}
+
+fn recovery_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let is_one = |n: &str| n == RECOVERY_FILE || (n.starts_with("recovery-") && n.ends_with(".json"));
+    entries.flatten().filter(|e| e.file_name().to_str().is_some_and(is_one)).map(|e| e.path()).collect()
+}
+
+/// The newest song that was left behind by an app that is not running any more.
 pub fn find_recovery_file(dir: &Path) -> Option<PathBuf> {
-    let p = dir.join(RECOVERY_FILE);
-    p.is_file().then_some(p)
+    let abandoned = |p: &PathBuf| match File::open(p.with_extension("lock")) {
+        Ok(f) => f.try_lock().is_ok(),
+        Err(_) => true, // written by version 3.0 or older
+    };
+    let age = |p: &PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+    recovery_files(dir).into_iter().filter(abandoned).max_by_key(age)
 }
 
 /// Load a recovery envelope (supports both v1 envelopes with folder context and bare legacy `Project` JSON).
@@ -896,6 +940,11 @@ pub fn load_recovery(path: &Path) -> Result<Project, String> {
 pub fn clear_recovery(path: &Path) {
     if path.exists() {
         let _ = fs::remove_file(path);
+    }
+    // Locks are left behind by apps that ended. One that is in use stays.
+    let lock = path.with_extension("lock");
+    if File::open(&lock).is_ok_and(|f| f.try_lock().is_ok()) {
+        let _ = fs::remove_file(lock);
     }
 }
 
@@ -1050,7 +1099,7 @@ pub fn resolve_bundled_key(key: &str) -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
-        return None;
+        return crate::kit_library::find_sample(key);
     }
     let exe_dir = std::env::current_exe()
         .ok()
@@ -1212,6 +1261,39 @@ fn load_project_any_raw(path: &Path) -> Result<LoadedProject, String> {
     }
 }
 
+/// A name that every system accepts as a file name.
+fn safe_file_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    let clean = clean.trim_end_matches(['.', ' ']);
+    let stem = clean.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if clean.is_empty() || device { format!("_{clean}") } else { clean.to_string() }
+}
+
+/// Where the files of an archive go: under their own path, unless a system would not accept it or
+/// take two of them for the same file.
+fn extraction_paths<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut paths = BTreeMap::new();
+    for name in names {
+        let safe: Vec<String> = name.split('/').map(safe_file_name).collect();
+        let safe = safe.join("/");
+        let mut path = safe.clone();
+        let mut n = 2;
+        while !used.insert(path.to_lowercase()) {
+            let (dir, file) = safe.rsplit_once('/').unwrap_or(("", &safe));
+            path = if dir.is_empty() { format!("{n}_{file}") } else { format!("{dir}/{n}_{file}") };
+            n += 1;
+        }
+        paths.insert(name.to_string(), path);
+    }
+    paths
+}
+
 /// Copy an external audio or SoundFont file into `<working_dir>/assets/` with a unique filename,
 /// returning its relative `assets/<name>` path.
 pub fn copy_asset_into_project(folder: &Path, source: &Path) -> Result<String, String> {
@@ -1231,9 +1313,13 @@ pub fn copy_asset_into_project(folder: &Path, source: &Path) -> Result<String, S
         .and_then(|s| s.to_str())
         .unwrap_or("");
 
-    let mut dest_name = file_name.to_string();
+    let (file_name, stem) = (safe_file_name(file_name), safe_file_name(stem));
+    let taken: Vec<String> = fs::read_dir(&assets_dir)
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut dest_name = file_name;
     let mut counter = 1u32;
-    while assets_dir.join(&dest_name).exists() {
+    while taken.contains(&dest_name.to_lowercase()) {
         dest_name = if ext.is_empty() {
             format!("{stem}_{counter}")
         } else {
@@ -1619,7 +1705,15 @@ mod tests {
         let mut proj = Project::new_starter();
         proj.name = "Unsaved Work".into();
         let rec = autosave_recovery(tmp.path(), &proj).unwrap();
-        assert_eq!(find_recovery_file(tmp.path()).as_deref(), Some(rec.as_path()));
+        assert!(find_recovery_file(tmp.path()).is_none(), "the app that wrote it is still open");
+        assert_eq!(rec, own_recovery_file(tmp.path()));
+        let crashed = tmp.path().join("recovery-1-1.json");
+        fs::copy(&rec, &crashed).unwrap();
+        assert_eq!(find_recovery_file(tmp.path()).as_deref(), Some(crashed.as_path()));
+        fs::write(crashed.with_extension("lock"), b"").unwrap();
+        assert_eq!(find_recovery_file(tmp.path()).as_deref(), Some(crashed.as_path()));
+        clear_recovery(&crashed);
+        assert!(!crashed.with_extension("lock").exists());
 
         let loaded = load_recovery(&rec).unwrap();
         assert_eq!(loaded.name, "Unsaved Work");
@@ -1636,7 +1730,7 @@ mod tests {
             proj.name = format!("Draft {i}");
             autosave_recovery(tmp.path(), &proj).unwrap();
         }
-        let cur = load_recovery(&tmp.path().join(RECOVERY_FILE)).unwrap();
+        let cur = load_recovery(&own_recovery_file(tmp.path())).unwrap();
         assert_eq!(cur.name, "Draft 7");
         assert_eq!(load_recovery(&tmp.path().join("recovery.bak.1")).unwrap().name, "Draft 6");
         assert_eq!(load_recovery(&tmp.path().join("recovery.bak.5")).unwrap().name, "Draft 2");
@@ -1784,5 +1878,40 @@ mod tests {
         let restored = loaded.folder.join("assets/silent.wav");
         assert_eq!(fs::read(&restored).unwrap().len(), silent_wav.len());
         let _ = fs::remove_dir_all(&loaded.folder);
+    }
+
+    #[test]
+    fn file_names_work_on_every_system() {
+        for (from, to) in [("What?.wav", "What_.wav"), ("a\\b.wav", "a_b.wav"), ("con.wav", "_con.wav"), ("Kick.", "Kick"), ("Ok 1.wav", "Ok 1.wav")] {
+            assert_eq!(safe_file_name(from), to);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two) = (tmp.path().join("Kick.wav"), tmp.path().join("in"));
+        fs::create_dir_all(&two).unwrap();
+        fs::write(&one, b"1").unwrap();
+        fs::write(two.join("kick.wav"), b"2").unwrap();
+        let song = tmp.path().join("song");
+        assert_eq!(copy_asset_into_project(&song, &one).unwrap(), "assets/Kick.wav");
+        assert_eq!(copy_asset_into_project(&song, &two.join("kick.wav")).unwrap(), "assets/kick_1.wav");
+
+        // A song from Linux with names that Windows does not accept.
+        let mut p = Project::new_starter();
+        for (i, path) in ["assets/Why?.wav", "assets/A.wav", "assets/a.wav"].iter().enumerate() {
+            fs::write(song.join(path), [i as u8; 3]).unwrap();
+            p.assets.push(Asset {
+                id: AssetId(700 + i as u64),
+                location: AssetLocation::Project { path: path.to_string() },
+                kind: AssetKind::Audio { sample_rate: 48_000, frames: 1 },
+            });
+        }
+        let saved = save_alo_file(&tmp.path().join("s.alo"), &p, Some(&song)).unwrap();
+        let back = load_alo_file(&saved).unwrap();
+        for i in 0..3u64 {
+            let a = back.project.assets.iter().find(|a| a.id == AssetId(700 + i)).unwrap();
+            let file = resolve_asset_path(&back.folder, &a.location).unwrap();
+            assert!(!file.to_string_lossy().contains('?'));
+            assert_eq!(fs::read(file).unwrap(), [i as u8; 3]);
+        }
+        let _ = fs::remove_dir_all(&back.folder);
     }
 }

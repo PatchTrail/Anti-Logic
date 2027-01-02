@@ -266,6 +266,8 @@ struct TaktApp {
     clap_instances: HashMap<DeviceId, HostedPlugin>,
     clap_params: HashMap<DeviceId, Vec<ClapParamInfo>>,
     device_latencies: HashMap<DeviceId, u32>,
+    /// How far the sound is behind the playhead (delay compensation), in samples.
+    song_latency: u64,
     /// Installed plugins of this song that did not start, and why.
     plugin_errors: HashMap<DeviceId, String>,
     auto_scope: AutomationScope,
@@ -507,6 +509,7 @@ impl TaktApp {
             clap_instances: HashMap::new(),
             clap_params: HashMap::new(),
             device_latencies: HashMap::new(),
+            song_latency: 0,
             plugin_errors: HashMap::new(),
             auto_scope: AutomationScope::Track,
             auto_target_idx: 0,
@@ -1034,9 +1037,8 @@ impl TaktApp {
                 }
             }
             Message::SaveProject => {
-                self.capture_all_clap_states();
                 if let Some(alo_path) = self.project_file.clone() {
-                    match project_io::save_alo_file(&alo_path, &self.project, self.project_folder.as_deref()) {
+                    match self.save_to(&alo_path) {
                         Ok(saved) => {
                             // Keep `self.project_folder` as the private session dir so future imports
                             // and neural cache files never scatter stray folders beside the `.alo`.
@@ -1063,13 +1065,14 @@ impl TaktApp {
                     .clone()
                     .filter(|d| !project_io::is_session_dir(d))
                 {
-                    match project_io::save_project_folder(&dir, &self.project) {
+                    let ready = self.prepare_for_saving();
+                    match ready.and_then(|()| project_io::save_project_folder(&dir, &self.project)) {
                         Ok(()) => {
                             self.app_config.push_recent(dir.clone());
                             let _ = config::save_config(&self.app_config);
                             self.clear_own_recovery();
                             self.dirty = false;
-                            self.notice = format!("Saved legacy project {} (click .alo to pack self-contained .alo)", dir.display());
+                            self.notice = "Saved. To get one file you can share, use File > Save As.".into();
                             if self.pending_action.is_some() {
                                 return self.finish_pending_action();
                             }
@@ -1990,6 +1993,9 @@ impl TaktApp {
                 if let Some(rec) = self.pending_recovery.take() {
                     match project_io::load_recovery_envelope(&rec) {
                         Ok(env) => {
+                            // From now on it is the recovery file of this window.
+                            let own = project_io::own_recovery_file(&project_io::default_autosave_dir());
+                            let _ = std::fs::rename(&rec, own);
                             self.reset_transport_and_views_for_project_load();
                             self.project = env.project;
                             self.project_folder = env.project_folder;

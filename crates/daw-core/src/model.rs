@@ -441,6 +441,11 @@ impl Project {
                 *source_length = ((*source_length as f64 * ratio).round() as u64).max(1);
             }
         }
+        for take in self.take_sets.iter_mut().flat_map(|s| &mut s.takes).filter(|t| t.asset == asset_id) {
+            take.from = ((take.from as f64 * ratio).round() as u64).min(new_frames);
+            take.frames = ((take.frames as f64 * ratio).round() as u64).max(1);
+            take.at = (take.at as f64 * ratio).round() as i64;
+        }
     }
 
     /// Changes whenever the sound of a track before its fader may have changed. Settings made in a
@@ -474,6 +479,15 @@ impl Project {
             forget_plugin_settings(t.instrument.iter_mut().chain(&mut t.strip.effects));
         }
         fingerprint(&(&p.tracks, &p.master, &p.groups, &p.shared_fx, &p.tempo_map, p.time_sig))
+    }
+
+    /// Where an export ends. The cycle region only counts when a clip repeats itself up to its end.
+    pub fn song_end_tick(&self, tempo_map: &TempoMap, sample_rate: u32) -> Tick {
+        let mut p = std::borrow::Cow::Borrowed(self);
+        if self.loop_enabled && !self.tracks.iter().flat_map(|t| &t.clips).any(Clip::loop_enabled) {
+            p.to_mut().loop_enabled = false;
+        }
+        p.end_tick(tempo_map, sample_rate)
     }
 
     pub fn end_tick(&self, tempo_map: &TempoMap, sample_rate: u32) -> Tick {

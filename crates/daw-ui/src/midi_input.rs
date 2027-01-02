@@ -212,9 +212,14 @@ impl TaktApp {
         self.midi_inputs = on.then(MidiInputs::start);
     }
 
-    /// Song position at `when`, a moment ago.
+    /// The part of the song that is being heard now.
+    pub(crate) fn heard_tick(&self) -> Tick {
+        self.tick_at(Instant::now())
+    }
+
+    /// Part of the song that was heard at `when`, a moment ago.
     fn tick_at(&self, when: Instant) -> Tick {
-        let ago = (when.elapsed().as_secs_f64() * f64::from(self.sample_rate)) as u64;
+        let ago = (when.elapsed().as_secs_f64() * f64::from(self.sample_rate)) as u64 + self.song_latency;
         let mut at = self.playhead_samples.saturating_sub(ago);
         if self.project.loop_enabled {
             let start = self.tempo_map.tick_to_samples(self.project.loop_start, self.sample_rate);

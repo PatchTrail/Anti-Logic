@@ -96,7 +96,7 @@ pub(crate) fn align_mic_take_timing(
     }
     let sr = sample_rate.max(1) as f64;
     let start_sample = tempo_map.tick_to_samples(start_tick, sample_rate) as i64;
-    let delta_samples = (offset_ms.clamp(-100.0, 100.0) as f64 * 0.001 * sr).round() as i64;
+    let delta_samples = (f64::from(offset_ms) * 0.001 * sr).round() as i64;
     let shifted = start_sample + delta_samples;
     if shifted >= 0 {
         (
@@ -433,7 +433,10 @@ impl TaktApp {
         self.peaks.insert(aid, prepared.peaks);
 
         let mut started = self.tempo_map.tick_to_samples(self.mic_rec_start_tick, self.sample_rate);
-        let delay = (f64::from(self.app_config.mic_latency_offset_ms) * 0.001 * f64::from(self.sample_rate)) as i64;
+        // The singer follows what is heard, which is a little behind the playhead.
+        let offset_ms = self.app_config.mic_latency_offset_ms.clamp(-100.0, 100.0)
+            - self.song_latency as f32 * 1000.0 / self.sample_rate as f32;
+        let delay = (f64::from(offset_ms) * 0.001 * f64::from(self.sample_rate)) as i64;
         let rounds = match self.mic_rec_loop {
             Some((from, to)) if from < to => {
                 if started >= to {
@@ -455,7 +458,7 @@ impl TaktApp {
         } else {
             let (start, from, frames) = align_mic_take_timing(
                 self.mic_rec_start_tick,
-                self.app_config.mic_latency_offset_ms,
+                offset_ms,
                 &self.tempo_map,
                 self.sample_rate,
                 frames,

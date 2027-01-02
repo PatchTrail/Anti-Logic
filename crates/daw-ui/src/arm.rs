@@ -73,7 +73,7 @@ impl TaktApp {
         }
         self.live_notes.insert(pitch, tid);
         if self.recording && self.playing {
-            self.record_note_on_at(tid, pitch, velocity, self.current_tick());
+            self.record_note_on_at(tid, pitch, velocity, self.heard_tick());
         }
     }
 

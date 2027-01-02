@@ -50,7 +50,7 @@ impl TaktApp {
         }
         let mut recorded = false;
         if self.recording && self.playing && !self.is_track_locked(tid) {
-            self.record_note_on_at(tid, pitch, vel, self.current_tick());
+            self.record_note_on_at(tid, pitch, vel, self.heard_tick());
             self.record_note_off(pitch);
             recorded = true;
         }
@@ -129,6 +129,8 @@ impl TaktApp {
                     self.notice = "Track is locked — unlock it to switch instruments".into();
                     return Ok(iced::Task::none());
                 }
+                let old: Vec<DeviceId> = self.project.tracks.iter().filter(|t| t.id == tid).filter_map(|t| t.instrument.as_ref()).map(|d| d.id).collect();
+                self.prepare_device_removal(&old); // Undo brings it back with its current sound
                 let before = self.project.clone();
                 let new_dev: Option<Device> = match choice {
                     InstrumentChoice::Synth => {

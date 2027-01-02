@@ -22,6 +22,8 @@ pub(crate) struct ExportJob {
     out: PathBuf,
     progress: Arc<ExportProgress>,
     started: Instant,
+    /// Tracks that are not complete, because files are missing.
+    incomplete: Vec<String>,
     rx: Receiver<Result<ExportDone, String>>,
     /// An AI Bridge request waiting for the result.
     reply: Option<Sender<(u16, Value)>>,
@@ -71,6 +73,7 @@ impl TaktApp {
         }
         self.capture_all_clap_states();
         self.ensure_plugins_for_bounce();
+        let incomplete = audio_files::missing_sounds(&self.project, &self.audio_assets, &self.soundfonts);
         let proj = self.project.clone();
         let assets = self.audio_assets.clone();
         let sfs = self.soundfonts.clone();
@@ -98,7 +101,7 @@ impl TaktApp {
             })
             .map_err(|e| format!("Could not start the export: {e}"))?;
         self.notice.clear();
-        self.export_job = Some(ExportJob { out, progress, started: Instant::now(), rx, reply: None });
+        self.export_job = Some(ExportJob { out, progress, started: Instant::now(), incomplete, rx, reply: None });
         Ok(())
     }
 
@@ -124,17 +127,27 @@ impl TaktApp {
             Ok(ExportDone::Mixdown(rep)) => format!(
                 "Exported {:.2}s to {} (loudness {:.1} LUFS, peak {:.1} dB{})",
                 rep.frames as f64 / rep.sample_rate as f64,
-                job.out.display(),
+                job.file_label(),
                 rep.lufs,
                 to_db(rep.true_peak),
                 if rep.true_peak > 1.0 { ": may distort, turn the master volume down" } else { "" },
             ),
-            Ok(ExportDone::Stems(n)) => format!("Exported {n} track stem(s) into {}", job.out.display()),
+            Ok(ExportDone::Stems(n)) => format!("Exported {n} track stem(s) into {}", job.file_label()),
             Err(e) if e == EXPORT_CANCELLED => "Export cancelled. Nothing was overwritten.".into(),
             Err(e) => format!("Export failed: {e}"),
         };
+        let mut incomplete = Value::Null;
+        if res.is_ok() && !job.incomplete.is_empty() {
+            let names = job.incomplete.join(", ");
+            self.notice = format!("Exported, but sound files are missing, so parts of these tracks are silent: {names}");
+            incomplete = json!(job.incomplete);
+        }
         let answer = match &res {
-            Ok(done) => (200, done_json(&job.out, done)),
+            Ok(done) => {
+                let mut v = done_json(&job.out, done);
+                v["incomplete_tracks"] = incomplete;
+                (200, v)
+            }
             Err(e) => (500, json!({ "error": e })),
         };
         self.last_export = Some(answer.1.clone());

@@ -131,7 +131,9 @@ impl LoudnessMeter {
                 self.past[ch][self.pos] = x;
                 self.true_peak = self.true_peak.max(x.abs());
                 // Peaks between samples only matter near the top: skipping the rest saves most of the work.
-                if x.abs() > self.true_peak * 0.5 {
+                // The peak that is worked out here lies between the two samples in the middle.
+                let middle = self.past[ch][(self.pos + TAPS / 2) % TAPS].abs().max(self.past[ch][(self.pos + TAPS / 2 + 1) % TAPS].abs());
+                if middle > self.true_peak * 0.5 {
                     for taps in &self.sinc[1..] {
                         let mut v = 0.0;
                         for (i, t) in taps.iter().enumerate() {

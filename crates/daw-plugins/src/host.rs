@@ -310,6 +310,8 @@ impl ExternalAudioProcessor for ClapAudioProc {
     fn all_notes_off(&mut self) {
         let ev = MidiEvent::new(0, 0, [0xB0, 123, 0]);
         self.in_events.push(&ev);
+        // For instruments that do not listen to MIDI.
+        self.in_events.push(&NoteOffEvent::new(0, Pckn::match_all(), 0.0));
     }
 
     fn reset(&mut self) {

@@ -218,14 +218,26 @@ struct LiveDeviceSlot {
     device_id: Option<DeviceId>,
     /// A thread is rendering with it.
     busy: AtomicBool,
+    /// Switched off, and its old sound forgotten.
+    resting: bool,
     dsp: Option<DeviceDsp>,
 }
 
 impl LiveDeviceSlot {
+    /// Called instead of processing while the device is switched off.
+    fn rest(&mut self) {
+        if !std::mem::replace(&mut self.resting, true)
+            && let Some(DeviceDsp::Effect(e)) = &mut self.dsp
+        {
+            e.reset(); // or it would go on with its old echoes when it is switched on again
+        }
+    }
+
     fn empty() -> Self {
         Self {
             device_id: None,
             busy: AtomicBool::new(false),
+            resting: false,
             dsp: None,
         }
     }
@@ -241,6 +253,8 @@ struct TrackRuntime {
     pdc_l: Vec<f32>,
     pdc_r: Vec<f32>,
     pdc_write: usize,
+    /// Samples of uninterrupted sound in the delay line.
+    pdc_filled: usize,
 }
 
 impl TrackRuntime {
@@ -255,13 +269,12 @@ impl TrackRuntime {
             pdc_l: vec![0.0; MAX_PDC_FRAMES],
             pdc_r: vec![0.0; MAX_PDC_FRAMES],
             pdc_write: 0,
+            pdc_filled: 0,
         }
     }
 
     fn reset_pdc(&mut self) {
-        self.pdc_l.fill(0.0);
-        self.pdc_r.fill(0.0);
-        self.pdc_write = 0;
+        self.pdc_filled = 0; // what is stored is not played any more
     }
 }
 
@@ -298,7 +311,15 @@ impl SharedSlots {
 impl TakenSlot {
     fn dsp(&mut self) -> Option<&mut DeviceDsp> {
         // SAFETY: see `SharedSlots::take`.
-        unsafe { (*self.0).dsp.as_mut() }
+        unsafe {
+            (*self.0).resting = false;
+            (*self.0).dsp.as_mut()
+        }
+    }
+
+    fn rest(&mut self) {
+        // SAFETY: see `SharedSlots::take`.
+        unsafe { (*self.0).rest() }
     }
 }
 
@@ -315,6 +336,7 @@ struct TrackBuf {
     r: [f32; MAX_CHUNK_FRAMES],
     sf_l: [f32; MAX_CHUNK_FRAMES],
     sf_r: [f32; MAX_CHUNK_FRAMES],
+    joint: ClipJoint,
 }
 
 impl TrackBuf {
@@ -323,7 +345,45 @@ impl TrackBuf {
         r: [0.0; MAX_CHUNK_FRAMES],
         sf_l: [0.0; MAX_CHUNK_FRAMES],
         sf_r: [0.0; MAX_CHUNK_FRAMES],
+        joint: ClipJoint { track: None, next_pos: 0, sounding: false, last: [0.0; 2], gap: [0.0; 2] },
     };
+}
+
+/// Smooths the step that audio clips make when the song stops, jumps or the track is muted, which
+/// would be heard as a click.
+struct ClipJoint {
+    track: Option<TrackId>,
+    next_pos: u64,
+    sounding: bool,
+    last: [f32; 2],
+    /// What is left of the step.
+    gap: [f32; 2],
+}
+
+impl ClipJoint {
+    /// `clips` is the sound of the clips at the first and the last frame of this chunk.
+    fn smooth(&mut self, pos: u64, sounding: bool, clips: [[f32; 2]; 2], l: &mut [f32], r: &mut [f32], rate: f32) {
+        let [first, last] = clips;
+        if self.sounding && !(sounding && pos == self.next_pos) {
+            for c in 0..2 {
+                self.gap[c] += self.last[c] - first[c];
+            }
+        }
+        (self.sounding, self.last, self.next_pos) = (sounding, last, pos + l.len() as u64);
+        if self.gap == [0.0; 2] {
+            return;
+        }
+        let decay = (-1.0 / (0.002 * rate)).exp();
+        for (ch, gap) in [l, r].into_iter().zip(&mut self.gap) {
+            for x in ch {
+                *x += *gap;
+                *gap *= decay;
+            }
+            if gap.abs() < 1e-5 {
+                *gap = 0.0;
+            }
+        }
+    }
 }
 
 struct SharedBufs(*mut TrackBuf);
@@ -399,7 +459,14 @@ impl ChunkRenderer<'_> {
         }
 
         // 4. Render audio clips when playing.
-        if self.is_playing && track.audible {
+        let end = self.frames - 1;
+        let edges = |buf: &TrackBuf| [[buf.l[0], buf.r[0]], [buf.l[end], buf.r[end]]];
+        let before = edges(buf);
+        let clips_play = self.is_playing && track.audible;
+        if buf.joint.track != Some(track.id) {
+            buf.joint = ClipJoint { track: Some(track.id), ..TrackBuf::EMPTY.joint };
+        }
+        if clips_play {
             let block_end = self.pos + self.frames as u64;
             let fade_len = self.overlap_fade;
             for clip in &track.audio_clips {
@@ -555,9 +622,17 @@ impl ChunkRenderer<'_> {
             }
         }
 
+        let after = edges(buf);
+        let clips = [0, 1].map(|at| [0, 1].map(|c| after[at][c] - before[at][c]));
+        let (l, r) = (&mut buf.l[..self.frames], &mut buf.r[..self.frames]);
+        buf.joint.smooth(self.pos, clips_play, clips, l, r, self.sample_rate);
+
         // 5. Run insert effects chain.
         for fx in &track.effects {
             if fx.bypassed {
+                if let Some(mut slot) = self.slots.take(fx.id) {
+                    slot.rest();
+                }
                 continue;
             }
             if let Some(mut slot) = self.slots.take(fx.id)
@@ -612,7 +687,8 @@ pub struct AudioEngine {
     metronome_phase: f32,
     metronome_env: f32,
     metronome_freq: f32,
-    metronome_last_beat: i64,
+    /// The first chunk after starting: volumes begin where the automation says.
+    starting: bool,
 
     // Preallocated scratch buffers (zero alloc in process_block)
     track_bufs: Vec<TrackBuf>,
@@ -683,7 +759,7 @@ impl AudioEngine {
             metronome_phase: 0.0,
             metronome_env: 0.0,
             metronome_freq: 1000.0,
-            metronome_last_beat: -1,
+            starting: false,
             track_bufs: (0..MAX_TRACK_SLOTS).map(|_| TrackBuf::EMPTY).collect(),
             team: None,
             mix_buf_l: [0.0; MAX_CHUNK_FRAMES],
@@ -807,6 +883,7 @@ impl AudioEngine {
         if !playing && self.is_playing {
             self.release_all_scheduled_notes();
         }
+        self.starting |= playing && !self.is_playing;
         self.is_playing = playing;
     }
 
@@ -816,11 +893,6 @@ impl AudioEngine {
 
     fn reset_transport_state(&mut self) {
         self.release_all_scheduled_notes();
-        for rt in &mut self.track_rt {
-            rt.reset_pdc();
-        }
-        self.metronome_last_beat = -1;
-        self.metronome_env = 0.0;
         for slot in &mut self.device_slots {
             if let Some(dsp) = &mut slot.dsp {
                 match dsp {
@@ -837,6 +909,7 @@ impl AudioEngine {
 
     pub fn seek(&mut self, sample: u64) {
         if self.playhead != sample {
+            self.metronome_env = 0.0;
             self.reset_transport_state();
             self.playhead = sample;
         }
@@ -908,11 +981,13 @@ impl AudioEngine {
                     TransportCmd::Play => {
                         if !self.is_playing {
                             self.loudness.reset();
+                            self.starting = true;
                         }
                         self.is_playing = true;
                     }
                     TransportCmd::Stop => {
                         self.is_playing = false;
+                        self.metronome_env = 0.0;
                         self.reset_transport_state();
                     }
                     TransportCmd::Seek(pos) => self.seek(pos),
@@ -921,7 +996,6 @@ impl AudioEngine {
                         self.metronome_enabled = on;
                         if !on {
                             self.metronome_env = 0.0;
-                            self.metronome_last_beat = -1;
                         }
                     }
                 },
@@ -944,13 +1018,13 @@ impl AudioEngine {
     }
 
     fn install_snapshot_rt(&mut self, new_snap: Arc<ArrangementSnapshot>) {
-        // Release any active scheduled note whose source note was deleted or track silenced.
+        // Release what should not sound here any more: deleted, moved or shortened notes, silenced tracks.
         for i in 0..MAX_ACTIVE_NOTES {
             if !self.active_notes[i].in_use {
                 continue;
             }
             let n = self.active_notes[i];
-            if !new_snap.note_exists(n.track_id, n.clip_id, n.note_id) {
+            if !new_snap.note_sounds(n.track_id, n.clip_id, n.note_id, n.pitch, self.playhead) {
                 self.dispatch_note_off_to_device(n.device_id, n.pitch);
                 self.active_notes[i].in_use = false;
             }
@@ -1092,6 +1166,8 @@ impl AudioEngine {
                 synth.process_midi_message(0, 0xB0, 7, 100);
                 synth.process_midi_message(0, 0xB0, 10, 64);
                 synth.process_midi_message(0, 0xB0, 11, 127);
+                synth.process_midi_message(0, 0xB0, 91, 40);
+                synth.process_midi_message(0, 0xB0, 93, 10);
                 DeviceDsp::SoundFont(SoundFontLive {
                     synth,
                     bank: 0,
@@ -1611,9 +1687,24 @@ impl AudioEngine {
                         let mut auto_gain_db: Option<f32> = None;
                         let mut auto_pan: Option<f32> = None;
                         if is_playing {
+                            let off = |id| {
+                                matches!(&track.instrument, Some((i, true, _)) if *i == id)
+                                    || track.effects.iter().any(|fx| fx.id == id && fx.bypassed)
+                            };
+                            // Fader and pan come after the effects, so they follow the sound that left them.
+                            let tick_fader = match track.latency_samples as u64 {
+                                0 => tick_now,
+                                late => snap.tempo_map.samples_to_tick(cur_pos.saturating_sub(late), snap.sample_rate),
+                            };
                             for lane in &track.automation {
-                                if let Some(val) = lane.evaluate(tick_now) {
+                                let at = match lane.target {
+                                    ParamId::TrackGain(_) | ParamId::TrackPan(_) => tick_fader,
+                                    _ => tick_now,
+                                };
+                                if let Some(val) = lane.evaluate(at) {
                                     match lane.target {
+                                        // A plugin that is switched off would only collect these.
+                                        ParamId::Device { device, .. } if off(device) => {}
                                         ParamId::TrackGain(tid) if tid == track.id => {
                                             auto_gain_db = Some(match lane.mode {
                                                 AutomationMode::Absolute => val,
@@ -1689,8 +1780,20 @@ impl AudioEngine {
                             };
                             rt.gain_smooth.set_target(g_tgt * track.group_gain);
                             rt.pan_smooth.set_target(p_tgt);
+                            if self.starting && auto_gain_db.is_some() {
+                                rt.gain_smooth.snap(g_tgt * track.group_gain);
+                            }
+                            if self.starting && auto_pan.is_some() {
+                                rt.pan_smooth.snap(p_tgt);
+                            }
                             for (s, amount) in rt.send_smooth.iter_mut().zip(track.sends) {
                                 s.set_target(amount);
+                                if self.starting {
+                                    s.snap(amount);
+                                }
+                            }
+                            if pdc == 0 {
+                                rt.pdc_filled = 0;
                             }
                             let mut tp_l = 0.0f32;
                             let mut tp_r = 0.0f32;
@@ -1702,8 +1805,12 @@ impl AudioEngine {
                                 if pdc > 0 {
                                     let w = rt.pdc_write;
                                     let r_idx = (w + MAX_PDC_FRAMES - pdc) % MAX_PDC_FRAMES;
-                                    let dl = rt.pdc_l[r_idx];
-                                    let dr = rt.pdc_r[r_idx];
+                                    let (dl, dr) = if rt.pdc_filled >= pdc {
+                                        (rt.pdc_l[r_idx], rt.pdc_r[r_idx])
+                                    } else {
+                                        (0.0, 0.0)
+                                    };
+                                    rt.pdc_filled = (rt.pdc_filled + 1).min(MAX_PDC_FRAMES);
                                     rt.pdc_l[w] = sl;
                                     rt.pdc_r[w] = sr;
                                     rt.pdc_write = (w + 1) % MAX_PDC_FRAMES;
@@ -1727,12 +1834,15 @@ impl AudioEngine {
 
                 // 6b. Shared effects add their wet sound to the mix.
                 for (fx, [bl, br]) in snap.shared_fx.iter().zip(&mut self.send_bufs) {
+                    let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id)) else {
+                        continue;
+                    };
                     if fx.bypassed {
+                        slot.rest();
                         continue;
                     }
-                    if let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id))
-                        && let Some(DeviceDsp::Effect(e)) = &mut slot.dsp
-                    {
+                    slot.resting = false;
+                    if let Some(DeviceDsp::Effect(e)) = &mut slot.dsp {
                         e.process(&mut bl[..frames], &mut br[..frames], self.sample_rate_f);
                         for i in 0..frames {
                             self.mix_buf_l[i] += bl[i];
@@ -1745,12 +1855,15 @@ impl AudioEngine {
                 let is_playing = self.is_playing;
                 let sr_f = self.sample_rate_f;
                 for fx in &snap.master.effects {
+                    let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id)) else {
+                        continue;
+                    };
                     if fx.bypassed {
+                        slot.rest();
                         continue;
                     }
-                    if let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id))
-                        && let Some(dsp) = &mut slot.dsp
-                    {
+                    slot.resting = false;
+                    if let Some(dsp) = &mut slot.dsp {
                         match dsp {
                             DeviceDsp::Effect(e) => e.process(
                                 &mut self.mix_buf_l[..frames],
@@ -1775,29 +1888,32 @@ impl AudioEngine {
                 }
             }
             self.snapshot = snap_opt;
+            self.starting = false;
 
             // 7b. Optional zero-allocation metronome click (downbeat accented).
             if self.metronome_enabled && self.is_playing {
+                let (mut click, mut accent) = (None, false);
                 if let Some(snap) = &self.snapshot {
-                    let tick_now = snap.tempo_map.samples_to_tick(cur_pos, self.sample_rate).0;
+                    // In time with what is heard: delay compensation makes the song come out late.
+                    let pos = cur_pos as i64 - snap.song_latency() as i64;
                     // One click per beat of the time signature (eighths in 6/8 and 7/8).
                     let beat_ticks = (daw_core::TICKS_PER_QUARTER * 4 / (snap.time_sig_den as i64).max(1)).max(1);
-                    let beat_idx = tick_now.div_euclid(beat_ticks);
-                    let sig_num = (snap.time_sig_num as i64).max(1);
-                    if beat_idx != self.metronome_last_beat {
-                        self.metronome_last_beat = beat_idx;
-                        self.metronome_freq = if beat_idx.rem_euclid(sig_num) == 0 {
-                            1480.0
-                        } else {
-                            990.0
-                        };
+                    let tick = snap.tempo_map.samples_to_tick(pos.max(0) as u64, self.sample_rate).0;
+                    let beat = tick.div_euclid(beat_ticks);
+                    click = (beat..=beat + 1).find_map(|b| {
+                        let at = snap.tempo_map.tick_to_samples(Tick(b * beat_ticks), self.sample_rate) as i64 - pos;
+                        (0..frames as i64).contains(&at).then_some((at as usize, b))
+                    });
+                    accent = click.is_some_and(|(_, b)| b.rem_euclid((snap.time_sig_num as i64).max(1)) == 0);
+                }
+                let decay = (-1.0 / (0.018 * self.sample_rate_f)).exp();
+                for i in 0..frames {
+                    if click.is_some_and(|(at, _)| at == i) {
+                        self.metronome_freq = if accent { 1480.0 } else { 990.0 };
                         self.metronome_env = 0.24;
                         self.metronome_phase = 0.0;
                     }
-                }
-                let decay = (-1.0 / (0.018 * self.sample_rate_f)).exp();
-                let inc = std::f32::consts::TAU * self.metronome_freq / self.sample_rate_f;
-                for i in 0..frames {
+                    let inc = std::f32::consts::TAU * self.metronome_freq / self.sample_rate_f;
                     if self.metronome_env > 1e-4 {
                         let c = self.metronome_phase.sin() * self.metronome_env;
                         self.mix_buf_l[i] += c;
@@ -1806,8 +1922,6 @@ impl AudioEngine {
                         self.metronome_env *= decay;
                     }
                 }
-            } else {
-                self.metronome_last_beat = -1;
             }
 
             // 7b. Lock-free headphone-safe live microphone monitor fallback (when no target track matched).
@@ -2744,7 +2858,7 @@ mod tests {
     }
 
     #[test]
-    fn pdc_resets_on_seek_loop_wraps_pre_chunk_and_supports_35_tracks() {
+    fn delayed_sound_survives_a_seek_loop_wraps_pre_chunk_and_supports_35_tracks() {
         use daw_core::{AutomationCurve, EffectParams, SynthParams, Track};
         // PDC reset on seek
         let mut p = Project::new_starter();
@@ -2773,11 +2887,15 @@ mod tests {
         let mut l = vec![0.0f32; 12_000];
         let mut r = vec![0.0f32; 12_000];
         eng.process_planar(&mut l, &mut r);
+        // What was played may still come out, then there is silence.
         eng.seek(48_000 * 100);
-        l.fill(0.0);
-        r.fill(0.0);
-        eng.process_planar(&mut l[..4000], &mut r[..4000]);
-        assert!(l[..4000].iter().fold(0.0f32, |m, x| m.max(x.abs())) < 1e-3);
+        let mut peak = |eng: &mut AudioEngine, n: usize| {
+            eng.process_planar(&mut l[..n], &mut r[..n]);
+            l[..n].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        };
+        peak(&mut eng, 12_000);
+        peak(&mut eng, 12_000);
+        assert!(peak(&mut eng, 12_000) < 1e-3);
 
         // Pre-chunk wrap when playhead starts past loop_end
         let mut pl = Project::new_starter();

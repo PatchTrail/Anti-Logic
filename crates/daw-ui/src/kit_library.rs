@@ -191,6 +191,30 @@ pub fn discover_drum_kits() -> Vec<DrumKitEntry> {
     kits
 }
 
+/// The file behind a `kit:<id>/<file>` sample that is not where it should be. Sounds of the built-in
+/// kits are made again; a kit of the user may be in a folder with another name.
+pub fn find_sample(key: &str) -> Option<PathBuf> {
+    let (id, file) = key.strip_prefix("kit:")?.split_once('/')?;
+    let kit = discover_drum_kits().into_iter().find(|k| k.id == id)?;
+    let pad = kit.pads.iter().position(|p| p.1 == file)?;
+    if let Some(root) = kit.root_dir {
+        return Some(root.join(file)).filter(|p| p.is_file());
+    }
+    if id == "acoustic" || id == "electronic" {
+        return None; // these come with the app
+    }
+    let path = user_kits_dir()?.join(id).join(file);
+    const SR: u32 = 48_000;
+    write_mono_wav(&path, &synthesize_kit_pad(id, pad, SR), SR).ok()?;
+    Some(path)
+}
+
+/// Samples of the user's own kits have to travel inside the song.
+pub fn is_users_sample(key: &str) -> bool {
+    let id = key.strip_prefix("kit:").and_then(|k| k.split_once('/')).map(|k| k.0);
+    id.is_some_and(|id| !["acoustic", "electronic", "lofi", "synthwave", "trap", "percussion"].contains(&id))
+}
+
 pub fn find_kit(kit_id: &str) -> DrumKitEntry {
     let all = discover_drum_kits();
     all.iter()
@@ -435,5 +459,14 @@ mod tests {
         let count1 = proj.assets.len();
         let _ = load_kit_by_id(&mut proj, &mut ids, &mut aa, &mut peaks, 48_000, "lofi");
         assert_eq!(proj.assets.len(), count1);
+    }
+
+    #[test]
+    fn sounds_of_built_in_kits_are_made_again_where_they_are_missing() {
+        let Some(path) = find_sample("kit:lofi/00_kick.wav") else { panic!("not made") };
+        let decoded = audio_files::decode_audio_file(&path, 48_000).unwrap();
+        assert!(decoded.buffer.left.iter().any(|x| x.abs() > 0.1));
+        assert!(find_sample("kit:lofi/nothing.wav").is_none());
+        assert!(is_users_sample("kit:my-kit/kick.wav") && !is_users_sample("kit:trap/00_kick.wav"));
     }
 }

@@ -333,6 +333,34 @@ pub fn load_soundfont(path: &Path) -> Result<Arc<SoundFont>, String> {
     Ok(Arc::new(sf))
 }
 
+/// What is missing from tracks that can be heard: recordings, samples and SoundFonts.
+pub fn missing_sounds(
+    project: &Project,
+    audio: &HashMap<AssetId, AudioBuffer>,
+    soundfonts: &HashMap<AssetId, Arc<SoundFont>>,
+) -> Vec<String> {
+    let any_solo = project.any_solo();
+    let mut missing = Vec::new();
+    for t in project.tracks.iter().filter(|t| !t.strip.muted && (!any_solo || t.solo)) {
+        if project.frozen_tracks.iter().any(|f| f.active && f.track == t.id && audio.contains_key(&f.asset)) {
+            continue;
+        }
+        let clips = t.clips.iter().any(|c| matches!(c, daw_core::Clip::Audio { asset, .. } if !audio.contains_key(asset)));
+        let plays = t.clips.iter().any(|c| matches!(c, daw_core::Clip::Midi { notes, .. } if !notes.is_empty()));
+        let instrument = match t.instrument.as_ref().filter(|d| plays && !d.bypassed).map(|d| &d.kind) {
+            Some(DeviceKind::SoundFont { asset, .. }) => !soundfonts.contains_key(asset),
+            Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
+                pads.iter().chain(pads_b).any(|p| !p.muted && p.asset.is_some_and(|a| !audio.contains_key(&a)))
+            }
+            _ => false,
+        };
+        if clips || instrument {
+            missing.push(t.name.clone());
+        }
+    }
+    missing
+}
+
 /// Returns true if any audible track or the Master Bus has a non-bypassed external plugin.
 pub fn has_active_external_plugins(project: &Project) -> bool {
     let any_solo = project.any_solo();
@@ -378,8 +406,15 @@ pub fn bounce_project_to_wav(
     crate::freeze::use_recordings_where_needed(&mut bounce_proj, audio_assets, |plugin_id, _| {
         !scanned_plugins.iter().any(|p| p.id == plugin_id)
     });
-    // Disable looping during offline bounce so the render runs start -> end cleanly.
-    bounce_proj.loop_enabled = false;
+    // Live playback leaves out master effects that are missing. A file must not, without a word.
+    let left_out = |d: &&daw_core::Device| bounce_proj.master.effects.iter().any(|b| b.id == d.id && b.bypassed && !d.bypassed);
+    if let Some(d) = project.master.effects.iter().find(left_out) {
+        let name = match &d.kind {
+            DeviceKind::Clap { plugin_name, .. } => plugin_name.as_str(),
+            _ => "an effect",
+        };
+        return Err(format!("The master effect '{name}' is not on this computer. Install it, or switch it off to export without it."));
+    }
 
     // Instantiate external plugins BEFORE compiling the snapshot so PDC matches live playback,
     // and fail loudly instead of silently dropping unbypassed plugins.
@@ -442,19 +477,16 @@ pub fn bounce_project_to_wav(
     }
 
     let tempo_map = bounce_proj.build_tempo_map();
-    let end_tick = bounce_proj.end_tick(&tempo_map, sample_rate);
+    let end_tick = bounce_proj.song_end_tick(&tempo_map, sample_rate);
     let content_frames = tempo_map.tick_to_samples(end_tick, sample_rate);
     let tail_frames = (tail_secs.max(0.0) * sample_rate as f32).round() as u64;
     let total_frames = (content_frames + tail_frames).max(sample_rate as u64);
 
-    let snap = Arc::new(ArrangementSnapshot::compile(
-        &bounce_proj,
-        sample_rate,
-        audio_assets,
-        &bounce_latencies,
-    ));
+    let mut snap = ArrangementSnapshot::compile(&bounce_proj, sample_rate, audio_assets, &bounce_latencies);
+    snap.loop_enabled = false; // from start to end once
+    let snap = Arc::new(snap);
 
-    let latency_frames = snap.max_latency_samples;
+    let latency_frames = snap.song_latency();
 
     let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
     let helpers = std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2)).min(6);
@@ -549,14 +581,19 @@ pub fn bounce_project_to_wav(
         lead_in -= take;
     }
 
-    while rendered < total_frames {
+    // Then until reverb and echoes have faded away.
+    let longest = content_frames + u64::from(sample_rate) * 30;
+    let mut quiet_for = 0u64;
+    while rendered < total_frames || (tail_secs > 0.0 && quiet_for < u64::from(sample_rate) / 2 && rendered < longest) {
         if progress.is_cancelled() {
             return Err(EXPORT_CANCELLED.into());
         }
-        progress.set_within(rendered as f64 / total_frames as f64);
-        let take = (total_frames - rendered).min(block as u64) as usize;
+        progress.set_within((rendered as f64 / total_frames as f64).min(1.0));
+        let take = total_frames.checked_sub(rendered).filter(|n| *n > 0).unwrap_or(block as u64).min(block as u64) as usize;
         engine.process_planar(&mut left[..take], &mut right[..take]);
         loudness.process(&left[..take], &right[..take]);
+        let loudest = left[..take].iter().chain(&right[..take]).fold(0.0f32, |m, x| m.max(x.abs()));
+        quiet_for = if loudest < 2.5e-4 { quiet_for + take as u64 } else { 0 }; // -72 dB
         for i in 0..take {
             let l = left[i];
             let r = right[i];

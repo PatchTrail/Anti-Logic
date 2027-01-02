@@ -173,10 +173,17 @@ fn encode_flac(buf: &AudioBuffer, sr: u32) -> Option<Vec<u8>> {
 }
 
 impl TaktApp {
-    fn song_end(&self) -> Tick {
-        let mut p = self.project.clone();
-        p.loop_enabled = false; // as when recording
-        p.end_tick(&p.build_tempo_map(), self.sample_rate)
+    /// End of a track's recording. Only tracks with a repeating clip depend on the cycle region.
+    pub(crate) fn song_end(&self, tid: TrackId, sample_rate: u32) -> Tick {
+        let p = &self.project;
+        let repeats = p.tracks.iter().any(|t| t.id == tid && t.clips.iter().any(Clip::loop_enabled));
+        let tempo = p.build_tempo_map();
+        if repeats {
+            return p.song_end_tick(&tempo, sample_rate);
+        }
+        let mut p = p.clone();
+        p.loop_enabled = false;
+        p.end_tick(&tempo, sample_rate)
     }
 
     pub(crate) fn is_track_frozen(&self, tid: TrackId) -> bool {
@@ -188,12 +195,11 @@ impl TaktApp {
         if !self.project.frozen_tracks.iter().any(|f| f.active) {
             return;
         }
-        let end = self.song_end();
         let project = &self.project;
         let stale: Vec<TrackId> = project
             .frozen_tracks
             .iter()
-            .filter(|f| f.active && project.track_fingerprint(f.track, end) != f.fingerprint)
+            .filter(|f| f.active && project.track_fingerprint(f.track, self.song_end(f.track, self.sample_rate)) != f.fingerprint)
             .map(|f| f.track)
             .collect();
         for f in self.project.frozen_tracks.iter_mut().filter(|f| stale.contains(&f.track)) {
@@ -255,7 +261,7 @@ impl TaktApp {
     }
 
     fn record_tracks(&mut self, title: String, tracks: Vec<TrackId>, then: AfterFreeze) -> Result<(), String> {
-        self.capture_all_clap_states();
+        self.prepare_for_saving()?;
         self.ensure_plugins_for_bounce();
         if self.project_folder.is_none() {
             self.project_folder = Some(project_io::create_session_dir(&self.project.name)?);
@@ -266,7 +272,7 @@ impl TaktApp {
             .map_or(0, |d| d.as_millis());
         let rel_dir = format!("{FROZEN_DIR}/{stamp}");
         let job_dir = session_dir.join(&rel_dir);
-        let end = self.song_end();
+        let ends: Vec<Tick> = tracks.iter().map(|t| self.song_end(*t, self.sample_rate)).collect();
         let project = self.project.clone();
         let assets = self.audio_assets.clone();
         let sfs = self.soundfonts.clone();
@@ -295,7 +301,7 @@ impl TaktApp {
                 let name = format!("track-{}.wav", tid.0);
                 done.push(FrozenRender {
                     track: *tid,
-                    fingerprint: project.track_fingerprint(*tid, end),
+                    fingerprint: project.track_fingerprint(*tid, ends[i]),
                     audio: record(i, &isolate(&project, *tid), &name)?,
                     rel_path: format!("{rel_dir}/{name}"),
                 });

@@ -169,6 +169,8 @@ pub struct TrackSnapshot {
     pub automation: Vec<AutomationLane>,
     /// Delay compensation samples added to align this track with the highest-latency track.
     pub pdc_delay_samples: usize,
+    /// Delay of this track's own devices.
+    pub latency_samples: usize,
 }
 
 #[derive(Clone)]
@@ -184,6 +186,8 @@ pub struct ArrangementSnapshot {
     pub master: ChannelStrip,
     pub shared_fx: Vec<Device>,
     pub max_latency_samples: usize,
+    /// Delay of the master effects.
+    pub master_latency_samples: usize,
 }
 
 impl ArrangementSnapshot {
@@ -206,6 +210,14 @@ impl ArrangementSnapshot {
             loop_start_sample + sample_rate as u64 * 2
         };
 
+        let fx_latency = |fx: &Device| match &fx.kind {
+            _ if fx.bypassed => 0,
+            DeviceKind::BuiltinEffect(daw_core::EffectParams::PitchCorrect { .. }) => crate::dsp_pitch::PITCH_CORRECT_LATENCY,
+            DeviceKind::BuiltinEffect(daw_core::EffectParams::VocalTune { .. }) => {
+                crate::vocal_tune::vocal_tune_latency(sample_rate as f32)
+            }
+            _ => device_latencies.get(&fx.id).copied().unwrap_or(0) as usize,
+        };
         let mut track_latencies = Vec::with_capacity(project.tracks.len());
         let mut tracks = Vec::with_capacity(project.tracks.len());
 
@@ -273,17 +285,7 @@ impl ArrangementSnapshot {
                 .effects
                 .iter()
                 .map(|fx| {
-                    if !fx.bypassed {
-                        latency += match &fx.kind {
-                            DeviceKind::BuiltinEffect(daw_core::EffectParams::PitchCorrect { .. }) => {
-                                crate::dsp_pitch::PITCH_CORRECT_LATENCY
-                            }
-                            DeviceKind::BuiltinEffect(daw_core::EffectParams::VocalTune { .. }) => {
-                                crate::vocal_tune::vocal_tune_latency(sample_rate as f32)
-                            }
-                            _ => device_latencies.get(&fx.id).copied().unwrap_or(0) as usize,
-                        };
-                    }
+                    latency += fx_latency(fx);
                     DeviceConfig {
                         id: fx.id,
                         bypassed: fx.bypassed,
@@ -607,12 +609,14 @@ impl ArrangementSnapshot {
                 audio_clips,
                 automation: track.automation.clone(),
                 pdc_delay_samples: 0,
+                latency_samples: 0,
             });
         }
 
         let max_latency = track_latencies.iter().copied().max().unwrap_or(0);
         for (t, &lat) in tracks.iter_mut().zip(track_latencies.iter()) {
             t.pdc_delay_samples = max_latency.saturating_sub(lat);
+            t.latency_samples = lat;
         }
 
         Self {
@@ -627,21 +631,23 @@ impl ArrangementSnapshot {
             master: project.master.clone(),
             shared_fx: project.shared_fx.clone(),
             max_latency_samples: max_latency,
+            master_latency_samples: project.master.effects.iter().map(fx_latency).sum(),
         }
     }
 
-    pub fn note_exists(&self, track_id: TrackId, clip_id: ClipId, note_id: NoteId) -> bool {
-        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
+    /// Delay of everything that is heard, compared to the playhead.
+    pub fn song_latency(&self) -> usize {
+        self.max_latency_samples + self.master_latency_samples
+    }
+
+    /// Whether this note sounds at sample `at`: its next event from there on is its end.
+    pub fn note_sounds(&self, track_id: TrackId, clip_id: ClipId, note_id: NoteId, pitch: u8, at: u64) -> bool {
+        let Some(track) = self.tracks.iter().find(|t| t.id == track_id && t.audible) else {
             return false;
         };
-        if !track.audible {
-            return false;
-        }
-        track.events.iter().any(|e| {
-            e.clip_id == clip_id
-                && e.note_id == Some(note_id)
-                && matches!(e.kind, ScheduledEventKind::NoteOn { .. })
-        })
+        let from = track.events.partition_point(|e| e.sample < at);
+        let next = track.events[from..].iter().find(|e| e.clip_id == clip_id && e.note_id == Some(note_id));
+        next.is_some_and(|e| e.kind == ScheduledEventKind::NoteOff { pitch })
     }
 }
 

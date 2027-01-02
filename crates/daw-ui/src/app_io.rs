@@ -186,9 +186,82 @@ impl TaktApp {
         self.reload_assets_opt(Some(folder), warnings);
     }
 
+    /// Save the song as an `.alo` file with everything in it.
+    pub(crate) fn save_to(&mut self, path: &std::path::Path) -> Result<PathBuf, String> {
+        self.prepare_for_saving()?;
+        project_io::save_alo_file(path, &self.project, self.project_folder.as_deref())
+    }
+
+    /// Get plugin settings, samples of the user's own drum kits and lost files into the song.
+    pub(crate) fn prepare_for_saving(&mut self) -> Result<(), String> {
+        self.capture_all_clap_states();
+        let kit_files: Vec<(AssetId, PathBuf)> = self
+            .project
+            .assets
+            .iter()
+            .filter_map(|a| match &a.location {
+                AssetLocation::Bundled { key } if kit_library::is_users_sample(key) => {
+                    Some((a.id, project_io::resolve_bundled_key(key)?))
+                }
+                _ => None,
+            })
+            .collect();
+        let gone = |folder: Option<&std::path::Path>, a: &Asset| match &a.location {
+            AssetLocation::Project { path } => !folder.is_some_and(|f| f.join(path).is_file()),
+            AssetLocation::Bundled { .. } => false,
+        };
+        let lost: Vec<AssetId> = self
+            .project
+            .assets
+            .iter()
+            .filter(|a| self.audio_assets.contains_key(&a.id) && gone(self.project_folder.as_deref(), a))
+            .map(|a| a.id)
+            .collect();
+        if kit_files.is_empty() && lost.is_empty() {
+            return Ok(());
+        }
+        if !self.project_folder.as_deref().is_some_and(std::path::Path::is_dir) {
+            self.project_folder = Some(project_io::create_session_dir(&self.project.name)?);
+        }
+        let dir = self.project_folder.clone().ok_or("The song has no working folder")?;
+        let mut moved = Vec::new();
+        for (id, file) in kit_files {
+            moved.push((id, project_io::copy_asset_into_project(&dir, &file)?));
+        }
+        for id in lost {
+            // The file is gone, for example with a USB stick, but its sound is still in memory.
+            let rel = format!("assets/restored-{}.wav", id.0);
+            let buf = &self.audio_assets[&id];
+            audio_files::write_stereo_wav_f32(&dir.join(&rel), &buf.left, &buf.right, self.sample_rate)?;
+            moved.push((id, rel));
+        }
+        for (id, path) in moved {
+            if let Some(a) = self.project.assets.iter_mut().find(|a| a.id == id) {
+                a.location = AssetLocation::Project { path };
+                if let (AssetKind::Audio { sample_rate, frames }, Some(buf)) = (&mut a.kind, self.audio_assets.get(&id)) {
+                    (*sample_rate, *frames) = (self.sample_rate, buf.len() as u64);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Recordings of tracks and of the finished song that fit the song as it is.
+    fn current_recordings(&self, sample_rate: u32) -> (Vec<TrackId>, bool) {
+        let p = &self.project;
+        let fits = |f: &&daw_core::FrozenTrack| p.track_fingerprint(f.track, self.song_end(f.track, sample_rate)) == f.fingerprint;
+        let tracks = p.frozen_tracks.iter().filter(fits).map(|f| f.track).collect();
+        (tracks, p.mix_recording.is_some_and(|m| m.fingerprint == p.song_fingerprint()))
+    }
+
     /// Reload project assets from `folder` (when known) while always resolving bundled assets
     /// (drums, SoundFont, procedural kits) even when recovering an unsaved project or demo.
     pub(crate) fn reload_assets_opt(&mut self, folder: Option<&std::path::Path>, warnings: &mut Vec<String>) {
+        let stored_rate = self.project.assets.iter().find_map(|a| match (&a.location, &a.kind) {
+            (AssetLocation::Project { .. }, AssetKind::Audio { sample_rate, .. }) => Some(*sample_rate),
+            _ => None,
+        });
+        let (tracks, mix) = self.current_recordings(stored_rate.unwrap_or(self.sample_rate));
         for asset in self.project.assets.clone() {
             let resolved = match &asset.location {
                 AssetLocation::Bundled { key } => project_io::resolve_bundled_key(key),
@@ -229,6 +302,19 @@ impl TaktApp {
                         warnings.push(format!("Bundled asset '{key}'"));
                     }
                 }
+            }
+        }
+        // Clips were moved to this sound card's sample rate. The recordings are still right.
+        for tid in tracks {
+            let now = self.project.track_fingerprint(tid, self.song_end(tid, self.sample_rate));
+            for f in self.project.frozen_tracks.iter_mut().filter(|f| f.track == tid) {
+                f.fingerprint = now;
+            }
+        }
+        if mix {
+            let now = self.project.song_fingerprint();
+            if let Some(m) = &mut self.project.mix_recording {
+                m.fingerprint = now;
             }
         }
     }
