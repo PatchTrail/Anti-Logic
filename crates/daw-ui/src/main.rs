@@ -1036,7 +1036,7 @@ impl TaktApp {
                             let _ = config::save_config(&self.app_config);
                             self.clear_own_recovery();
                             self.dirty = false;
-                            self.notice = format!("Saved self-contained {}", saved.display());
+                            self.notice = format!("Saved {}", saved.file_name().unwrap_or_default().to_string_lossy());
                             if self.pending_action.is_some() {
                                 return self.finish_pending_action();
                             }

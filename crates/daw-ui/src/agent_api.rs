@@ -394,6 +394,9 @@ impl TaktApp {
                     self.clap_browser_open = window.ends_with("plugins");
                     self.free_plugins_open = window == "free_plugins";
                     self.manual_open = window == "manual";
+                    if window == "close" {
+                        self.notice.clear();
+                    }
                     return (200, json!({ "ok": true }));
                 }
                 let tab = match req.body.get("tab").and_then(Value::as_str) {

@@ -1,7 +1,7 @@
 # Optional Neural Worker Bridge (`anti-logic-worker`)
 
 Anti-Logic intentionally **never commits or bundles pretrained neural weights in git**.
-To run heavier open-source audio models (with CPU or optional CUDA/ROCm/DirectML GPU acceleration), point **Prefs → Neural Models → Choose Worker…** at a small local script or executable matching the protocol below.
+To run heavier open-source audio models (with CPU or optional CUDA/ROCm/DirectML GPU acceleration), point **Prefs → Advanced → Choose Program…** at a small local script or executable matching the protocol below.
 
 All generated stems are cached inside `<session_dir>/neural_cache/` and packed directly into self-contained **`.alo` v2** archives so anyone without a GPU or worker can open and listen identically.
 
@@ -54,6 +54,6 @@ if __name__ == "__main__":
 ```
 
 Auto-discovery order:
-1. Custom path saved in **Prefs → Neural Models → Choose Worker…** (`config.json` → `neural_worker_cmd`).
+1. Custom path saved in **Prefs → Advanced → Choose Program…** (`config.json` → `neural_worker_cmd`).
 2. `anti-logic-worker` or `anti-logic-worker.py` inside your configured **Models Folder**.
 3. `anti-logic-worker` on system `PATH`.

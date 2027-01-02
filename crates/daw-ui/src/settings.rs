@@ -399,7 +399,7 @@ pub(crate) fn render_settings<'a>(
         .neural_models_dir
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "Not set (optional — no weights bundled in repo)".into());
+        .unwrap_or_else(|| "none chosen".into());
     let separation_ready = crate::neural_worker::separation_available(cfg);
     let separation_card = container(
         column![
@@ -464,13 +464,13 @@ pub(crate) fn render_settings<'a>(
         ]
         .spacing(5)
         .align_y(Alignment::Center),
-        text(format!("Folder: {models_dir_lbl}  ·  Detected local models: {}", installed_models.len()))
+        text(format!("Folder: {models_dir_lbl}  ·  Found: {}", installed_models.len()))
             .size(11.0)
             .color(theme::TEXT_SECONDARY),
         row![
             text(match crate::neural_worker::resolve_worker(cfg) {
-                Some(p) => format!("Worker: Ready ({})", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-                None => "Worker: Not configured (optional — see docs/neural-worker.md)".into(),
+                Some(p) => format!("Separation program: ready ({})", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                None => "Separation program: none chosen. You only need this to use your own instead of the one above.".into(),
             })
             .size(11.0)
             .color(if crate::neural_worker::resolve_worker(cfg).is_some() { theme::ACCENT_GREEN } else { theme::TEXT_MUTED }),
@@ -479,7 +479,7 @@ pub(crate) fn render_settings<'a>(
                 .style(theme::btn_neutral)
                 .padding([2, 6])
                 .on_press(Message::ClearWorkerPath),
-            button(text("Choose Worker...").size(11.0))
+            button(text("Choose Program...").size(11.0))
                 .style(theme::btn_control)
                 .padding([2, 7])
                 .on_press(Message::PickWorkerPath),
@@ -488,43 +488,15 @@ pub(crate) fn render_settings<'a>(
         .align_y(Alignment::Center),
     ]
     .spacing(4);
-    for info in crate::neural_models::COMPATIBLE_MODELS {
-        models_col = models_col.push(
-            column![
-                row![
-                    text(info.name).size(11.0).color(theme::TEXT_PRIMARY).width(Length::FillPortion(2)),
-                    text(info.license).size(11.0).color(theme::ACCENT_YELLOW).width(Length::FillPortion(2)),
-                    text(info.status).size(11.0).color(theme::LCD_TEAL).width(Length::FillPortion(1)),
-                ]
-                .spacing(6),
-                text(format!("{} · {} · {}", info.task, info.backend, info.notes))
-                    .size(10.5)
-                    .color(theme::TEXT_MUTED),
-            ]
-            .spacing(1),
-        );
-    }
     if !installed_models.is_empty() {
-        models_col = models_col.push(text("Drum Packs on this Computer").size(11.0).color(theme::LCD_TEAL));
         for m in installed_models {
-            let short_hash = m.checksum_fnv64.get(..8).unwrap_or(&m.checksum_fnv64);
             models_col = models_col.push(
-                text(format!(
-                    "{} ({:.1} KB, fnv64:{short_hash}) — {}",
-                    m.manifest.name,
-                    m.size_bytes as f64 / 1024.0,
-                    m.file_path.display()
-                ))
-                .size(10.5)
-                .color(theme::TEXT_SECONDARY),
+                text(format!("{} ({:.1} MB)", m.manifest.name, m.size_bytes as f64 / 1e6))
+                    .size(11.0)
+                    .color(theme::TEXT_SECONDARY),
             );
         }
     }
-    models_col = models_col.push(
-        text("Outputs generated with optional GPU models cache inside .alo v2 neural_cache/ for GPU-free playback.")
-            .size(11.0)
-            .color(theme::TEXT_MUTED),
-    );
     let agent_status = match (agent_live, agent_error) {
         (Some((port, _)), _) => format!("Listening on http://127.0.0.1:{port} (loopback only)"),
         (None, Some(err)) => format!("Error: {err}"),

@@ -1,89 +1,9 @@
-//! Optional user-supplied Neural Models Folder scanner and compatibility catalog.
+//! Optional user-supplied Neural Models Folder scanner.
 //! Anti-Logic never commits or bundles pretrained neural weights in git; users may point
 //! **Settings -> Models Folder** at a local directory containing `model.json` manifests or `.onnx`/`.nam` files.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Copy)]
-pub struct CompatibleModelInfo {
-    #[allow(dead_code)]
-    pub id: &'static str,
-    pub name: &'static str,
-    pub task: &'static str,
-    pub backend: &'static str,
-    pub license: &'static str,
-    pub status: &'static str,
-    pub notes: &'static str,
-}
-
-/// Curated open-source neural audio models verified for compatibility & licensing.
-/// Zero weights are shipped inside the repository.
-pub const COMPATIBLE_MODELS: &[CompatibleModelInfo] = &[
-    CompatibleModelInfo {
-        id: "demucs-htdemucs",
-        name: "Demucs (htdemucs / htdemucs_ft / htdemucs_6s)",
-        task: "Music Stem Separation (vocals, drums, bass, other / 6-stem)",
-        backend: "CPU / Optional GPU (ONNX / Python worker)",
-        license: "MIT repo (research weights caveat)",
-        status: "Target #1 (Stem Split)",
-        notes: "Primary music-splitting family. Isolated stems cache inside .alo v2 neural_cache/ for GPU-free playback.",
-    },
-    CompatibleModelInfo {
-        id: "basic-pitch",
-        name: "Basic Pitch (spotify/basic-pitch)",
-        task: "Polyphonic Audio-to-MIDI",
-        backend: "CPU (ONNX)",
-        license: "Apache-2.0 (code + weights)",
-        status: "Built in",
-        notes: "Used by Turn into Notes (several at once). Downloaded by itself on first use (0.2 MB).",
-    },
-    CompatibleModelInfo {
-        id: "fcpe-int8",
-        name: "FCPE INT8 (CNChTu/FCPE)",
-        task: "Vocal Pitch Tracking (~11 MB)",
-        backend: "CPU INT8 (ONNX)",
-        license: "MIT",
-        status: "Target #3 (PitchDetector)",
-        notes: "Best permissive lightweight CPU neural tracker behind daw_engine::PitchDetector.",
-    },
-    CompatibleModelInfo {
-        id: "crepe",
-        name: "CREPE (marl/crepe)",
-        task: "High-accuracy Vocal Pitch Tracking",
-        backend: "Optional GPU",
-        license: "MIT",
-        status: "Compatible (Optional)",
-        notes: "Clean MIT option for offline/cached pitch extraction on systems with a GPU.",
-    },
-    CompatibleModelInfo {
-        id: "rmvpe",
-        name: "RMVPE (Dream-High/RMVPE)",
-        task: "Robust Vocal Pitch Extraction",
-        backend: "Optional GPU",
-        license: "Apache-2.0 code (academic research weights caveat)",
-        status: "Compatible (Optional)",
-        notes: "Strong noise robustness; verify weights licensing before any redistribution.",
-    },
-    CompatibleModelInfo {
-        id: "nam",
-        name: "Neural Amp Modeler (NAM)",
-        task: "Guitar / Bass Amp & Cabinet Modeling",
-        backend: "CPU (.nam weights)",
-        license: "MIT",
-        status: "Compatible (Optional)",
-        notes: "Drop-in .nam captures for guitar tracks.",
-    },
-    CompatibleModelInfo {
-        id: "swiftf0",
-        name: "SwiftF0 (lars76/swift-f0)",
-        task: "Fast Pitch Tracking",
-        backend: "CPU",
-        license: "MIT code (non-commercial training-data caveat)",
-        status: "Not Default (Caveat)",
-        notes: "Excluded as default because part of its training dataset forbids commercial use.",
-    },
-];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelManifest {
@@ -106,16 +26,6 @@ pub struct InstalledModel {
     pub manifest: ModelManifest,
     pub file_path: PathBuf,
     pub size_bytes: u64,
-    pub checksum_fnv64: String,
-}
-
-fn fnv64_hex(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{h:016x}")
 }
 
 /// Scan an optional user-specified Models Folder for `model.json` manifests and raw `.onnx`/`.nam` files.
@@ -139,18 +49,10 @@ pub fn scan_models_dir(dir: &Path) -> Vec<InstalledModel> {
                 if weight_path.is_file() {
                     let meta = std::fs::metadata(&weight_path).ok();
                     let size_bytes = meta.map(|m| m.len()).unwrap_or(0);
-                    let checksum_fnv64 = if size_bytes <= 64 * 1024 * 1024 {
-                        std::fs::read(&weight_path)
-                            .map(|b| fnv64_hex(&b))
-                            .unwrap_or_default()
-                    } else {
-                        "large-file".to_string()
-                    };
                     out.push(InstalledModel {
                         manifest: mf,
                         file_path: weight_path,
                         size_bytes,
-                        checksum_fnv64,
                     });
                 }
             }
@@ -162,13 +64,6 @@ pub fn scan_models_dir(dir: &Path) -> Vec<InstalledModel> {
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "model".into());
                 let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let checksum_fnv64 = if size_bytes <= 64 * 1024 * 1024 {
-                    std::fs::read(&path)
-                        .map(|b| fnv64_hex(&b))
-                        .unwrap_or_default()
-                } else {
-                    "large-file".to_string()
-                };
                 out.push(InstalledModel {
                     manifest: ModelManifest {
                         id: stem.clone(),
@@ -189,7 +84,6 @@ pub fn scan_models_dir(dir: &Path) -> Vec<InstalledModel> {
                     },
                     file_path: path,
                     size_bytes,
-                    checksum_fnv64,
                 });
             }
         }
@@ -203,10 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_models_dir_reads_manifest_and_catalog_lists_demucs_and_fcpe() {
-        assert!(COMPATIBLE_MODELS.iter().any(|m| m.id == "demucs-htdemucs"));
-        assert!(COMPATIBLE_MODELS.iter().any(|m| m.id == "basic-pitch"));
-        assert!(COMPATIBLE_MODELS.iter().any(|m| m.id == "fcpe-int8"));
+    fn scan_models_dir_reads_manifest() {
 
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("fcpe");

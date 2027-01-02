@@ -336,7 +336,7 @@ impl TaktApp {
             let mb = std::fs::metadata(&saved).map_or(0, |m| m.len().div_ceil(1_000_000));
             Ok(TaskDone::Saved(format!(
                 "Saved {} ({mb} MB). It plays for everyone, even without your plugins.",
-                saved.display()
+                saved.file_name().unwrap_or_default().to_string_lossy()
             )))
         })
     }

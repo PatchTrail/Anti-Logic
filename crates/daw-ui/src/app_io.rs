@@ -166,7 +166,7 @@ impl TaktApp {
                 self.notice = if load_warnings.is_empty() && recorded > 0 {
                     "Opened. Some of its plugins are not on this computer, so you hear the author's recording of them.".into()
                 } else if load_warnings.is_empty() {
-                    format!("Opened {}", dir.display())
+                    format!("Opened {}", dir.file_name().unwrap_or_default().to_string_lossy())
                 } else {
                     format!("Missing assets: {}", load_warnings.join(", "))
                 };
