@@ -21,6 +21,7 @@ fn audio_callback_path_is_zero_alloc() {
         &HashMap::new(),
     ));
     let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+    eng.set_team(daw_engine::Team::new(2, true, || true));
     eng.set_snapshot_direct(snap);
     eng.set_playing(true);
 

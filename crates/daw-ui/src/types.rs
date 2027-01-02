@@ -169,7 +169,7 @@ pub(crate) const TEXT_INPUT_IDS: [&str; 4] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingDiscardAction {
     Quit,
-    NewProject,
+    NewProject(crate::templates::Template),
     OpenDialog,
     OpenRecent(std::path::PathBuf),
     StartTour,
@@ -213,7 +213,7 @@ pub(crate) enum Message {
     BpmInputChanged(String),
     BpmCommit,
     // Project I/O & Undo
-    NewProject,
+    NewProject(crate::templates::Template),
     OpenProject,
     SaveProject,
     SaveProjectAs,
@@ -327,6 +327,7 @@ pub(crate) enum Message {
     SeparateClipStems(TrackId, daw_core::ClipId, bool),
     InstallSeparation,
     SetMidiInput(bool),
+    ScreenshotTaken(iced::window::Screenshot),
     SetVoiceModel(crate::config::VoiceModel),
     ToggleFreeze(TrackId),
     Mixer(crate::mixer::MixerMsg),

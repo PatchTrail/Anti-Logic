@@ -28,6 +28,7 @@ pub(crate) fn render_settings<'a>(
     let header = row![
         icon(IconKind::SmartControls, 15.0, theme::LCD_TEAL),
         text("SETTINGS").size(13).color(theme::TEXT_PRIMARY),
+        text(concat!("Anti-Logic ", env!("CARGO_PKG_VERSION"))).size(10.5).color(theme::TEXT_MUTED),
         space::horizontal(),
         button(
             row![icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY), text("Close").size(11)]
@@ -85,12 +86,12 @@ pub(crate) fn render_settings<'a>(
 
     let audio_card = container(
         column![
-            text("AUDIO ENGINE & THEME (restart app to apply rate/buffer)").size(10).color(theme::LCD_TEAL),
+            text("SOUND & THEME (restart the app to apply rate and buffer)").size(10).color(theme::LCD_TEAL),
             row![
                 text("Sample Rate (Hz):").size(11).color(theme::TEXT_SECONDARY),
                 sr_pick,
                 space::horizontal().width(Length::Fixed(12.0)),
-                text("Buffer Size (frames):").size(11).color(theme::TEXT_SECONDARY),
+                text("Buffer Size (larger = no crackles):").size(11).color(theme::TEXT_SECONDARY),
                 buf_pick,
             ]
             .spacing(8)

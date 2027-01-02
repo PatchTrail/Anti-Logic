@@ -89,6 +89,36 @@ fn try_elevate_thread_sched_fifo(priority: i32) {
 #[cfg(not(unix))]
 fn try_elevate_thread_sched_fifo(_priority: i32) {}
 
+/// Helpers must run as urgently as the audio thread, which may have to wait for them.
+/// Where the system does not allow that, songs play on one core, as they always did.
+fn become_audio_helper() -> bool {
+    #[cfg(unix)]
+    {
+        try_elevate_thread_sched_fifo(65);
+        // SAFETY: only reads the policy of this thread.
+        let policy = unsafe { libc::sched_getscheduler(0) };
+        policy == libc::SCHED_FIFO || policy == libc::SCHED_RR
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const TIME_CRITICAL: i32 = 15;
+        // SAFETY: changes the priority of this thread only.
+        unsafe { SetThreadPriority(GetCurrentThread(), TIME_CRITICAL) != 0 }
+    }
+    #[cfg(not(any(unix, windows)))]
+    false
+}
+
+/// Two cores stay free for the audio thread and the window.
+fn helper_count() -> usize {
+    std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2)).min(3)
+}
+
 impl AudioHost {
     /// Open the default output at `preferred_sample_rate`, or at the device's own rate when it
     /// refuses that one. Check `info().sample_rate` for the rate actually in use.
@@ -166,6 +196,7 @@ impl AudioHost {
         engine.set_monitor_ring(monitor_ring.clone());
         let midi_inbox = Arc::new(daw_engine::MidiInbox::default());
         engine.set_midi_inbox(midi_inbox.clone());
+        engine.set_team(daw_engine::Team::new(helper_count(), false, become_audio_helper));
         let track_meters = engine.track_meters();
         engine.set_snapshot_direct(initial_snapshot);
 

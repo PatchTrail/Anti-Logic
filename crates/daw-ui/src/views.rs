@@ -1,6 +1,7 @@
 //! Top-level Anti-Logic UI layout (`impl TaktApp` view composition).
 //! Extracted from `main.rs` so state/update logic and UI layout stay cleanly separated.
 
+use crate::templates::Template;
 use super::*;
 use iced::widget::column;
 
@@ -188,7 +189,7 @@ impl TaktApp {
                 .push(container(space::horizontal().width(1)).width(Length::Fixed(1.0)).height(Length::Fixed(22.0)).style(theme::divider_v_style))
                 .push(
                     column![
-                        text("CPU / XR").size(9.0).color(theme::LCD_MUTED),
+                        text("CPU / DROPS").size(9.0).color(theme::LCD_MUTED),
                         text(format!("{:4.1}% | {:<2}", self.cpu_load * 100.0, self.xruns))
                             .size(10)
                             .font(iced::Font::MONOSPACE)
@@ -602,7 +603,13 @@ impl TaktApp {
                 .padding(7)
                 .style(theme::well_style),
             )
-            .push(text(&self.status_line).size(9.5).color(theme::TEXT_MUTED));
+            .push(
+                row![
+                    text(&self.status_line).size(9.5).color(theme::TEXT_MUTED).width(Length::Fill),
+                    text(concat!("v", env!("CARGO_PKG_VERSION"))).size(9.5).color(theme::TEXT_SECONDARY),
+                ]
+                .spacing(6),
+            );
 
         let mut inspector_inner = Some(
             container(inspector_col)
@@ -1900,7 +1907,7 @@ impl TaktApp {
                         if let Some((tid, cid)) = audio_sel {
                             acard = acard.push(
                                 row![
-                                    button(text("Convert Melody to MIDI (CPU)").size(10.5))
+                                    button(text("Convert Melody to MIDI").size(10.5))
                                         .style(theme::btn_blue)
                                         .padding([5, 10])
                                         .on_press(Message::ConvertClipToMidi(tid, cid)),
@@ -2817,7 +2824,10 @@ impl TaktApp {
             };
             let menu_card = container(
                 column![
-                    item(Some(IconKind::FileNew), "New Blank Project", Message::NewProject),
+                    item(Some(IconKind::FileNew), Template::Blank.label(), Message::NewProject(Template::Blank)),
+                    item(None, Template::Beat.label(), Message::NewProject(Template::Beat)),
+                    item(None, Template::Vocals.label(), Message::NewProject(Template::Vocals)),
+                    item(None, Template::Song.label(), Message::NewProject(Template::Song)),
                     item(Some(IconKind::FolderOpen), "Open Project…", Message::OpenProject),
                     item(None, "Recent Projects…", Message::ToggleRecentMenu),
                     container(space::horizontal().width(Length::Fill)).height(Length::Fixed(1.0)).style(theme::divider_v_style),

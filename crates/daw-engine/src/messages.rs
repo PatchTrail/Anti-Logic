@@ -97,6 +97,8 @@ pub struct TelemetryMsg {
     pub lufs: f32,
     pub lufs_now: f32,
     pub true_peak: f32,
+    /// Processor cores helping with this song.
+    pub helpers: u32,
     pub cpu_load: f32, // 0.0..=1.0+
     pub xruns: u64,
 }

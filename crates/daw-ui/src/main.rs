@@ -34,6 +34,7 @@ mod manual;
 mod midi_input;
 mod midi_io;
 mod takes;
+mod templates;
 mod neural_models;
 mod neural_worker;
 mod piano_roll;
@@ -94,6 +95,41 @@ const DEFAULT_SR: u32 = 48_000;
 const DEFAULT_BUFFER: u32 = 128;
 
 
+/// Notices when the computer cannot keep up, because the meters do not show it.
+#[derive(Default)]
+struct DropoutWatch {
+    seen: u64,
+    since: Option<(Instant, u64)>,
+    warned: Option<Instant>,
+}
+
+impl DropoutWatch {
+    /// How many there were, if it is time to say something: several within a few seconds, and
+    /// not again for a minute. `total` may also start over when the audio device is reopened.
+    fn check(&mut self, total: u64, playing: bool, now: Instant) -> Option<u64> {
+        let new = total.saturating_sub(self.seen);
+        self.seen = total;
+        if !playing {
+            self.since = None;
+            return None;
+        }
+        if self.since.is_some_and(|(t, _)| now.duration_since(t).as_secs() >= 10) {
+            self.since = None;
+        }
+        if new == 0 {
+            return None;
+        }
+        let (start, count) = self.since.unwrap_or((now, 0));
+        let count = count + new;
+        self.since = Some((start, count));
+        if count < 3 || self.warned.is_some_and(|t| now.duration_since(t).as_secs() < 60) {
+            return None;
+        }
+        self.warned = Some(now);
+        Some(count)
+    }
+}
+
 struct TaktApp {
     project: Project,
     project_folder: Option<PathBuf>,
@@ -109,9 +145,13 @@ struct TaktApp {
     peak_r: f32,
     lufs: f32,
     lufs_now: f32,
+    audio_helpers: u32,
+    /// Where the AI Bridge wants a picture of the window.
+    screenshot_to: Option<(PathBuf, std::sync::mpsc::Sender<(u16, serde_json::Value)>)>,
     true_peak: f32,
     cpu_load: f32,
     xruns: u64,
+    dropouts: DropoutWatch,
     status_line: String,
     notice: String,
     selected_track: Option<TrackId>,
@@ -318,9 +358,12 @@ impl TaktApp {
             peak_r: 0.0,
             lufs: daw_engine::SILENCE_LUFS,
             lufs_now: daw_engine::SILENCE_LUFS,
+            audio_helpers: 0,
+            screenshot_to: None,
             true_peak: 0.0,
             cpu_load: 0.0,
             xruns: 0,
+            dropouts: DropoutWatch::default(),
             status_line,
             notice: String::new(),
             selected_track,
@@ -925,12 +968,12 @@ impl TaktApp {
                 }
                 self.bpm_draft = format!("{:.0}", self.project.build_tempo_map().initial_bpm());
             }
-            Message::NewProject => {
+            Message::NewProject(template) => {
                 if self.has_unsaved_changes() {
-                    self.pending_action = Some(PendingDiscardAction::NewProject);
+                    self.pending_action = Some(PendingDiscardAction::NewProject(template));
                     self.close_confirm_open = true;
                 } else {
-                    self.force_new_project();
+                    self.new_from_template(template);
                 }
             }
             Message::SaveProject => {
@@ -1527,7 +1570,14 @@ impl TaktApp {
                 self.kb.enabled = !self.settings_open && !self.text_focus.iter().any(|&b| b);
             }
             Message::AppEvent(ev) => return self.handle_app_event(ev),
-            Message::FrameTick => return self.handle_frame_tick(),
+            Message::FrameTick => {
+                let task = self.handle_frame_tick();
+                if self.screenshot_to.is_some() {
+                    let shot = iced::window::oldest().and_then(iced::window::screenshot).map(Message::ScreenshotTaken);
+                    return iced::Task::batch([task, shot]);
+                }
+                return task;
+            }
             Message::ExportThemeJson => self.export_theme_json_action(),
             Message::OctaveDown => self.kb.octave = (self.kb.octave - 1).clamp(1, 7),
             Message::OctaveUp => self.kb.octave = (self.kb.octave + 1).clamp(1, 7),
@@ -2215,6 +2265,7 @@ impl TaktApp {
                 });
             }
             Message::InstallSeparation => self.install_separation_engine(),
+            Message::ScreenshotTaken(shot) => self.save_screenshot(&shot),
             Message::SetMidiInput(on) => self.set_midi_input(on),
             Message::SetVoiceModel(model) => {
                 self.app_config.voice_model = model;
@@ -2419,4 +2470,23 @@ fn main() -> iced::Result {
     .window(win)
     .theme(|app: &TaktApp| theme::takt_theme_for(app.app_config.theme_preset))
     .run()
+}
+
+#[cfg(test)]
+mod dropout_tests {
+    use super::*;
+
+    #[test]
+    fn warns_about_several_dropouts_but_not_all_the_time() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut w = DropoutWatch::default();
+        assert_eq!(w.check(50, false, at(0)), None); // nobody is listening
+        assert_eq!(w.check(51, true, at(1)), None); // a single one
+        assert_eq!(w.check(52, true, at(20)), None); // long after: still a single one
+        assert_eq!(w.check(55, true, at(22)), Some(4));
+        assert_eq!(w.check(65, true, at(30)), None); // said so just now
+        assert_eq!(w.check(2, true, at(90)), None); // the audio device was opened again
+        assert_eq!(w.check(6, true, at(95)), Some(4));
+    }
 }

@@ -339,8 +339,8 @@ impl TaktApp {
     pub(crate) fn finish_pending_action(&mut self) -> iced::Task<Message> {
         match self.pending_action.take() {
             Some(PendingDiscardAction::Quit) => iced::exit(),
-            Some(PendingDiscardAction::NewProject) => {
-                self.force_new_project();
+            Some(PendingDiscardAction::NewProject(template)) => {
+                self.new_from_template(template);
                 iced::Task::none()
             }
             Some(PendingDiscardAction::OpenDialog) => {

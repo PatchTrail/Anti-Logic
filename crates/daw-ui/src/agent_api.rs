@@ -77,9 +77,33 @@ impl TaktApp {
                 }
                 continue;
             }
+            if (req.method.as_str(), req.path.as_str()) == ("POST", "/v1/screenshot") {
+                match req.body.get("output_path").and_then(Value::as_str) {
+                    Some(out) => self.screenshot_to = Some((PathBuf::from(out), req.reply.clone())),
+                    None => {
+                        let _ = req.reply.send((400, json!({ "error": "Missing 'output_path' (.png)" })));
+                    }
+                }
+                continue;
+            }
             let resp = self.dispatch_agent_request(&req);
             let _ = req.reply.send(resp);
         }
+    }
+
+    pub(crate) fn save_screenshot(&mut self, shot: &iced::window::Screenshot) {
+        let Some((out, reply)) = self.screenshot_to.take() else { return };
+        let save = || -> Result<(), String> {
+            let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            let mut png = png::Encoder::new(std::io::BufWriter::new(file), shot.size.width, shot.size.height);
+            png.set_color(png::ColorType::Rgba);
+            let mut writer = png.write_header().map_err(|e| e.to_string())?;
+            writer.write_image_data(&shot.rgba).map_err(|e| e.to_string())
+        };
+        let _ = reply.send(match save() {
+            Ok(()) => (200, json!({ "ok": true, "output_path": out, "width": shot.size.width, "height": shot.size.height })),
+            Err(e) => (500, json!({ "error": e })),
+        });
     }
 
     fn dispatch_agent_request(&mut self, req: &AgentRequest) -> (u16, Value) {
@@ -146,7 +170,11 @@ impl TaktApp {
                 if let Some(refused) = self.agent_discard_guard(&req.body) {
                     return refused;
                 }
-                self.force_new_project();
+                let name = req.body.get("template").and_then(Value::as_str).unwrap_or("blank");
+                let Some(template) = templates::Template::parse(name) else {
+                    return (400, json!({ "error": "'template' must be blank, beat, vocals or song" }));
+                };
+                self.new_from_template(template);
                 (200, json!({ "ok": true, "project": self.project.name }))
             }
             ("GET", "/v1/export") => (200, self.agent_export_status()),
@@ -447,6 +475,7 @@ impl TaktApp {
             },
             "cpu_load": self.cpu_load,
             "xruns": self.xruns,
+            "cores_used": 1 + self.audio_helpers,
             "master": {
                 "gain_db": self.project.master.gain_db,
                 "pan": self.project.master.pan,
@@ -572,6 +601,7 @@ impl TaktApp {
                 .map(|c| c.id());
         }
         self.sync_drafts();
+        self.invalidate_timeline();
         (200, json!({ "ok": true, "selected_track": tid.0, "selected_clip": self.selected_clip.map(|c| c.0) }))
     }
 

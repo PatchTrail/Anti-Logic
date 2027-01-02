@@ -172,7 +172,22 @@ impl TaktApp {
         if let Some(cid) = newest {
             self.blend_takes(tid, cid);
         }
+        self.name_takes(tid);
         newest
+    }
+
+    /// Show on each clip which take it plays. Names given by the user stay.
+    fn name_takes(&mut self, tid: TrackId) {
+        let sets = &self.project.take_sets;
+        let Some(track) = self.project.tracks.iter_mut().find(|t| t.id == tid) else { return };
+        for clip in &mut track.clips {
+            let Some(n) = sets.iter().find_map(|s| playing_take(clip, &s.takes)) else { continue };
+            if let Clip::Audio { name, .. } = clip
+                && (name.starts_with("Mic Take ") || name.starts_with("Take "))
+            {
+                *name = format!("Take {}", n + 1);
+            }
+        }
     }
 
     /// Smooth over the places where this clip meets another part of the same takes.
@@ -257,6 +272,7 @@ impl TaktApp {
         out.push(piece);
         self.project.tracks[pos].clips.splice(at..=at, out);
         self.blend_takes(tid, id);
+        self.name_takes(tid);
         self.selected_clip = Some(id);
         self.commit_edit("Pick Take", before);
         self.invalidate_timeline();
@@ -267,7 +283,7 @@ impl TaktApp {
     pub(crate) fn takes_row(&self, tid: TrackId, cid: ClipId) -> Option<Element<'_, Message>> {
         let clip = self.project.tracks.iter().find(|t| t.id == tid)?.clips.iter().find(|c| c.id() == cid)?;
         let (count, now) = self.clip_takes(clip)?;
-        let mut line = row![text("Take").size(11.5).color(theme::TEXT_PRIMARY)].spacing(4);
+        let mut line = row![text("Take").size(11.5).color(theme::TEXT_PRIMARY)].spacing(4).align_y(iced::Alignment::Center);
         for n in 0..count {
             line = line.push(
                 button(text((n + 1).to_string()).size(10.5))

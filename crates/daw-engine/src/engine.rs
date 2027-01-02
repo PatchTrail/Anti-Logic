@@ -216,6 +216,8 @@ enum DeviceDsp {
 
 struct LiveDeviceSlot {
     device_id: Option<DeviceId>,
+    /// A thread is rendering with it.
+    busy: AtomicBool,
     dsp: Option<DeviceDsp>,
 }
 
@@ -223,6 +225,7 @@ impl LiveDeviceSlot {
     fn empty() -> Self {
         Self {
             device_id: None,
+            busy: AtomicBool::new(false),
             dsp: None,
         }
     }
@@ -262,6 +265,325 @@ impl TrackRuntime {
     }
 }
 
+/// The devices of all tracks, for several threads that each work on other devices.
+#[derive(Clone, Copy)]
+struct SharedSlots {
+    first: *mut LiveDeviceSlot,
+    len: usize,
+}
+
+// SAFETY: devices are only reached through `take`, which hands each one to one thread at a time.
+unsafe impl Send for SharedSlots {}
+unsafe impl Sync for SharedSlots {}
+
+struct TakenSlot(*mut LiveDeviceSlot);
+
+impl SharedSlots {
+    /// `None` if there is no such device, or another thread has it.
+    fn take(&self, id: DeviceId) -> Option<TakenSlot> {
+        for i in 0..self.len {
+            // SAFETY: in bounds. Ids do not change while tracks are rendered, and only the thread
+            // that set `busy` touches `dsp`.
+            unsafe {
+                let slot = self.first.add(i);
+                if (*slot).device_id == Some(id) {
+                    return (!(*slot).busy.swap(true, Ordering::Acquire)).then_some(TakenSlot(slot));
+                }
+            }
+        }
+        None
+    }
+}
+
+impl TakenSlot {
+    fn dsp(&mut self) -> Option<&mut DeviceDsp> {
+        // SAFETY: see `SharedSlots::take`.
+        unsafe { (*self.0).dsp.as_mut() }
+    }
+}
+
+impl Drop for TakenSlot {
+    fn drop(&mut self) {
+        // SAFETY: see `SharedSlots::take`.
+        unsafe { (*self.0).busy.store(false, Ordering::Release) }
+    }
+}
+
+/// Sound of one track before its volume, and room to work.
+struct TrackBuf {
+    l: [f32; MAX_CHUNK_FRAMES],
+    r: [f32; MAX_CHUNK_FRAMES],
+    sf_l: [f32; MAX_CHUNK_FRAMES],
+    sf_r: [f32; MAX_CHUNK_FRAMES],
+}
+
+impl TrackBuf {
+    const EMPTY: Self = Self {
+        l: [0.0; MAX_CHUNK_FRAMES],
+        r: [0.0; MAX_CHUNK_FRAMES],
+        sf_l: [0.0; MAX_CHUNK_FRAMES],
+        sf_r: [0.0; MAX_CHUNK_FRAMES],
+    };
+}
+
+struct SharedBufs(*mut TrackBuf);
+// SAFETY: each job uses the buffer with its own number only.
+unsafe impl Sync for SharedBufs {}
+
+impl SharedBufs {
+    /// # Safety
+    /// `i` must be in bounds and used by one thread at a time.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get(&self, i: usize) -> &mut TrackBuf {
+        unsafe { &mut *self.0.add(i) }
+    }
+}
+
+/// What is needed to render the tracks of one chunk. Tracks do not depend on each other.
+struct ChunkRenderer<'a> {
+    snap: &'a ArrangementSnapshot,
+    slots: SharedSlots,
+    frames: usize,
+    pos: u64,
+    is_playing: bool,
+    tempo_bpm: f64,
+    time_sig: (u16, u16),
+    sample_rate: f32,
+    overlap_fade: f32,
+    monitor_ring: Option<&'a MonitorRing>,
+    monitor_track: Option<TrackId>,
+}
+
+impl ChunkRenderer<'_> {
+    /// Instrument, audio clips and insert effects of one track.
+    fn render(&self, track: &crate::TrackSnapshot, buf: &mut TrackBuf) {
+        buf.l[..self.frames].fill(0.0);
+        buf.r[..self.frames].fill(0.0);
+
+        // 3. Render track instrument (even when stopped so live keyboard plays!).
+        if let Some((inst_id, false, _)) = &track.instrument
+            && let Some(mut slot) = self.slots.take(*inst_id)
+            && let Some(dsp) = slot.dsp()
+        {
+            match dsp {
+                DeviceDsp::Synth(s) => {
+                    s.process(&mut buf.l[..self.frames], &mut buf.r[..self.frames]);
+                }
+                DeviceDsp::Drums(d) => {
+                    d.process(&mut buf.l[..self.frames], &mut buf.r[..self.frames]);
+                }
+                DeviceDsp::SoundFont(sf) => {
+                    sf.synth.render(&mut buf.sf_l[..self.frames], &mut buf.sf_r[..self.frames]);
+                    for i in 0..self.frames {
+                        let g = sf.gain_smooth.next();
+                        buf.l[i] += buf.sf_l[i] * g;
+                        buf.r[i] += buf.sf_r[i] * g;
+                    }
+                }
+                DeviceDsp::External(ext) => {
+                    ext.set_time_signature(self.time_sig.0, self.time_sig.1);
+                    ext.process(
+                        &mut buf.l[..self.frames],
+                        &mut buf.r[..self.frames],
+                        self.is_playing,
+                        self.pos,
+                        self.tempo_bpm,
+                    );
+                    silence_non_finite(&mut buf.l[..self.frames], &mut buf.r[..self.frames]);
+                }
+                DeviceDsp::Effect(_) => {}
+            }
+        }
+
+        // 4. Render audio clips when playing.
+        if self.is_playing && track.audible {
+            let block_end = self.pos + self.frames as u64;
+            let fade_len = self.overlap_fade;
+            for clip in &track.audio_clips {
+                if clip.start_sample >= block_end {
+                    break;
+                }
+                if clip.end_sample <= self.pos {
+                    continue;
+                }
+                let buf_len = clip.buffer.len();
+                let clip_len_f = clip.end_sample.saturating_sub(clip.start_sample) as f32;
+                let has_fade = clip.fade_in_samples > 0.0 || clip.fade_out_samples > 0.0;
+                let has_clip_gain = clip.gain_db != 0.0 || clip.clip_gain_lane.is_some();
+                let has_clip_pan = clip.clip_pan_lane.is_some();
+                let (cg_start, cg_step, cpl_start, cpl_step, cpr_start, cpr_step, start_i) =
+                    if has_clip_gain || has_clip_pan {
+                        let s0 = self.pos.max(clip.start_sample);
+                        let s1 = block_end.min(clip.end_sample);
+                        let start_i = s0.saturating_sub(self.pos) as f32;
+                        let span_f = s1.saturating_sub(s0).max(1) as f32;
+                        let t0 = Tick(
+                            (self.snap
+                                .tempo_map
+                                .samples_to_tick(
+                                    clip.orig_start_sample + (s0 - clip.start_sample),
+                                    self.snap.sample_rate,
+                                )
+                                .0
+                                - clip.orig_start_tick.0)
+                                .max(0),
+                        );
+                        let t1 = Tick(
+                            (self.snap
+                                .tempo_map
+                                .samples_to_tick(
+                                    clip.orig_start_sample + (s1 - clip.start_sample),
+                                    self.snap.sample_rate,
+                                )
+                                .0
+                                - clip.orig_start_tick.0)
+                                .max(0),
+                        );
+                        let (g0, g1) = if has_clip_gain {
+                            let a0 = clip
+                                .clip_gain_lane
+                                .as_ref()
+                                .and_then(|l| l.evaluate(t0))
+                                .unwrap_or(0.0);
+                            let a1 = clip
+                                .clip_gain_lane
+                                .as_ref()
+                                .and_then(|l| l.evaluate(t1))
+                                .unwrap_or(0.0);
+                            (db_to_linear(clip.gain_db + a0), db_to_linear(clip.gain_db + a1))
+                        } else {
+                            (1.0, 1.0)
+                        };
+                        let ((pl0, pr0), (pl1, pr1)) = if let Some(plane) = &clip.clip_pan_lane {
+                            let p0 = plane.evaluate(t0).unwrap_or(0.0).clamp(-1.0, 1.0);
+                            let p1 = plane.evaluate(t1).unwrap_or(0.0).clamp(-1.0, 1.0);
+                            let (l0, r0) = pan_gains(p0);
+                            let (l1, r1) = pan_gains(p1);
+                            (
+                                (l0 * std::f32::consts::SQRT_2, r0 * std::f32::consts::SQRT_2),
+                                (l1 * std::f32::consts::SQRT_2, r1 * std::f32::consts::SQRT_2),
+                            )
+                        } else {
+                            ((1.0, 1.0), (1.0, 1.0))
+                        };
+                        (
+                            g0,
+                            (g1 - g0) / span_f,
+                            pl0,
+                            (pl1 - pl0) / span_f,
+                            pr0,
+                            (pr1 - pr0) / span_f,
+                            start_i,
+                        )
+                    } else {
+                        (1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0)
+                    };
+                let clip_len_samples = clip.end_sample.saturating_sub(clip.start_sample) as usize;
+                for i in 0..self.frames {
+                    let abs_s = self.pos + i as u64;
+                    if abs_s < clip.start_sample || abs_s >= clip.end_sample {
+                        continue;
+                    }
+                    let local_s = (abs_s - clip.start_sample) as usize;
+                    let read_off = if clip.reversed {
+                        clip_len_samples.saturating_sub(1 + local_s)
+                    } else {
+                        local_s
+                    };
+                    let src_idx = clip.source_offset_frames + read_off;
+                    if src_idx >= buf_len {
+                        if clip.reversed {
+                            continue;
+                        }
+                        break;
+                    }
+                    let mut env = if has_fade {
+                        crate::snapshot::clip_fade_gain(
+                            (abs_s - clip.start_sample) as f32,
+                            clip_len_f,
+                            clip.fade_in_samples,
+                            clip.fade_out_samples,
+                            clip.fade_in_curve,
+                            clip.fade_out_curve,
+                        )
+                    } else {
+                        1.0f32
+                    };
+                    if let Some(fade_start) = clip.overlap_fade_start
+                        && abs_s >= fade_start
+                    {
+                        let d = (abs_s - fade_start) as f32;
+                        if d >= fade_len {
+                            break;
+                        }
+                        env *= 1.0 - (d / fade_len);
+                    }
+                    if has_clip_gain || has_clip_pan {
+                        let fi = (i as f32 - start_i).max(0.0);
+                        let cg = cg_start + cg_step * fi;
+                        let cl = cpl_start + cpl_step * fi;
+                        let cr = cpr_start + cpr_step * fi;
+                        buf.l[i] += clip.buffer.left[src_idx] * env * cg * cl;
+                        buf.r[i] += clip.buffer.right[src_idx] * env * cg * cr;
+                    } else {
+                        buf.l[i] += clip.buffer.left[src_idx] * env;
+                        buf.r[i] += clip.buffer.right[src_idx] * env;
+                    }
+                }
+            }
+        }
+
+        // 4b. Route live headphone-safe mic monitor through the armed track's FX chain.
+        if self.monitor_track == Some(track.id)
+            && let Some(mring) = self.monitor_ring
+        {
+            while mring.len() > 2048 {
+                let _ = mring.pop();
+            }
+            let mon_gain = mring.gain_linear();
+            for i in 0..self.frames {
+                if let Some(s) = mring.pop() {
+                    let ms = (s * mon_gain).clamp(-1.0, 1.0);
+                    buf.l[i] += ms;
+                    buf.r[i] += ms;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // 5. Run insert effects chain.
+        for fx in &track.effects {
+            if fx.bypassed {
+                continue;
+            }
+            if let Some(mut slot) = self.slots.take(fx.id)
+                && let Some(dsp) = slot.dsp()
+            {
+                match dsp {
+                    DeviceDsp::Effect(e) => e.process(
+                        &mut buf.l[..self.frames],
+                        &mut buf.r[..self.frames],
+                        self.sample_rate,
+                    ),
+                    DeviceDsp::External(ext) => {
+                        ext.set_time_signature(self.time_sig.0, self.time_sig.1);
+                        ext.process(
+                            &mut buf.l[..self.frames],
+                            &mut buf.r[..self.frames],
+                            self.is_playing,
+                            self.pos,
+                            self.tempo_bpm,
+                        );
+                        silence_non_finite(&mut buf.l[..self.frames], &mut buf.r[..self.frames]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 pub struct AudioEngine {
     sample_rate: u32,
     sample_rate_f: f32,
@@ -289,15 +611,13 @@ pub struct AudioEngine {
     metronome_last_beat: i64,
 
     // Preallocated scratch buffers (zero alloc in process_block)
-    track_buf_l: [f32; MAX_CHUNK_FRAMES],
-    track_buf_r: [f32; MAX_CHUNK_FRAMES],
+    track_bufs: Vec<TrackBuf>,
+    team: Option<crate::Team>,
     mix_buf_l: [f32; MAX_CHUNK_FRAMES],
     /// What the tracks send to each shared effect.
     send_bufs: [[[f32; MAX_CHUNK_FRAMES]; 2]; 2],
     track_meters: Arc<TrackMeters>,
     mix_buf_r: [f32; MAX_CHUNK_FRAMES],
-    sf_tmp_l: [f32; MAX_CHUNK_FRAMES],
-    sf_tmp_r: [f32; MAX_CHUNK_FRAMES],
 
     // Live meter state
     pub last_master_peak_l: f32,
@@ -360,14 +680,12 @@ impl AudioEngine {
             metronome_env: 0.0,
             metronome_freq: 1000.0,
             metronome_last_beat: -1,
-            track_buf_l: [0.0; MAX_CHUNK_FRAMES],
-            track_buf_r: [0.0; MAX_CHUNK_FRAMES],
+            track_bufs: (0..MAX_TRACK_SLOTS).map(|_| TrackBuf::EMPTY).collect(),
+            team: None,
             mix_buf_l: [0.0; MAX_CHUNK_FRAMES],
             send_bufs: [[[0.0; MAX_CHUNK_FRAMES]; 2]; 2],
             track_meters: Arc::new(TrackMeters::new(MAX_TRACK_SLOTS)),
             mix_buf_r: [0.0; MAX_CHUNK_FRAMES],
-            sf_tmp_l: [0.0; MAX_CHUNK_FRAMES],
-            sf_tmp_r: [0.0; MAX_CHUNK_FRAMES],
             last_master_peak_l: 0.0,
             last_master_peak_r: 0.0,
             last_xruns: 0,
@@ -388,6 +706,11 @@ impl AudioEngine {
     }
 
     /// Attach a lock-free reusable monitor ring before moving the engine onto the audio thread.
+    /// Threads that help with heavy songs.
+    pub fn set_team(&mut self, team: crate::Team) {
+        self.team = Some(team);
+    }
+
     pub fn set_midi_inbox(&mut self, inbox: Arc<crate::MidiInbox>) {
         self.midi_inbox = Some(inbox);
     }
@@ -1155,6 +1478,9 @@ impl AudioEngine {
         self.flush_retired();
         self.drain_commands();
         self.play_midi_devices();
+        if let Some(team) = &mut self.team {
+            team.begin(self.last_cpu_load);
+        }
 
         let mut offset = 0usize;
         let mut peak_l = 0.0f32;
@@ -1225,363 +1551,168 @@ impl AudioEngine {
                     .filter(|mr| mr.is_enabled())
                     .and_then(|mr| mr.target_track());
 
-                for track in &snap.tracks {
-                    self.track_buf_l[..frames].fill(0.0);
-                    self.track_buf_r[..frames].fill(0.0);
-
-                    // 1. Trigger scheduled MIDI events falling at exact `cur_pos` (chunk start).
-                    let is_playing = self.is_playing;
-                    let sr_f = self.sample_rate_f;
-                    if is_playing && track.audible
-                        && let Some((inst_id, false, _)) = &track.instrument
-                    {
-                        let idx = track.events.partition_point(|e| e.sample < cur_pos);
-                        for ev in &track.events[idx..] {
-                            if ev.sample > cur_pos {
-                                break;
-                            }
-                            match ev.kind {
-                                ScheduledEventKind::NoteOn { pitch, velocity } => {
-                                    self.dispatch_note_on_to_device(
-                                        track.id,
-                                        *inst_id,
-                                        ev.clip_id,
-                                        ev.note_id,
-                                        pitch,
-                                        velocity,
-                                    );
+                monitor_consumed_on_track =
+                    mon_target_tid.is_some_and(|id| self.monitor_ring.is_some() && snap.tracks.iter().any(|t| t.id == id));
+                for group in snap.tracks.chunks(MAX_TRACK_SLOTS) {
+                    let mut automated = [(None::<f32>, None::<f32>); MAX_TRACK_SLOTS];
+                    for (track, auto) in group.iter().zip(&mut automated) {
+                        // 1. Trigger scheduled MIDI events falling at exact `cur_pos` (chunk start).
+                        let is_playing = self.is_playing;
+                        if is_playing && track.audible
+                            && let Some((inst_id, false, _)) = &track.instrument
+                        {
+                            let idx = track.events.partition_point(|e| e.sample < cur_pos);
+                            for ev in &track.events[idx..] {
+                                if ev.sample > cur_pos {
+                                    break;
                                 }
-                                ScheduledEventKind::NoteOff { pitch } => {
-                                    self.dispatch_note_off_to_device(*inst_id, pitch);
-                                    if let Some(nid) = ev.note_id {
-                                        for a in &mut self.active_notes {
-                                            if a.in_use
-                                                && a.track_id == track.id
-                                                && a.clip_id == ev.clip_id
-                                                && a.note_id == nid
-                                            {
-                                                a.in_use = false;
+                                match ev.kind {
+                                    ScheduledEventKind::NoteOn { pitch, velocity } => {
+                                        self.dispatch_note_on_to_device(
+                                            track.id,
+                                            *inst_id,
+                                            ev.clip_id,
+                                            ev.note_id,
+                                            pitch,
+                                            velocity,
+                                        );
+                                    }
+                                    ScheduledEventKind::NoteOff { pitch } => {
+                                        self.dispatch_note_off_to_device(*inst_id, pitch);
+                                        if let Some(nid) = ev.note_id {
+                                            for a in &mut self.active_notes {
+                                                if a.in_use
+                                                    && a.track_id == track.id
+                                                    && a.clip_id == ev.clip_id
+                                                    && a.note_id == nid
+                                                {
+                                                    a.in_use = false;
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                ScheduledEventKind::PitchBend { value } => {
-                                    self.dispatch_pitch_bend_to_device(*inst_id, value);
+                                    ScheduledEventKind::PitchBend { value } => {
+                                        self.dispatch_pitch_bend_to_device(*inst_id, value);
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // 2. Apply automation at chunk tick (smoothed seamlessly by SmoothedParam).
-                    // Capture TrackGain/TrackPan so step 6 applies automated values instead of overwriting them.
-                    let mut auto_gain_db: Option<f32> = None;
-                    let mut auto_pan: Option<f32> = None;
-                    if is_playing {
-                        for lane in &track.automation {
-                            if let Some(val) = lane.evaluate(tick_now) {
-                                match lane.target {
-                                    ParamId::TrackGain(tid) if tid == track.id => {
-                                        auto_gain_db = Some(match lane.mode {
-                                            AutomationMode::Absolute => val,
-                                            AutomationMode::Relative => track.gain_db + val,
-                                        });
-                                    }
-                                    ParamId::TrackPan(tid) if tid == track.id => {
-                                        auto_pan = Some(
-                                            match lane.mode {
+                        // 2. Apply automation at chunk tick (smoothed seamlessly by SmoothedParam).
+                        // Capture TrackGain/TrackPan so step 6 applies automated values instead of overwriting them.
+                        let mut auto_gain_db: Option<f32> = None;
+                        let mut auto_pan: Option<f32> = None;
+                        if is_playing {
+                            for lane in &track.automation {
+                                if let Some(val) = lane.evaluate(tick_now) {
+                                    match lane.target {
+                                        ParamId::TrackGain(tid) if tid == track.id => {
+                                            auto_gain_db = Some(match lane.mode {
                                                 AutomationMode::Absolute => val,
-                                                AutomationMode::Relative => track.pan + val,
-                                            }
-                                            .clamp(-1.0, 1.0),
-                                        );
+                                                AutomationMode::Relative => track.gain_db + val,
+                                            });
+                                        }
+                                        ParamId::TrackPan(tid) if tid == track.id => {
+                                            auto_pan = Some(
+                                                match lane.mode {
+                                                    AutomationMode::Absolute => val,
+                                                    AutomationMode::Relative => track.pan + val,
+                                                }
+                                                .clamp(-1.0, 1.0),
+                                            );
+                                        }
+                                        _ => self.apply_param_rt(lane.target.clone(), val),
                                     }
-                                    _ => self.apply_param_rt(lane.target.clone(), val),
                                 }
                             }
                         }
+
+                        *auto = (auto_gain_db, auto_pan);
                     }
 
-                    // 3. Render track instrument (even when stopped so live keyboard plays!).
-                    if let Some((inst_id, false, _)) = &track.instrument
-                        && let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(*inst_id))
-                        && let Some(dsp) = &mut slot.dsp
-                    {
-                        match dsp {
-                            DeviceDsp::Synth(s) => {
-                                s.process(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
-                            }
-                            DeviceDsp::Drums(d) => {
-                                d.process(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
-                            }
-                            DeviceDsp::SoundFont(sf) => {
-                                sf.synth.render(&mut self.sf_tmp_l[..frames], &mut self.sf_tmp_r[..frames]);
-                                for i in 0..frames {
-                                    let g = sf.gain_smooth.next();
-                                    self.track_buf_l[i] += self.sf_tmp_l[i] * g;
-                                    self.track_buf_r[i] += self.sf_tmp_r[i] * g;
-                                }
-                            }
-                            DeviceDsp::External(ext) => {
-                                ext.set_time_signature(sig_num, sig_den);
-                                ext.process(
-                                    &mut self.track_buf_l[..frames],
-                                    &mut self.track_buf_r[..frames],
-                                    is_playing,
-                                    cur_pos,
-                                    tempo_bpm,
-                                );
-                                silence_non_finite(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
-                            }
-                            DeviceDsp::Effect(_) => {}
-                        }
-                    }
-
-                    // 4. Render audio clips when playing.
-                    if is_playing && track.audible {
-                        let block_end = cur_pos + frames as u64;
-                        let fade_len = self.overlap_fade_samples;
-                        for clip in &track.audio_clips {
-                            if clip.start_sample >= block_end {
-                                break;
-                            }
-                            if clip.end_sample <= cur_pos {
-                                continue;
-                            }
-                            let buf_len = clip.buffer.len();
-                            let clip_len_f = clip.end_sample.saturating_sub(clip.start_sample) as f32;
-                            let has_fade = clip.fade_in_samples > 0.0 || clip.fade_out_samples > 0.0;
-                            let has_clip_gain = clip.gain_db != 0.0 || clip.clip_gain_lane.is_some();
-                            let has_clip_pan = clip.clip_pan_lane.is_some();
-                            let (cg_start, cg_step, cpl_start, cpl_step, cpr_start, cpr_step, start_i) =
-                                if has_clip_gain || has_clip_pan {
-                                    let s0 = cur_pos.max(clip.start_sample);
-                                    let s1 = block_end.min(clip.end_sample);
-                                    let start_i = s0.saturating_sub(cur_pos) as f32;
-                                    let span_f = s1.saturating_sub(s0).max(1) as f32;
-                                    let t0 = Tick(
-                                        (snap
-                                            .tempo_map
-                                            .samples_to_tick(
-                                                clip.orig_start_sample + (s0 - clip.start_sample),
-                                                snap.sample_rate,
-                                            )
-                                            .0
-                                            - clip.orig_start_tick.0)
-                                            .max(0),
-                                    );
-                                    let t1 = Tick(
-                                        (snap
-                                            .tempo_map
-                                            .samples_to_tick(
-                                                clip.orig_start_sample + (s1 - clip.start_sample),
-                                                snap.sample_rate,
-                                            )
-                                            .0
-                                            - clip.orig_start_tick.0)
-                                            .max(0),
-                                    );
-                                    let (g0, g1) = if has_clip_gain {
-                                        let a0 = clip
-                                            .clip_gain_lane
-                                            .as_ref()
-                                            .and_then(|l| l.evaluate(t0))
-                                            .unwrap_or(0.0);
-                                        let a1 = clip
-                                            .clip_gain_lane
-                                            .as_ref()
-                                            .and_then(|l| l.evaluate(t1))
-                                            .unwrap_or(0.0);
-                                        (db_to_linear(clip.gain_db + a0), db_to_linear(clip.gain_db + a1))
-                                    } else {
-                                        (1.0, 1.0)
-                                    };
-                                    let ((pl0, pr0), (pl1, pr1)) = if let Some(plane) = &clip.clip_pan_lane {
-                                        let p0 = plane.evaluate(t0).unwrap_or(0.0).clamp(-1.0, 1.0);
-                                        let p1 = plane.evaluate(t1).unwrap_or(0.0).clamp(-1.0, 1.0);
-                                        let (l0, r0) = pan_gains(p0);
-                                        let (l1, r1) = pan_gains(p1);
-                                        (
-                                            (l0 * std::f32::consts::SQRT_2, r0 * std::f32::consts::SQRT_2),
-                                            (l1 * std::f32::consts::SQRT_2, r1 * std::f32::consts::SQRT_2),
-                                        )
-                                    } else {
-                                        ((1.0, 1.0), (1.0, 1.0))
-                                    };
-                                    (
-                                        g0,
-                                        (g1 - g0) / span_f,
-                                        pl0,
-                                        (pl1 - pl0) / span_f,
-                                        pr0,
-                                        (pr1 - pr0) / span_f,
-                                        start_i,
-                                    )
-                                } else {
-                                    (1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0)
-                                };
-                            let clip_len_samples = clip.end_sample.saturating_sub(clip.start_sample) as usize;
-                            for i in 0..frames {
-                                let abs_s = cur_pos + i as u64;
-                                if abs_s < clip.start_sample || abs_s >= clip.end_sample {
-                                    continue;
-                                }
-                                let local_s = (abs_s - clip.start_sample) as usize;
-                                let read_off = if clip.reversed {
-                                    clip_len_samples.saturating_sub(1 + local_s)
-                                } else {
-                                    local_s
-                                };
-                                let src_idx = clip.source_offset_frames + read_off;
-                                if src_idx >= buf_len {
-                                    if clip.reversed {
-                                        continue;
-                                    }
-                                    break;
-                                }
-                                let mut env = if has_fade {
-                                    crate::snapshot::clip_fade_gain(
-                                        (abs_s - clip.start_sample) as f32,
-                                        clip_len_f,
-                                        clip.fade_in_samples,
-                                        clip.fade_out_samples,
-                                        clip.fade_in_curve,
-                                        clip.fade_out_curve,
-                                    )
-                                } else {
-                                    1.0f32
-                                };
-                                if let Some(fade_start) = clip.overlap_fade_start
-                                    && abs_s >= fade_start
-                                {
-                                    let d = (abs_s - fade_start) as f32;
-                                    if d >= fade_len {
-                                        break;
-                                    }
-                                    env *= 1.0 - (d / fade_len);
-                                }
-                                if has_clip_gain || has_clip_pan {
-                                    let fi = (i as f32 - start_i).max(0.0);
-                                    let cg = cg_start + cg_step * fi;
-                                    let cl = cpl_start + cpl_step * fi;
-                                    let cr = cpr_start + cpr_step * fi;
-                                    self.track_buf_l[i] += clip.buffer.left[src_idx] * env * cg * cl;
-                                    self.track_buf_r[i] += clip.buffer.right[src_idx] * env * cg * cr;
-                                } else {
-                                    self.track_buf_l[i] += clip.buffer.left[src_idx] * env;
-                                    self.track_buf_r[i] += clip.buffer.right[src_idx] * env;
-                                }
-                            }
-                        }
-                    }
-
-                    // 4b. Route live headphone-safe mic monitor through the armed track's FX chain.
-                    if mon_target_tid == Some(track.id)
-                        && let Some(mring) = &self.monitor_ring
-                    {
-                        monitor_consumed_on_track = true;
-                        while mring.len() > 2048 {
-                            let _ = mring.pop();
-                        }
-                        let mon_gain = mring.gain_linear();
-                        for i in 0..frames {
-                            if let Some(s) = mring.pop() {
-                                let ms = (s * mon_gain).clamp(-1.0, 1.0);
-                                self.track_buf_l[i] += ms;
-                                self.track_buf_r[i] += ms;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-
-                    // 5. Run insert effects chain.
-                    for fx in &track.effects {
-                        if fx.bypassed {
-                            continue;
-                        }
-                        if let Some(slot) = self.device_slots.iter_mut().find(|s| s.device_id == Some(fx.id))
-                            && let Some(dsp) = &mut slot.dsp
-                        {
-                            match dsp {
-                                DeviceDsp::Effect(e) => e.process(
-                                    &mut self.track_buf_l[..frames],
-                                    &mut self.track_buf_r[..frames],
-                                    sr_f,
-                                ),
-                                DeviceDsp::External(ext) => {
-                                    ext.set_time_signature(sig_num, sig_den);
-                                    ext.process(
-                                        &mut self.track_buf_l[..frames],
-                                        &mut self.track_buf_r[..frames],
-                                        is_playing,
-                                        cur_pos,
-                                        tempo_bpm,
-                                    );
-                                    silence_non_finite(&mut self.track_buf_l[..frames], &mut self.track_buf_r[..frames]);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-
-                    // 6. Apply channel gain/pan smoothing (respecting automation), mute/solo, and PDC delay compensation.
-                    let pdc = track.pdc_delay_samples.min(MAX_PDC_FRAMES - 1);
-                    let audible = track.audible;
-                    let target_gain = if audible {
-                        db_to_linear(auto_gain_db.unwrap_or(track.gain_db))
-                    } else {
-                        0.0
+                    // 3 to 5. Render the tracks, side by side if there are helpers.
+                    let renderer = ChunkRenderer {
+                        snap,
+                        slots: SharedSlots { first: self.device_slots.as_mut_ptr(), len: self.device_slots.len() },
+                        frames,
+                        pos: cur_pos,
+                        is_playing: self.is_playing,
+                        tempo_bpm,
+                        time_sig: (sig_num, sig_den),
+                        sample_rate: self.sample_rate_f,
+                        overlap_fade: self.overlap_fade_samples,
+                        monitor_ring: self.monitor_ring.as_deref(),
+                        monitor_track: mon_target_tid,
                     };
-                    let target_pan = auto_pan.unwrap_or(track.pan);
-                    if let Some((slot, rt)) =
-                        self.track_rt.iter_mut().enumerate().find(|(_, r)| r.track_id == Some(track.id))
-                    {
-                        let g_tgt = if !audible {
+                    let bufs = SharedBufs(self.track_bufs.as_mut_ptr());
+                    // SAFETY: a group has at most as many tracks as there are buffers, and every job has its own number.
+                    let job = |i: usize| renderer.render(&group[i], unsafe { bufs.get(i) });
+                    match &mut self.team {
+                        Some(team) => team.run(group.len(), &job),
+                        None => (0..group.len()).for_each(job),
+                    }
+
+                    // Mixed in the order of the tracks, so the sum is the same however they were rendered.
+                    for ((track, buf), (auto_gain_db, auto_pan)) in group.iter().zip(&self.track_bufs).zip(automated) {
+                        // 6. Apply channel gain/pan smoothing (respecting automation), mute/solo, and PDC delay compensation.
+                        let pdc = track.pdc_delay_samples.min(MAX_PDC_FRAMES - 1);
+                        let audible = track.audible;
+                        let target_gain = if audible {
+                            db_to_linear(auto_gain_db.unwrap_or(track.gain_db))
+                        } else {
                             0.0
-                        } else if let Some(ag) = auto_gain_db {
-                            db_to_linear(ag)
-                        } else {
-                            rt.live_gain_override.unwrap_or(target_gain)
                         };
-                        let p_tgt = if let Some(ap) = auto_pan {
-                            ap
-                        } else {
-                            rt.live_pan_override.unwrap_or(target_pan)
-                        };
-                        rt.gain_smooth.set_target(g_tgt * track.group_gain);
-                        rt.pan_smooth.set_target(p_tgt);
-                        for (s, amount) in rt.send_smooth.iter_mut().zip(track.sends) {
-                            s.set_target(amount);
-                        }
-                        let mut tp_l = 0.0f32;
-                        let mut tp_r = 0.0f32;
-                        for i in 0..frames {
-                            let g = rt.gain_smooth.next();
-                            let (pl, pr) = pan_gains(rt.pan_smooth.next());
-                            let mut sl = self.track_buf_l[i] * g * pl * std::f32::consts::SQRT_2;
-                            let mut sr = self.track_buf_r[i] * g * pr * std::f32::consts::SQRT_2;
-                            if pdc > 0 {
-                                let w = rt.pdc_write;
-                                let r_idx = (w + MAX_PDC_FRAMES - pdc) % MAX_PDC_FRAMES;
-                                let dl = rt.pdc_l[r_idx];
-                                let dr = rt.pdc_r[r_idx];
-                                rt.pdc_l[w] = sl;
-                                rt.pdc_r[w] = sr;
-                                rt.pdc_write = (w + 1) % MAX_PDC_FRAMES;
-                                sl = dl;
-                                sr = dr;
+                        let target_pan = auto_pan.unwrap_or(track.pan);
+                        if let Some((slot, rt)) =
+                            self.track_rt.iter_mut().enumerate().find(|(_, r)| r.track_id == Some(track.id))
+                        {
+                            let g_tgt = if !audible {
+                                0.0
+                            } else if let Some(ag) = auto_gain_db {
+                                db_to_linear(ag)
+                            } else {
+                                rt.live_gain_override.unwrap_or(target_gain)
+                            };
+                            let p_tgt = if let Some(ap) = auto_pan {
+                                ap
+                            } else {
+                                rt.live_pan_override.unwrap_or(target_pan)
+                            };
+                            rt.gain_smooth.set_target(g_tgt * track.group_gain);
+                            rt.pan_smooth.set_target(p_tgt);
+                            for (s, amount) in rt.send_smooth.iter_mut().zip(track.sends) {
+                                s.set_target(amount);
                             }
-                            tp_l = tp_l.max(sl.abs());
-                            tp_r = tp_r.max(sr.abs());
-                            self.mix_buf_l[i] += sl;
-                            self.mix_buf_r[i] += sr;
-                            for (buf, s) in self.send_bufs.iter_mut().zip(&mut rt.send_smooth) {
-                                let amount = s.next();
-                                buf[0][i] += sl * amount;
-                                buf[1][i] += sr * amount;
+                            let mut tp_l = 0.0f32;
+                            let mut tp_r = 0.0f32;
+                            for i in 0..frames {
+                                let g = rt.gain_smooth.next();
+                                let (pl, pr) = pan_gains(rt.pan_smooth.next());
+                                let mut sl = buf.l[i] * g * pl * std::f32::consts::SQRT_2;
+                                let mut sr = buf.r[i] * g * pr * std::f32::consts::SQRT_2;
+                                if pdc > 0 {
+                                    let w = rt.pdc_write;
+                                    let r_idx = (w + MAX_PDC_FRAMES - pdc) % MAX_PDC_FRAMES;
+                                    let dl = rt.pdc_l[r_idx];
+                                    let dr = rt.pdc_r[r_idx];
+                                    rt.pdc_l[w] = sl;
+                                    rt.pdc_r[w] = sr;
+                                    rt.pdc_write = (w + 1) % MAX_PDC_FRAMES;
+                                    sl = dl;
+                                    sr = dr;
+                                }
+                                tp_l = tp_l.max(sl.abs());
+                                tp_r = tp_r.max(sr.abs());
+                                self.mix_buf_l[i] += sl;
+                                self.mix_buf_r[i] += sr;
+                                for (buf, s) in self.send_bufs.iter_mut().zip(&mut rt.send_smooth) {
+                                    let amount = s.next();
+                                    buf[0][i] += sl * amount;
+                                    buf[1][i] += sr * amount;
+                                }
                             }
+                            self.track_meters.note(slot, track.id, tp_l.max(tp_r));
                         }
-                        self.track_meters.note(slot, track.id, tp_l.max(tp_r));
                     }
                 }
 
@@ -1734,6 +1865,9 @@ impl AudioEngine {
             offset += frames;
         }
 
+        if let Some(team) = &mut self.team {
+            team.end();
+        }
         self.last_master_peak_l = peak_l;
         self.last_master_peak_r = peak_r;
 
@@ -1746,6 +1880,7 @@ impl AudioEngine {
                 lufs: self.loudness.integrated(),
                 lufs_now: self.loudness.momentary(),
                 true_peak: self.loudness.true_peak(),
+                helpers: self.team.as_ref().map_or(0, crate::Team::helping),
                 cpu_load: self.last_cpu_load,
                 xruns: self.last_xruns,
             });
@@ -1885,6 +2020,48 @@ mod tests {
         let mut r = vec![0.0f32; 26_000];
         eng.process_planar(&mut l, &mut r);
         assert_eq!(eng.playhead_samples(), 2_000, "playhead must wrap cleanly at loop end");
+    }
+
+    #[test]
+    fn helpers_do_not_change_the_sound() {
+        let mut project = Project::new_starter();
+        // Enough tracks to keep everyone busy, with effects that remember the past.
+        let mut ids = project.next_id_gen();
+        for n in 0..3 {
+            let mut more = project.tracks[..3.min(project.tracks.len())].to_vec();
+            for t in &mut more {
+                t.id = ids.track();
+                t.strip.gain_db = -3.0 * n as f32;
+                if let Some(d) = &mut t.instrument {
+                    d.id = ids.device();
+                }
+                t.strip.effects = vec![daw_core::Device {
+                    id: ids.device(),
+                    kind: DeviceKind::BuiltinEffect(daw_core::EffectParams::default_reverb()),
+                    bypassed: false,
+                }];
+            }
+            project.tracks.append(&mut more);
+        }
+        let snap = Arc::new(ArrangementSnapshot::compile(&project, 48_000, &HashMap::new(), &HashMap::new()));
+        let render = |helpers: usize| {
+            let mut eng = AudioEngine::new(48_000, Arc::new(AtomicBool::new(false)), None, None, None);
+            if helpers > 0 {
+                eng.set_team(crate::Team::new(helpers, true, || true));
+            }
+            eng.set_snapshot_direct(snap.clone());
+            eng.set_playing(true);
+            let (mut l, mut r) = (vec![0.0f32; 96_000], vec![0.0f32; 96_000]);
+            for (a, b) in l.chunks_mut(200).zip(r.chunks_mut(200)) {
+                eng.process_planar(a, b);
+            }
+            l.iter().chain(&r).map(|x| x.to_bits()).collect::<Vec<_>>()
+        };
+        let alone = render(0);
+        assert!(alone.iter().any(|x| f32::from_bits(*x).abs() > 0.01));
+        for _ in 0..3 {
+            assert!(render(4) == alone, "helpers changed the sound");
+        }
     }
 
     #[test]

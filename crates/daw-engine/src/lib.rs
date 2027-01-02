@@ -10,6 +10,7 @@ pub mod smoothing;
 pub mod loudness;
 pub mod midi_inbox;
 pub mod snapshot;
+pub mod team;
 pub mod vocal_tune;
 
 pub use loudness::{LoudnessMeter, SILENCE_LUFS};
@@ -22,3 +23,4 @@ pub use engine::*;
 pub use messages::*;
 pub use smoothing::*;
 pub use snapshot::*;
+pub use team::Team;

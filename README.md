@@ -6,7 +6,7 @@
 
 A free music-making app (DAW) for Linux, written in Rust — **formerly Takt DAW**. It gives you a dark, single-window studio inspired by Logic Pro. Open it and press **Space** to hear the demo song right away.
 
-## What's new (v2.9.0-rc.14)
+## What's new (v3.0.0)
 
 - **Safer audio export with progress and Cancel:** Exporting now shows a progress card with estimated time left and a **Cancel** button. If you cancel or something goes wrong, your earlier file is never damaged.
 - **More audio import formats:** You can now import **WAV**, **FLAC**, **MP3**, **M4A/AAC**, and **OGG** files.
@@ -15,6 +15,9 @@ A free music-making app (DAW) for Linux, written in Rust — **formerly Takt DAW
 - **Share songs that play everywhere:** **File > Save Copy for Sharing** adds a recording of every track that uses plugins. People without those plugins hear the song as you made it.
 - **Freeze:** Play a heavy track from a recording of itself to save processing power. Editing the track unfreezes it.
 - **SoundFont drum kits play as drums:** SoundFont (`.sf2`) drum kits in bank 128 now trigger drum sounds instead of piano notes.
+- **Mixer:** See every track side by side, with groups, shared reverb and delay, and a level meter for each track.
+- **Starting points:** Begin with a beat that already plays, a voice recording or an empty song instead of a blank page.
+- **Uses your processor:** Heavy songs and exports are spread over several cores, and the app tells you when the computer cannot keep up.
 - **Takes:** Record a part several times in a loop, then pick the best take for each moment.
 - **Loudness meter:** Shows how loud your song is next to Spotify and YouTube, in LUFS and in plain words.
 - **MIDI keyboards:** Plug in a MIDI keyboard or controller and play the selected track right away, with velocity, sustain pedal and pitch bend.

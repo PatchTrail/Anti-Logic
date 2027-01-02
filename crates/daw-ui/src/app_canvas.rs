@@ -1270,6 +1270,7 @@ impl TaktApp {
                         self.peak_r = t.master_peak_r.max(self.peak_r * 0.85);
                         (self.lufs, self.lufs_now, self.true_peak) = (t.lufs, t.lufs_now, t.true_peak);
                         self.cpu_load = t.cpu_load;
+                        self.audio_helpers = t.helpers;
                         self.xruns = t.xruns;
                     } else {
                         self.peak_l *= 0.85;
@@ -1283,15 +1284,21 @@ impl TaktApp {
                     }
                     let info = a.info();
                     self.status_line = format!(
-                        "{} {}kHz/{}f · {} p{}",
+                        "{} {} kHz · buffer {}",
                         info.host_name,
                         info.sample_rate / 1000,
                         info.requested_buffer,
-                        info.rt_policy,
-                        info.rt_priority
                     );
                 }
                 self.poll_midi_inputs();
+                if let Some(n) = self.dropouts.check(self.xruns, self.playing, Instant::now()) {
+                    let what = if self.app_config.buffer_size < 512 {
+                        "choose a larger Buffer Size in Prefs > Audio & Theme"
+                    } else {
+                        "close other programs, or freeze tracks with many effects"
+                    };
+                    self.notice = format!("The sound crackled {n} times: your computer could not keep up. To fix it, {what}.");
+                }
                 // Pump main-thread callbacks, timers, throttled POSIX FDs, and X11 wrapper chrome.
                 let mut need_save = false;
                 let mut show_controls = false;

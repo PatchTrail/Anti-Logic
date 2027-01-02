@@ -88,6 +88,10 @@ Anti-Logic includes noise removal powered by DeepFilterNet. It runs on your proc
 - **Hear Before / Hear After:** Your original recording is kept inside the project. Click **`Hear Before`** or **`Hear After`** to compare them and pick the one you like. Switching switches every clip on that track that uses that recording.
 - **Add Vocal Polish:** Click **`Add Vocal Polish`** in **`Instrument & FX`** to add a low-cut filter (80 Hz), EQ, and compressor to the track. They are ordinary effects, so you can adjust or remove them anytime.
 
+### Start a New Project
+
+**`File ▾`** offers four starting points: a **Blank Project**, a **Beat** (drums, bass and chords that already play), a **Voice Recording** (two voice tracks with the mic bar open) and a **Song** (empty drum, bass, keys and voice tracks).
+
 ### Takes: Record Several Times, Keep the Best Parts
 
 Turn on **Cycle** over the part you want to sing or play, arm the mic and press record. Every round of the loop becomes its own **take**. Recording again over an earlier recording does the same.
@@ -96,6 +100,15 @@ Turn on **Cycle** over the part you want to sing or play, arm the mic and press 
 2. To mix them, put the playhead where you want to change, press **`S`** to cut, click a piece and choose its take. The joins are smoothed by themselves.
 
 All takes stay in the project, so you can change your mind later.
+
+### Crackling Sound
+
+Crackles and short gaps usually mean that the computer could not calculate the sound in time. The level meters do not show this, so Anti-Logic tells you when it happens. The number after the **CPU** percentage counts these dropouts.
+
+- Choose a larger **Buffer Size** in **`Prefs` > `Audio & Theme`** and restart the app. 512 is a good start; smaller values are only useful for playing live.
+- **Freeze** tracks with many effects.
+
+Heavy songs are spread over several processor cores by themselves, and exports use them too.
 
 ### Loudness Meter
 
@@ -251,6 +264,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/track/load_fxp` | `track_id`, `fxp_path` (required) | `ok`, `track_id`, `bytes`, `restored` | Loads a Surge XT `.fxp` patch (`sub3` chunk) into a Surge XT track. |
 | `POST /v1/track/vocal_polish` | `track_id` (required) | `ok` | Adds low-cut filter, EQ, and compressor. Returns `409` if locked or missing. |
 | `POST /v1/group/mix` | `group` (name, required); opt: `gain_db` (`-48..6`), `muted` | `ok`, `group`, `gain_db`, `muted` | Volume and mute of a track group. |
+| `POST /v1/screenshot` | `output_path` (`.png`) | `output_path`, `width`, `height` | Saves a picture of the Anti-Logic window, and nothing else on the screen. |
 | `GET /v1/mic`, `POST /v1/mic` | opt: `armed`, `device` | `armed`, `connected`, `recording`, `device`, `devices`, `level` | Arms the microphone and picks the device. Record with `/v1/transport` `record`. |
 | `GET /v1/midi`, `POST /v1/midi` | opt: `enabled` | `ok`, `enabled`, `devices` | Shows connected MIDI devices, and turns MIDI input on or off. |
 | `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences. |
@@ -271,7 +285,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/redo` | — | `ok`, `project` | Redoes the last undone edit. |
 | `POST /v1/project/save` | opt: `path` | `ok`, `path` | Saves the project as `.alo` (uses current path if omitted). |
 | `POST /v1/project/open` | `path` (required); opt: `discard_changes` | `ok`, `project` | Returns `409` if unsaved changes exist and `discard_changes` is not `true`. |
-| `POST /v1/project/new` | opt: `discard_changes` | `ok`, `project` | Starts a blank project. Returns `409` if unsaved changes exist and `discard_changes` is not `true`. |
+| `POST /v1/project/new` | opt: `template` (`blank`, `beat`, `vocals`, `song`), `discard_changes` | `ok`, `project` | Starts a new project. Returns `409` if unsaved changes exist and `discard_changes` is not `true`. |
 | `POST /v1/bounce` | `output_path` (required); opt: `stems` (bool, default `false`), `async` (bool, default `false`) | `async: true`: `ok`, `started`, `output_path`. Mixdown: `ok`, `output_path`, `frames`, `sample_rate`, `duration_s`, `peak_db`, `rms_db`. Stems: `ok`, `output_path`, `stem_files` | Waits for export to finish unless `async: true`. Returns `409` if an export is already running. |
 | `GET /v1/export` | — | Running: `running`, `output_path`, `percent`, `eta_s`, `last`. Idle: `running`, `last` | Checks background export progress and last export result. |
 | `POST /v1/export/cancel` | — | `ok`, `was_running` | Cancels the running export without damaging any earlier file. |

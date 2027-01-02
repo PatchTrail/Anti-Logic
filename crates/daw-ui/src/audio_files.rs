@@ -457,6 +457,8 @@ pub fn bounce_project_to_wav(
     let latency_frames = snap.max_latency_samples;
 
     let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
+    let helpers = std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2)).min(6);
+    engine.set_team(daw_engine::Team::new(helpers, true, || true));
     engine.set_snapshot_direct(snap.clone());
 
     for (dev_id, payload) in ext_payloads {
