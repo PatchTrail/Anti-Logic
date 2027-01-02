@@ -10,6 +10,8 @@ use std::f32::consts::TAU;
 
 const ANALYSIS_WIN: usize = 1024;
 const DECIM_WIN: usize = ANALYSIS_WIN / 2;
+/// Average delay of the two overlapping grains: what the shifted voice lags behind the input.
+pub const PITCH_CORRECT_LATENCY: usize = 4 + GRAIN_LEN as usize / 2;
 const ANALYSIS_HOP: usize = 512;
 const RING_CAP: usize = 4096;
 const GRAIN_LEN: f32 = 1024.0;
@@ -29,46 +31,59 @@ pub struct YinPitchDetector {
     diff: Vec<f32>,
     cmnd: Vec<f32>,
     max_lag: usize,
+    /// 2 at 44.1/48 kHz, 4 at 88.2/96 kHz…: keeps the analysed time span, and so the lowest note, the same.
+    decimation: usize,
     threshold: f32,
 }
 
 impl YinPitchDetector {
     pub fn new(sample_rate: f32) -> Self {
-        let eff_sr = sample_rate * 0.5;
+        let decimation = decimation_for(sample_rate);
+        let eff_sr = sample_rate / decimation as f32;
         let max_lag = ((eff_sr / MIN_HZ).ceil() as usize).clamp(32, DECIM_WIN - 4);
         Self {
             decim: vec![0.0; DECIM_WIN],
             diff: vec![0.0; max_lag + 2],
             cmnd: vec![0.0; max_lag + 2],
             max_lag,
+            decimation,
             threshold: 0.16,
         }
     }
 }
 
+fn decimation_for(sample_rate: f32) -> usize {
+    ((sample_rate / 48_000.0).round() as usize).clamp(1, 4) * 2
+}
+
 impl PitchDetector for YinPitchDetector {
     fn detect_hz(&mut self, ring: &[f32], write_idx: usize, sample_rate: f32) -> Option<f32> {
         let cap = ring.len();
-        let win = ANALYSIS_WIN.min(cap / 2) & !1;
-        let dwin = win / 2;
+        let dec = self.decimation;
+        let dwin = DECIM_WIN.min(cap / 2 / dec);
+        let win = dwin * dec;
         if dwin < 32 {
             return None;
         }
-        let eff_sr = sample_rate * 0.5;
+        let eff_sr = sample_rate / dec as f32;
         let min_lag = ((eff_sr / MAX_HZ).floor() as usize).max(2);
         let max_lag = self.max_lag.min(dwin - 4);
         if max_lag <= min_lag + 2 {
             return None;
         }
 
-        // Copy latest `win` samples into a contiguous 2x-decimated buffer (2-tap anti-alias avg)
+        // Copy latest `win` samples into a contiguous decimated buffer (box-average anti-alias)
         // and measure energy in a single pass with zero modulo inside the inner YIN loop.
         let base = (write_idx + cap - win) % cap;
         let mut energy = 0.0f32;
         for i in 0..dwin {
-            let idx0 = (base + i * 2) % cap;
-            let idx1 = if idx0 + 1 < cap { idx0 + 1 } else { 0 };
-            let s = 0.5 * (ring[idx0] + ring[idx1]);
+            let mut idx = (base + i * dec) % cap;
+            let mut s = 0.0;
+            for _ in 0..dec {
+                s += ring[idx];
+                idx = if idx + 1 < cap { idx + 1 } else { 0 };
+            }
+            let s = s / dec as f32;
             self.decim[i] = s;
             energy += s * s;
         }
@@ -183,6 +198,7 @@ pub struct PitchCorrectDsp {
     buf_l: Vec<f32>,
     buf_r: Vec<f32>,
     write_idx: usize,
+    mono_idx: usize,
     hop_counter: usize,
     phase: f32,
     cur_ratio: f32,
@@ -197,10 +213,11 @@ impl PitchCorrectDsp {
             scale: scale.min(4),
             retune_ms: retune_ms.clamp(0.0, 200.0),
             mix: SmoothedParam::new(mix.clamp(0.0, 1.0), 10.0, sample_rate),
-            mono_ring: vec![0.0; RING_CAP],
+            mono_ring: vec![0.0; RING_CAP.max(DECIM_WIN * decimation_for(sample_rate) * 2)],
             buf_l: vec![0.0; RING_CAP],
             buf_r: vec![0.0; RING_CAP],
             write_idx: 0,
+            mono_idx: 0,
             hop_counter: 0,
             phase: 0.0,
             cur_ratio: 1.0,
@@ -231,6 +248,7 @@ impl PitchCorrectDsp {
         self.buf_l.fill(0.0);
         self.buf_r.fill(0.0);
         self.write_idx = 0;
+        self.mono_idx = 0;
         self.hop_counter = 0;
         self.phase = 0.0;
         self.cur_ratio = 1.0;
@@ -261,12 +279,12 @@ impl PitchCorrectDsp {
             let dry_r = *r;
             self.buf_l[self.write_idx] = dry_l;
             self.buf_r[self.write_idx] = dry_r;
-            self.mono_ring[self.write_idx] = 0.5 * (dry_l + dry_r);
+            self.mono_ring[self.mono_idx] = 0.5 * (dry_l + dry_r);
 
             self.hop_counter += 1;
             if self.hop_counter >= ANALYSIS_HOP {
                 self.hop_counter = 0;
-                if let Some(hz) = self.detector.detect_hz(&self.mono_ring, self.write_idx, sample_rate) {
+                if let Some(hz) = self.detector.detect_hz(&self.mono_ring, self.mono_idx, sample_rate) {
                     let midi = 69.0 + 12.0 * (hz / 440.0).log2();
                     let target_midi = quantize_midi_to_scale(midi, self.key, self.scale);
                     let target_hz = 440.0 * 2.0f32.powf((target_midi - 69.0) / 12.0);
@@ -291,6 +309,11 @@ impl PitchCorrectDsp {
                 + Self::read_linear(&self.buf_r, self.write_idx, d1) * w1;
 
             self.phase = (self.phase + (1.0 - self.cur_ratio) / GRAIN_LEN).rem_euclid(1.0);
+            // The dry part waits for the shifted part, so blending them does not smear the voice.
+            let dry_idx = (self.write_idx + cap - PITCH_CORRECT_LATENCY) % cap;
+            let (dry_l, dry_r) = (self.buf_l[dry_idx], self.buf_r[dry_idx]);
+
+            self.mono_idx = (self.mono_idx + 1) % self.mono_ring.len();
             self.write_idx += 1;
             if self.write_idx >= cap {
                 self.write_idx = 0;
@@ -350,6 +373,26 @@ mod tests {
             cents_dmaj < 15.0,
             "expected D Major A4 (440.00 Hz), got {got_dmaj:.2} Hz ({cents_dmaj:.1} cents off)"
         );
+    }
+
+    #[test]
+    fn low_notes_are_found_at_high_sample_rates() {
+        for sr in [44_100.0f32, 88_200.0, 96_000.0, 192_000.0] {
+            let ring: Vec<f32> =
+                (0..8192).map(|i| (TAU * 98.0 * i as f32 / sr).sin() * 0.5).collect();
+            let hz = YinPitchDetector::new(sr).detect_hz(&ring, 8191, sr).expect("G2 pitch");
+            assert!((1200.0 * (hz / 98.0).log2()).abs() < 15.0, "{sr}: got {hz}");
+        }
+    }
+
+    #[test]
+    fn dry_signal_is_delayed_by_the_reported_latency() {
+        let mut l = vec![0.0f32; 2048];
+        l[10] = 1.0;
+        let mut r = l.clone();
+        PitchCorrectDsp::new(0, 0, 0.0, 0.0, 48_000.0).process(&mut l, &mut r, 48_000.0);
+        let at = l.iter().position(|x| *x > 0.5).unwrap();
+        assert_eq!(at, 10 + PITCH_CORRECT_LATENCY);
     }
 
     #[test]

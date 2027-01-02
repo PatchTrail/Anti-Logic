@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::TrackType;
@@ -37,6 +37,64 @@ pub struct BounceReport {
     pub sample_rate: u32,
     pub peak: f32,
     pub rms: f32,
+}
+
+pub const EXPORT_CANCELLED: &str = "Export cancelled";
+
+/// Shared between an export worker and whoever shows its progress or cancels it.
+#[derive(Default)]
+pub struct ExportProgress {
+    permille: AtomicU32,
+    cancel: AtomicBool,
+    /// Files finished and files in total (track stems); 0 of 0 counts as a single file.
+    file_idx: AtomicU32,
+    file_count: AtomicU32,
+}
+
+impl ExportProgress {
+    pub fn fraction(&self) -> f32 {
+        let n = self.file_count.load(Ordering::Relaxed).max(1) as f32;
+        let within = self.permille.load(Ordering::Relaxed) as f32 / 1000.0;
+        ((self.file_idx.load(Ordering::Relaxed) as f32 + within) / n).clamp(0.0, 1.0)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn start_file(&self, idx: usize, count: usize) {
+        self.permille.store(0, Ordering::Relaxed);
+        self.file_count.store(count as u32, Ordering::Relaxed);
+        self.file_idx.store(idx as u32, Ordering::Relaxed);
+    }
+
+    fn set_within(&self, done: f64) {
+        self.permille.store((done.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+    }
+}
+
+/// Write to a hidden file beside `dest` and put it in place only when `write` succeeded, so a
+/// failed or cancelled export never damages a file that was already there.
+fn write_then_replace<T>(
+    dest: &Path,
+    write: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let dest = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf()); // keep symlinks working
+    let name = dest.file_name().ok_or("Export path has no file name")?.to_string_lossy();
+    let part = dest.with_file_name(format!(".anti-logic-{}-{name}", std::process::id()));
+    let res = write(&part).and_then(|v| {
+        std::fs::rename(&part, &dest)
+            .map_err(|e| format!("Could not write {}: {e}", dest.display()))?;
+        Ok(v)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    res
 }
 
 /// Write planar stereo `f32` audio as a 32-bit float WAV (headroom-safe for live mic takes).
@@ -262,8 +320,7 @@ pub fn build_soundfont_synth(
     settings.enable_reverb_and_chorus = true;
     let mut synth =
         Synthesizer::new(sf, &settings).map_err(|e| format!("SoundFont init error: {e}"))?;
-    synth.process_midi_message(0, 0xB0, 0, (bank & 0x7F) as i32);
-    synth.process_midi_message(0, 0xC0, program as i32, 0);
+    daw_engine::select_soundfont_preset(&mut synth, bank, program);
     Ok(Box::new(synth))
 }
 
@@ -311,6 +368,7 @@ pub fn bounce_project_to_wav(
     output_path: &Path,
     sample_rate: u32,
     tail_secs: f32,
+    progress: &ExportProgress,
 ) -> Result<BounceReport, String> {
     let mut bounce_proj = project.clone();
     // Disable looping during offline bounce so the render runs start -> end cleanly.
@@ -385,6 +443,8 @@ pub fn bounce_project_to_wav(
         audio_assets,
         &bounce_latencies,
     ));
+
+    let latency_frames = snap.max_latency_samples;
 
     let mut engine = AudioEngine::new(sample_rate, Arc::new(AtomicBool::new(false)), None, None, None);
     engine.set_snapshot_direct(snap.clone());
@@ -467,7 +527,20 @@ pub fn bounce_project_to_wav(
     let mut peak = 0.0f32;
     let mut sum_sq = 0.0f64;
 
+    // Plugin delay compensation starts every track late by the same amount; leave that out so
+    // exports and track stems begin exactly at bar 1.
+    let mut lead_in = latency_frames;
+    while lead_in > 0 {
+        let take = lead_in.min(block);
+        engine.process_planar(&mut left[..take], &mut right[..take]);
+        lead_in -= take;
+    }
+
     while rendered < total_frames {
+        if progress.is_cancelled() {
+            return Err(EXPORT_CANCELLED.into());
+        }
+        progress.set_within(rendered as f64 / total_frames as f64);
         let take = (total_frames - rendered).min(block as u64) as usize;
         engine.process_planar(&mut left[..take], &mut right[..take]);
         for i in 0..take {
@@ -501,7 +574,11 @@ pub fn bounce_project_to_wav(
 
 /// Export a rendered WAV file to WAV (no-op copy), MP3 (320 kbps), AAC (`.m4a` / `.aac`, 256 kbps),
 /// or FLAC using `ffmpeg` when available on `PATH`.
-pub fn transcode_wav_for_export(wav_path: &Path, out_path: &Path) -> Result<(), String> {
+pub fn transcode_wav_for_export(
+    wav_path: &Path,
+    out_path: &Path,
+    progress: &ExportProgress,
+) -> Result<(), String> {
     let ext = out_path
         .extension()
         .and_then(|e| e.to_str())
@@ -514,7 +591,7 @@ pub fn transcode_wav_for_export(wav_path: &Path, out_path: &Path) -> Result<(), 
         return Ok(());
     }
     let mut cmd = std::process::Command::new("ffmpeg");
-    cmd.arg("-y").arg("-v").arg("error").arg("-i").arg(wav_path);
+    cmd.arg("-nostdin").arg("-y").arg("-v").arg("error").arg("-i").arg(wav_path);
     match ext.as_str() {
         "mp3" => {
             cmd.args(["-codec:a", "libmp3lame", "-b:a", "320k"]);
@@ -534,13 +611,29 @@ pub fn transcode_wav_for_export(wav_path: &Path, out_path: &Path) -> Result<(), 
             ));
         }
     }
-    let output = cmd.arg(out_path).output().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "MP3/AAC/FLAC export requires 'ffmpeg' installed and on PATH.".to_string()
-        } else {
-            format!("Failed to launch ffmpeg: {e}")
+    let mut child = cmd
+        .arg(out_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "MP3/AAC/FLAC export requires 'ffmpeg' installed and on PATH.".to_string()
+            } else {
+                format!("Failed to launch ffmpeg: {e}")
+            }
+        })?;
+    while matches!(child.try_wait(), Ok(None)) {
+        if progress.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(EXPORT_CANCELLED.into());
         }
-    })?;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("ffmpeg export failed: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("ffmpeg export failed: {}", stderr.trim()));
@@ -559,41 +652,36 @@ pub fn bounce_project_to_path(
     out_path: &Path,
     sample_rate: u32,
     tail_seconds: f32,
+    progress: &ExportProgress,
 ) -> Result<BounceReport, String> {
-    let ext = out_path
+    let is_wav = out_path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "wav".into());
-    if ext == "wav" {
-        return bounce_project_to_wav(
-            project,
-            audio_assets,
-            soundfonts,
-            device_latencies,
-            scanned_plugins,
-            out_path,
-            sample_rate,
-            tail_seconds,
-        );
-    }
-    let tmp_wav = std::env::temp_dir().join(format!(
-        "anti-logic-export-{}.wav",
-        std::process::id()
-    ));
-    let rep = bounce_project_to_wav(
-        project,
-        audio_assets,
-        soundfonts,
-        device_latencies,
-        scanned_plugins,
-        &tmp_wav,
-        sample_rate,
-        tail_seconds,
-    )
-    .and_then(|rep| transcode_wav_for_export(&tmp_wav, out_path).map(|_| rep));
-    let _ = std::fs::remove_file(&tmp_wav);
-    rep
+        .is_none_or(|e| e.eq_ignore_ascii_case("wav"));
+    write_then_replace(out_path, |part| {
+        let render = |to: &Path| {
+            bounce_project_to_wav(
+                project,
+                audio_assets,
+                soundfonts,
+                device_latencies,
+                scanned_plugins,
+                to,
+                sample_rate,
+                tail_seconds,
+                progress,
+            )
+        };
+        if is_wav {
+            return render(part);
+        }
+        // Rendered beside the target rather than in /tmp, which is often kept in memory.
+        let tmp_wav = part.with_extension("render.wav");
+        let rep = render(&tmp_wav)
+            .and_then(|rep| transcode_wav_for_export(&tmp_wav, part, progress).map(|_| rep));
+        let _ = std::fs::remove_file(&tmp_wav);
+        rep
+    })
 }
 
 /// Bounce each audible track individually into numbered stem files (`01-track-name.<ext>`).
@@ -608,17 +696,20 @@ pub fn bounce_project_stems(
     sample_rate: u32,
     tail_secs: f32,
     format_ext: &str,
+    progress: &ExportProgress,
 ) -> Result<Vec<std::path::PathBuf>, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("Create stem dir failed: {e}"))?;
     let any_solo = project.any_solo();
     let ext = format_ext.trim().trim_start_matches('.').to_ascii_lowercase();
     let ext = if ext.is_empty() { "wav".to_string() } else { ext };
     let mut written = Vec::new();
+    let total = project.tracks.iter().filter(|t| !t.strip.muted && (!any_solo || t.solo)).count();
 
     for (idx, tr) in project.tracks.iter().enumerate() {
         if tr.strip.muted || (any_solo && !tr.solo) {
             continue;
         }
+        progress.start_file(written.len(), total);
         let mut isolated = project.clone();
         for t in &mut isolated.tracks {
             t.solo = t.id == tr.id;
@@ -637,36 +728,17 @@ pub fn bounce_project_stems(
             safe_name
         };
         let dest = out_dir.join(format!("{:02}-{slug}.{ext}", idx + 1));
-        if ext == "wav" {
-            bounce_project_to_wav(
-                &isolated,
-                audio_assets,
-                soundfonts,
-                device_latencies,
-                scanned_plugins,
-                &dest,
-                sample_rate,
-                tail_secs,
-            )?;
-        } else {
-            let tmp_wav = std::env::temp_dir().join(format!(
-                "anti-logic-stem-{}-{idx}.wav",
-                std::process::id()
-            ));
-            let res = bounce_project_to_wav(
-                &isolated,
-                audio_assets,
-                soundfonts,
-                device_latencies,
-                scanned_plugins,
-                &tmp_wav,
-                sample_rate,
-                tail_secs,
-            )
-            .and_then(|_| transcode_wav_for_export(&tmp_wav, &dest));
-            let _ = std::fs::remove_file(&tmp_wav);
-            res?;
-        }
+        bounce_project_to_path(
+            &isolated,
+            audio_assets,
+            soundfonts,
+            device_latencies,
+            scanned_plugins,
+            &dest,
+            sample_rate,
+            tail_secs,
+            progress,
+        )?;
         written.push(dest);
     }
     if written.is_empty() {
@@ -730,7 +802,7 @@ mod tests {
         w.finalize().unwrap();
         for ext in ["mp3", "m4a", "aac", "flac"] {
             let out = dir.path().join(format!("out.{ext}"));
-            transcode_wav_for_export(&wav, &out).unwrap_or_else(|e| panic!("{ext} failed: {e}"));
+            transcode_wav_for_export(&wav, &out, &ExportProgress::default()).unwrap_or_else(|e| panic!("{ext} failed: {e}"));
             let meta = std::fs::metadata(&out).unwrap();
             assert!(meta.len() > 1000, "{ext} output suspiciously small: {}", meta.len());
         }
@@ -792,8 +864,8 @@ mod tests {
         let wav1 = dir.path().join("bounce1.wav");
         let wav2 = dir.path().join("bounce2.wav");
 
-        let r1 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &[], &wav1, 48_000, 0.5).unwrap();
-        let r2 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &[], &wav2, 48_000, 0.5).unwrap();
+        let r1 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &[], &wav1, 48_000, 0.5, &ExportProgress::default()).unwrap();
+        let r2 = bounce_project_to_wav(&proj, &assets, &HashMap::new(), &HashMap::new(), &[], &wav2, 48_000, 0.5, &ExportProgress::default()).unwrap();
         assert!(r1.peak > 0.05);
         assert_eq!(r1.frames, r2.frames);
         assert_eq!(
@@ -827,11 +899,33 @@ mod tests {
             48_000,
             0.25,
             "wav",
+            &ExportProgress::default(),
         )
         .unwrap();
         assert_eq!(stems.len(), 1);
         assert!(stems[0].file_name().unwrap().to_string_lossy().starts_with("01-synth-lead"));
         assert!(std::fs::metadata(&stems[0]).unwrap().len() > 1000);
+    }
+
+    #[test]
+    fn cancelled_export_keeps_the_old_file_and_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("song.wav");
+        std::fs::write(&out, b"earlier export").unwrap();
+        let proj = Project::new_starter();
+        let run = |progress: &ExportProgress| {
+            let none = HashMap::new();
+            bounce_project_to_path(&proj, &none, &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.1, progress)
+        };
+        let cancelled = ExportProgress::default();
+        cancelled.cancel();
+        assert_eq!(run(&cancelled).unwrap_err(), EXPORT_CANCELLED);
+        assert_eq!(std::fs::read(&out).unwrap(), b"earlier export");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        run(&ExportProgress::default()).unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 1000);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -850,12 +944,12 @@ mod tests {
         });
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.wav");
-        let err = bounce_project_to_wav(&proj, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.25)
+        let err = bounce_project_to_wav(&proj, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.25, &ExportProgress::default())
             .expect_err("bounce must not silently drop an unbypassed missing plugin");
         assert!(err.contains("Ghost Reverb"), "unexpected error: {err}");
 
         proj.master.effects[0].bypassed = true;
-        bounce_project_to_wav(&proj, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.25)
+        bounce_project_to_wav(&proj, &HashMap::new(), &HashMap::new(), &HashMap::new(), &[], &out, 48_000, 0.25, &ExportProgress::default())
             .expect("bypassed missing plugin should not block bounce");
     }
 

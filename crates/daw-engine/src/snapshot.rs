@@ -251,7 +251,12 @@ impl ArrangementSnapshot {
                 .iter()
                 .map(|fx| {
                     if !fx.bypassed {
-                        latency += device_latencies.get(&fx.id).copied().unwrap_or(0) as usize;
+                        latency += match &fx.kind {
+                            DeviceKind::BuiltinEffect(daw_core::EffectParams::PitchCorrect { .. }) => {
+                                crate::dsp_pitch::PITCH_CORRECT_LATENCY
+                            }
+                            _ => device_latencies.get(&fx.id).copied().unwrap_or(0) as usize,
+                        };
                     }
                     DeviceConfig {
                         id: fx.id,

@@ -623,7 +623,43 @@ impl TaktApp {
     }
 
     pub(crate) fn capture_all_clap_states(&mut self) {
+        self.note_plugin_window_edits();
         Self::capture_states_into(&mut self.project, &mut self.clap_instances);
+    }
+
+    /// Remember a plugin's settings when its window opens. CLAP plugins announce changes
+    /// themselves; VST3 and LV2 ones are compared with this later.
+    pub(crate) fn remember_editor_baseline(&mut self, id: DeviceId) {
+        if let Some(host) = self.clap_instances.get_mut(&id)
+            && host.format() != daw_core::PluginFormat::Clap
+            && let (Ok(a), Ok(b)) = (host.save_state(), host.save_state())
+            && a == b // some plugins write a timestamp into every save: no way to compare those
+        {
+            self.editor_baselines.insert(id, a);
+        }
+    }
+
+    /// Mark the project as changed when settings were edited inside a VST3 or LV2 plugin window.
+    pub(crate) fn note_plugin_window_edits(&mut self) {
+        let (instances, mut edited) = (&mut self.clap_instances, false);
+        self.editor_baselines.retain(|id, before| {
+            let Some(host) = instances.get_mut(id) else {
+                return false;
+            };
+            if let Ok(now) = host.save_state()
+                && now != *before
+            {
+                edited = true;
+                *before = now;
+            }
+            host.is_editor_open()
+        });
+        self.dirty |= edited;
+    }
+
+    pub(crate) fn has_unsaved_changes(&mut self) -> bool {
+        self.note_plugin_window_edits();
+        self.dirty
     }
 
     /// Store the live state of every loaded plugin in `project`.

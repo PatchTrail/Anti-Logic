@@ -71,6 +71,12 @@ impl TaktApp {
             }
         }
         for req in pending {
+            if (req.method.as_str(), req.path.as_str()) == ("POST", "/v1/bounce") {
+                if let Some(resp) = self.agent_bounce(&req.body, &req.reply) {
+                    let _ = req.reply.send(resp);
+                }
+                continue;
+            }
             let resp = self.dispatch_agent_request(&req);
             let _ = req.reply.send(resp);
         }
@@ -137,10 +143,17 @@ impl TaktApp {
             ("POST", "/v1/project/save") => self.agent_project_save(&req.body),
             ("POST", "/v1/project/open") => self.agent_project_open(&req.body),
             ("POST", "/v1/project/new") => {
+                if let Some(refused) = self.agent_discard_guard(&req.body) {
+                    return refused;
+                }
                 self.force_new_project();
                 (200, json!({ "ok": true, "project": self.project.name }))
             }
-            ("POST", "/v1/bounce") => self.agent_bounce(&req.body),
+            ("GET", "/v1/export") => (200, self.agent_export_status()),
+            ("POST", "/v1/export/cancel") => {
+                self.cancel_export();
+                (200, json!({ "ok": true, "was_running": self.export_job.is_some() }))
+            }
             _ => (
                 404,
                 json!({ "error": format!("Unknown endpoint {} {}", req.method, req.path) }),
@@ -702,7 +715,18 @@ impl TaktApp {
         }
     }
 
+    /// Opening or starting another project must not silently throw away the user's unsaved work.
+    fn agent_discard_guard(&mut self, body: &Value) -> Option<(u16, Value)> {
+        let discard = body.get("discard_changes").and_then(Value::as_bool).unwrap_or(false);
+        (!discard && self.has_unsaved_changes()).then(|| {
+            (409, json!({ "error": "The open project has unsaved changes. Save it first, or pass \"discard_changes\": true." }))
+        })
+    }
+
     fn agent_project_open(&mut self, body: &Value) -> (u16, Value) {
+        if let Some(refused) = self.agent_discard_guard(body) {
+            return refused;
+        }
         let Some(path) = body.get("path").and_then(Value::as_str) else {
             return (400, json!({ "error": "Missing 'path'" }));
         };
@@ -710,41 +734,5 @@ impl TaktApp {
             return (400, json!({ "error": self.notice.clone() }));
         }
         (200, json!({ "ok": true, "project": self.project.name }))
-    }
-
-    fn agent_bounce(&mut self, body: &Value) -> (u16, Value) {
-        let Some(out_path) = body.get("output_path").and_then(Value::as_str) else {
-            return (400, json!({ "error": "Missing 'output_path'" }));
-        };
-        self.capture_all_clap_states();
-        self.ensure_plugins_for_bounce();
-        match audio_files::bounce_project_to_wav(
-            &self.project,
-            &self.audio_assets,
-            &self.soundfonts,
-            &self.device_latencies,
-            &self.scanned_plugins,
-            std::path::Path::new(out_path),
-            self.sample_rate,
-            2.0,
-        ) {
-            Ok(rep) => {
-                let peak_db = if rep.peak > 1e-5 { 20.0 * rep.peak.log10() } else { -100.0 };
-                let rms_db = if rep.rms > 1e-5 { 20.0 * rep.rms.log10() } else { -100.0 };
-                (
-                    200,
-                    json!({
-                        "ok": true,
-                        "output_path": out_path,
-                        "frames": rep.frames,
-                        "sample_rate": rep.sample_rate,
-                        "duration_s": rep.frames as f64 / rep.sample_rate as f64,
-                        "peak_db": peak_db,
-                        "rms_db": rms_db,
-                    }),
-                )
-            }
-            Err(e) => (500, json!({ "error": e })),
-        }
     }
 }

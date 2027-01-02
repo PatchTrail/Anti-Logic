@@ -4,7 +4,7 @@
 use crate::config::{self, StartupProjectMode, ThemePreset};
 use crate::keymap::{self, ShortcutAction};
 use crate::types::Message;
-use crate::{TaktApp, audio_files, midi_io};
+use crate::{TaktApp, export_job, midi_io};
 use iced::keyboard::{Key, Modifiers};
 
 impl TaktApp {
@@ -81,23 +81,8 @@ impl TaktApp {
         let Some(out_dir) = dlg.pick_folder() else {
             return;
         };
-        self.capture_all_clap_states();
-        self.ensure_plugins_for_bounce();
-        match audio_files::bounce_project_stems(
-            &self.project,
-            &self.audio_assets,
-            &self.soundfonts,
-            &self.device_latencies,
-            &self.scanned_plugins,
-            &out_dir,
-            self.sample_rate,
-            2.0,
-            "wav",
-        ) {
-            Ok(files) => {
-                self.notice = format!("Bounced {} stem(s) into {}", files.len(), out_dir.display());
-            }
-            Err(e) => self.notice = format!("Stem bounce failed: {e}"),
+        if let Err(e) = self.start_export(out_dir, export_job::ExportKind::Stems, false) {
+            self.notice = e;
         }
     }
 

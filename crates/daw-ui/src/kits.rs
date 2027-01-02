@@ -334,7 +334,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let out_wav = dir.path().join("phase3b_full.wav");
-        let report = bounce_project_to_wav(&proj, &audio_assets, &soundfonts, &HashMap::new(), &[], &out_wav, 48_000, 1.0).unwrap();
+        let report = bounce_project_to_wav(&proj, &audio_assets, &soundfonts, &HashMap::new(), &[], &out_wav, 48_000, 1.0, &crate::audio_files::ExportProgress::default()).unwrap();
         assert!(report.peak.is_finite() && report.peak > 0.05, "expected real audio, got peak={}", report.peak);
         assert!(report.rms.is_finite() && report.rms > 0.005, "expected real rms, got {}", report.rms);
 
@@ -349,5 +349,25 @@ mod tests {
             loaded.project.tracks[1].instrument.as_ref().unwrap().kind,
             DeviceKind::DrumSampler { ref pads, .. } if pads.len() == 16
         ));
+    }
+
+    #[test]
+    fn soundfont_bank_128_plays_drums_not_piano() {
+        let Some(home) = std::env::var_os("HOME") else { return };
+        let path = std::path::Path::new(&home).join(".local/share/takt/bundled/GeneralUser-GS.sf2");
+        if !path.exists() {
+            return;
+        }
+        let sf = crate::audio_files::load_soundfont(&path).unwrap();
+        let render = |bank| {
+            let mut synth = crate::audio_files::build_soundfont_synth(&sf, 48_000, bank, 0).unwrap();
+            synth.process_midi_message(0, 0x90, 42, 110); // closed hi-hat, or a low piano note
+            let (mut l, mut r) = (vec![0.0f32; 24_000], vec![0.0f32; 24_000]);
+            synth.render(&mut l, &mut r);
+            let crossings = l.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+            assert!(l.iter().any(|x| x.abs() > 1e-4), "bank {bank} is silent");
+            crossings
+        };
+        assert!(render(128) > render(0) * 5, "a hi-hat is far noisier than a piano note");
     }
 }

@@ -341,6 +341,7 @@ pub(crate) enum Message {
     ImportMidiFile,
     ExportMidiFile,
     BounceStems,
+    CancelExport,
     DismissMissingAssets,
     DismissNotice,
     ToggleFileMenu,

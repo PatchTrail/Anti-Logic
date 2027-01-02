@@ -3056,6 +3056,10 @@ impl TaktApp {
             );
         }
 
+        if let Some(card) = self.export_progress_card() {
+            layers = layers.push(card);
+        }
+
         // Top-level notice/error toast rendered ABOVE modals so feedback never disappears
         // when the editor is hidden or Settings/Plugins is open.
         if !self.notice.is_empty() {

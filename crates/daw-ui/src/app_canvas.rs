@@ -1270,17 +1270,21 @@ impl TaktApp {
                 let mut need_save = false;
                 let mut show_controls = false;
                 let mut plugin_edited = false;
+                let mut window_closed = false;
                 for host in self.clap_instances.values_mut() {
                     for act in host.poll_editor() {
                         match act {
                             EditorAction::SaveState => need_save = true,
                             EditorAction::ShowControls => show_controls = true,
                             EditorAction::StateDirty => plugin_edited = true,
-                            EditorAction::Closed => {}
+                            EditorAction::Closed => window_closed = true,
                         }
                     }
                 }
                 self.dirty |= plugin_edited;
+                if window_closed {
+                    self.note_plugin_window_edits();
+                }
                 if need_save {
                     self.capture_all_clap_states();
                     self.dirty = true;
@@ -1399,31 +1403,9 @@ impl TaktApp {
                     match rx.try_recv() {
                         Ok(Some(out)) => {
                             self.bounce_dialog_rx = None;
-                            self.capture_all_clap_states();
-                            self.ensure_plugins_for_bounce();
-                            let proj = self.project.clone();
-                            let assets = self.audio_assets.clone();
-                            let sfs = self.soundfonts.clone();
-                            let lats = self.device_latencies.clone();
-                            let scanned = self.scanned_plugins.clone();
-                            let sr = self.sample_rate;
-                            let out_bg = out.clone();
-                            let (tx, b_rx) = std::sync::mpsc::channel();
-                            self.bounce_rx = Some(b_rx);
-                            self.notice = format!("Exporting {}…", out.display());
-                            std::thread::spawn(move || {
-                                let res = audio_files::bounce_project_to_path(
-                                    &proj,
-                                    &assets,
-                                    &sfs,
-                                    &lats,
-                                    &scanned,
-                                    &out_bg,
-                                    sr,
-                                    1.5,
-                                );
-                                let _ = tx.send((out_bg, res));
-                            });
+                            if let Err(e) = self.start_export(out, export_job::ExportKind::Mixdown, false) {
+                                self.notice = e;
+                            }
                         }
                         Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             self.bounce_dialog_rx = None;
@@ -1432,32 +1414,15 @@ impl TaktApp {
                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                     }
                 }
-                // Poll background audio export result.
-                if let Some(rx) = &self.bounce_rx {
-                    match rx.try_recv() {
-                        Ok((out, Ok(rep))) => {
-                            self.bounce_rx = None;
-                            self.notice = format!(
-                                "Exported {:.2}s to {} (peak {:.2}, rms {:.3})",
-                                rep.frames as f64 / rep.sample_rate as f64,
-                                out.display(),
-                                rep.peak,
-                                rep.rms
-                            );
-                        }
-                        Ok((_, Err(e))) => {
-                            self.bounce_rx = None;
-                            self.notice = format!("Export failed: {e}");
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            self.bounce_rx = None;
-                            self.notice = "Export worker ended unexpectedly.".into();
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    }
-                }
+                self.poll_export();
                 // Always autosave into internal app data dir (with folder/file context) so startup
                 // always detects unsaved work — including legacy folder projects — with zero stray files.
+                if !self.editor_baselines.is_empty() && self.last_autosave.elapsed() >= Duration::from_secs(20) {
+                    self.note_plugin_window_edits();
+                    if !self.dirty {
+                        self.last_autosave = Instant::now(); // nothing to save: look again in a while
+                    }
+                }
                 if self.dirty
                     && self.pending_recovery.is_none()
                     && self.last_autosave.elapsed() >= Duration::from_secs(20)

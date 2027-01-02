@@ -119,6 +119,7 @@ fn bounce_loaded(loaded: &mut project_io::LoadedProject, out_wav: &std::path::Pa
         out_wav,
         DEFAULT_SR,
         2.0,
+        &audio_files::ExportProgress::default(),
     )?;
     let peak_db = if rep.peak > 1e-5 { 20.0 * rep.peak.log10() } else { -100.0 };
     let rms_db = if rep.rms > 1e-5 { 20.0 * rep.rms.log10() } else { -100.0 };

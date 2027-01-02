@@ -12,6 +12,7 @@ mod app_tracks;
 mod audio_files;
 use app_devices::load_external_plugin;
 mod clip_ops;
+mod export_job;
 mod headless;
 mod automation_view;
 mod chords;
@@ -186,7 +187,11 @@ struct TaktApp {
     plugin_scan_rx: Option<std::sync::mpsc::Receiver<(Vec<ScannedPlugin>, usize)>>,
     save_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     bounce_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
-    bounce_rx: Option<std::sync::mpsc::Receiver<(PathBuf, Result<audio_files::BounceReport, String>)>>,
+    export_job: Option<export_job::ExportJob>,
+    /// Result of the last export, for the AI Bridge.
+    last_export: Option<serde_json::Value>,
+    /// Plugin settings as they were when its window opened; formats that do not announce changes.
+    editor_baselines: HashMap<DeviceId, Vec<u8>>,
     agent_bridge: Option<agent_bridge::AgentBridgeHandle>,
     agent_bridge_error: Option<String>,
     clap_instances: HashMap<DeviceId, HostedPlugin>,
@@ -384,7 +389,9 @@ impl TaktApp {
             plugin_scan_rx: None,
             save_dialog_rx: None,
             bounce_dialog_rx: None,
-            bounce_rx: None,
+            export_job: None,
+            last_export: None,
+            editor_baselines: HashMap::new(),
             agent_bridge: None,
             agent_bridge_error: None,
             clap_instances: HashMap::new(),
@@ -888,7 +895,7 @@ impl TaktApp {
                 self.bpm_draft = format!("{:.0}", self.project.build_tempo_map().initial_bpm());
             }
             Message::NewProject => {
-                if self.dirty {
+                if self.has_unsaved_changes() {
                     self.pending_action = Some(PendingDiscardAction::NewProject);
                     self.close_confirm_open = true;
                 } else {
@@ -975,7 +982,7 @@ impl TaktApp {
                 });
             }
             Message::OpenProject => {
-                if self.dirty {
+                if self.has_unsaved_changes() {
                     self.pending_action = Some(PendingDiscardAction::OpenDialog);
                     self.close_confirm_open = true;
                 } else {
@@ -987,7 +994,7 @@ impl TaktApp {
             }
             Message::OpenRecentProject(path) => {
                 self.recent_menu_open = false;
-                if self.dirty {
+                if self.has_unsaved_changes() {
                     self.pending_action = Some(PendingDiscardAction::OpenRecent(path));
                     self.close_confirm_open = true;
                 } else if path.exists() {
@@ -1089,7 +1096,7 @@ impl TaktApp {
                 }
             }
             Message::BounceWav => {
-                if self.bounce_dialog_rx.is_some() || self.bounce_rx.is_some() {
+                if self.bounce_dialog_rx.is_some() || self.export_job.is_some() {
                     self.notice = "Audio export already in progress…".into();
                     return iced::Task::none();
                 }
@@ -1966,8 +1973,11 @@ impl TaktApp {
                     self.notice = "Discarded autosaved recovery snapshot".into();
                 }
             }
+            Message::WindowCloseRequested if self.export_job.is_some() => {
+                self.notice = "An export is still running. Wait for it, or cancel it first.".into();
+            }
             Message::WindowCloseRequested => {
-                if self.dirty {
+                if self.has_unsaved_changes() {
                     self.pending_action = Some(PendingDiscardAction::Quit);
                     self.close_confirm_open = true;
                 } else {
@@ -2018,6 +2028,7 @@ impl TaktApp {
             }
             Message::ImportMidiFile => self.import_midi_dialog(),
             Message::ExportMidiFile => self.export_midi_dialog(),
+            Message::CancelExport => self.cancel_export(),
             Message::BounceStems => self.bounce_stems_dialog(),
             Message::DismissMissingAssets => self.missing_assets.clear(),
             Message::DismissNotice => self.notice.clear(),
@@ -2056,7 +2067,7 @@ impl TaktApp {
                 self.clap_browser_open = false;
                 self.listening_shortcut = None;
                 self.kb.enabled = true;
-                if self.dirty {
+                if self.has_unsaved_changes() {
                     self.pending_action = Some(PendingDiscardAction::StartTour);
                     self.close_confirm_open = true;
                 } else {

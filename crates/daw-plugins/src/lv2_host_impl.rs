@@ -993,8 +993,64 @@ mod linux {
         }
     }
 
+    /// Lets the main thread ask a running plugin for its settings. LV2 allows `save()` while
+    /// `run()` is busy, but not during activate/deactivate/free, which is what `busy` excludes.
+    struct LiveInstance {
+        instance: std::sync::atomic::AtomicPtr<LilvInstance>,
+        busy: AtomicBool,
+    }
+
+    impl LiveInstance {
+        fn try_lock(&self) -> bool {
+            self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok()
+        }
+
+        /// Never call on the audio thread.
+        fn lock(&self) {
+            while !self.try_lock() {
+                std::thread::yield_now();
+            }
+        }
+
+        fn unlock(&self) {
+            self.busy.store(false, Ordering::Release);
+        }
+    }
+
+    /// Ask the plugin for its `state:interface` properties (POD + portable only).
+    /// `None` when it has no such interface or reports an error.
+    ///
+    /// # Safety
+    /// `instance` must be alive and not be activated, deactivated or freed during the call.
+    unsafe fn save_properties(
+        instance: *mut LilvInstance,
+        urids: &UridTable,
+    ) -> Option<Vec<Lv2SavedProperty>> {
+        unsafe {
+            let ext_fn = (*(*instance).lv2_descriptor).extension_data?;
+            let s_ptr = ext_fn(c"http://lv2plug.in/ns/ext/state#interface".as_ptr());
+            if s_ptr.is_null() {
+                return None;
+            }
+            let save_fn = (*s_ptr.cast::<Lv2StateInterface>()).save?;
+            let empty_feats: [*const Lv2Feature; 1] = [ptr::null()];
+            let mut sctx = StateStoreCtx { urids, props: Vec::new() };
+            let rc = save_fn(
+                (*instance).lv2_handle,
+                cb_state_store,
+                (&mut sctx as *mut StateStoreCtx<'_>).cast(),
+                LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE,
+                empty_feats.as_ptr(),
+            );
+            (rc == LV2_STATE_SUCCESS).then_some(sctx.props)
+        }
+    }
+
     // ---- Real-time audio processor ----
     pub struct Lv2AudioProc {
+        live: Arc<LiveInstance>,
+        /// A reset that had to wait because the main thread was reading the settings.
+        reset_pending: bool,
         instance: *mut LilvInstance,
         // Keep `LilvWorld` alive until strictly after `lilv_instance_free()` (lilv 0.28 frees sord nodes on teardown).
         _world: Arc<WorldGuard>,
@@ -1036,6 +1092,8 @@ mod linux {
     impl Drop for Lv2AudioProc {
         fn drop(&mut self) {
             if !self.instance.is_null() {
+                self.live.lock();
+                self.live.instance.store(ptr::null_mut(), Ordering::Release);
                 unsafe {
                     if self._activated
                         && let Some(deact) = (*(*self.instance).lv2_descriptor).deactivate
@@ -1045,6 +1103,7 @@ mod linux {
                     lilv_instance_free(self.instance);
                 }
                 self.instance = ptr::null_mut();
+                self.live.unlock();
             }
         }
     }
@@ -1074,6 +1133,11 @@ mod linux {
         fn reset(&mut self) {
             self.midi_len = 0;
             if !self.instance.is_null() {
+                if !self.live.try_lock() {
+                    self.reset_pending = true;
+                    return;
+                }
+                self.reset_pending = false;
                 unsafe {
                     let desc = (*self.instance).lv2_descriptor;
                     let handle = (*self.instance).lv2_handle;
@@ -1084,6 +1148,7 @@ mod linux {
                         act(handle);
                     }
                 }
+                self.live.unlock();
             }
         }
 
@@ -1103,6 +1168,20 @@ mod linux {
             let n = left.len().min(right.len()).min(MAX_CHUNK_FRAMES);
             if n == 0 || self.instance.is_null() {
                 return;
+            }
+            if self.reset_pending && self.live.try_lock() {
+                self.reset_pending = false;
+                unsafe {
+                    let desc = (*self.instance).lv2_descriptor;
+                    let handle = (*self.instance).lv2_handle;
+                    if let Some(deact) = (*desc).deactivate {
+                        deact(handle);
+                    }
+                    if let Some(act) = (*desc).activate {
+                        act(handle);
+                    }
+                }
+                self.live.unlock();
             }
 
             // Copy stereo audio into plugin input ports (supports mono 1-in and stereo 2-in).
@@ -1398,6 +1477,7 @@ mod linux {
         _world: Arc<WorldGuard>,
         _features: Arc<SharedFeatures>,
         controls: Arc<SharedControls>,
+        live: Arc<LiveInstance>,
         saved_props: Vec<Lv2SavedProperty>,
         pub plugin_id: String,
         pub plugin_name: String,
@@ -1650,21 +1730,8 @@ mod linux {
                                 empty_feats.as_ptr(),
                             );
                         }
-                        if let Some(save_fn) = iface.save {
-                            let mut sctx = StateStoreCtx {
-                                urids: &features.urids,
-                                props: Vec::new(),
-                            };
-                            let rc = save_fn(
-                                handle,
-                                cb_state_store,
-                                (&mut sctx as *mut StateStoreCtx<'_>).cast(),
-                                LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE,
-                                empty_feats.as_ptr(),
-                            );
-                            if rc == LV2_STATE_SUCCESS && !sctx.props.is_empty() {
-                                captured_props = sctx.props;
-                            }
+                        if let Some(props) = save_properties(instance, &features.urids) {
+                            captured_props = props;
                         }
                     }
                 }
@@ -1712,7 +1779,13 @@ mod linux {
 
             let u_atom_chunk = features.urids.map("http://lv2plug.in/ns/ext/atom#Chunk");
             let u_atom_int = features.urids.map(URI_ATOM_INT);
+            let live = Arc::new(LiveInstance {
+                instance: std::sync::atomic::AtomicPtr::new(instance),
+                busy: AtomicBool::new(false),
+            });
             let proc = Lv2AudioProc {
+                live: Arc::clone(&live),
+                reset_pending: false,
                 instance,
                 _world: Arc::clone(&world),
                 _features: Arc::clone(&features),
@@ -1738,6 +1811,7 @@ mod linux {
                 _world: world,
                 _features: features,
                 controls,
+                live,
                 saved_props: captured_props,
                 plugin_id: plugin_uri.to_string(),
                 plugin_name: plugin_name.to_string(),
@@ -1767,6 +1841,15 @@ mod linux {
         }
 
         pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
+            self.live.lock();
+            let instance = self.live.instance.load(Ordering::Acquire);
+            if !instance.is_null()
+                && let Some(props) = unsafe { save_properties(instance, &self._features.urids) }
+                && !(props.is_empty() && !self.saved_props.is_empty())
+            {
+                self.saved_props = props;
+            }
+            self.live.unlock();
             let mut ports = BTreeMap::new();
             for m in &self.controls.metas {
                 if m.is_input {
@@ -2306,6 +2389,36 @@ mod tests {
             tested += 1;
         }
         assert!(tested >= 3, "expected to sweep at least 3 LSP stereo plugins, got {tested}");
+    }
+
+    /// Settings are read from the running plugin: while audio plays, across resets, and after it is gone.
+    #[test]
+    fn lv2_settings_can_be_saved_while_audio_runs() {
+        let bundle = Path::new("/usr/lib/lv2/lsp-plugins.lv2");
+        if !bundle.exists() {
+            return;
+        }
+        let scanned = scan_lv2_bundle_in_process(bundle).unwrap();
+        let target = scanned.iter().find(|p| p.id.ends_with("para_equalizer_x8_stereo")).unwrap();
+        let (mut inst, mut proc) =
+            Lv2HostedInstance::load_split(&target.path, &target.id, &target.name, false, 48_000, &[]).unwrap();
+        let audio = std::thread::spawn(move || {
+            let (mut l, mut r) = ([0.1f32; 128], [0.1f32; 128]);
+            for i in 0..3000u64 {
+                if i % 50 == 0 {
+                    proc.reset();
+                }
+                proc.process(&mut l, &mut r, true, i * 128, 120.0);
+            }
+        });
+        let mut saves = 0;
+        while !audio.is_finished() || saves == 0 {
+            assert!(!inst.save_state().unwrap().is_empty());
+            saves += 1;
+        }
+        audio.join().unwrap();
+        let st: serde_json::Value = serde_json::from_slice(&inst.save_state().unwrap()).unwrap();
+        assert!(st["ports"].as_object().is_some_and(|p| !p.is_empty()));
     }
 
     #[test]

@@ -186,6 +186,14 @@ impl Default for ActiveNote {
     }
 }
 
+/// Select a preset on channel 0. Banks from 128 up are drum kits, which a MIDI bank select
+/// (0-127) cannot name: the channel has to be switched to a drum channel instead.
+pub fn select_soundfont_preset(synth: &mut rustysynth::Synthesizer, bank: u16, program: u8) {
+    synth.set_percussion_channel(0, bank >= 128);
+    synth.process_midi_message(0, 0xB0, 0, (bank & 0x7F) as i32);
+    synth.process_midi_message(0, 0xC0, program as i32, 0);
+}
+
 struct SoundFontLive {
     synth: Box<rustysynth::Synthesizer>,
     bank: u16,
@@ -600,8 +608,7 @@ impl AudioEngine {
                         if sf.bank != *bank || sf.program != *program {
                             sf.bank = *bank;
                             sf.program = *program;
-                            sf.synth.process_midi_message(0, 0xB0, 0, (*bank & 0x7F) as i32);
-                            sf.synth.process_midi_message(0, 0xC0, *program as i32, 0);
+                            select_soundfont_preset(&mut sf.synth, *bank, *program);
                         }
                         if sf.volume != *volume {
                             sf.volume = *volume;

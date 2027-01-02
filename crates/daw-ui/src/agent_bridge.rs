@@ -267,7 +267,9 @@ fn handle_client(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<
         write_json(&mut stream, 503, &json!({ "error": "UI event loop shutting down" }));
         return;
     }
-    match rrx.recv_timeout(Duration::from_secs(60)) {
+    // An export answers when it is finished; everything else answers within a frame.
+    let wait = if path == "/v1/bounce" { 3600 } else { 60 };
+    match rrx.recv_timeout(Duration::from_secs(wait)) {
         Ok((status, payload)) => write_json(&mut stream, status, &payload),
         Err(_) => write_json(&mut stream, 503, &json!({ "error": "Timed out waiting for UI thread" })),
     }

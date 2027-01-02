@@ -1414,8 +1414,11 @@ impl TaktApp {
                 if let Some(inst) = self.clap_instances.get_mut(&dev_id) {
                     if inst.is_editor_open() {
                         inst.close_editor();
+                        self.note_plugin_window_edits();
                     } else if let Err(e) = inst.open_editor_with_meta(&meta.0, meta.1) {
                         self.notice = format!("Editor error: {e}");
+                    } else {
+                        self.remember_editor_baseline(dev_id);
                     }
                 } else {
                     self.notice = "Plugin not loaded (missing or open Plugins browser first)".into();
