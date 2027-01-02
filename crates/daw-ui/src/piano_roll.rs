@@ -32,6 +32,7 @@ pub enum PianoRollMsg {
     ResizeNote { track: TrackId, clip: ClipId, note: NoteId, length: Tick },
     SetVelocity { track: TrackId, clip: ClipId, note: NoteId, velocity: u8 },
     SetPitchBend { track: TrackId, clip: ClipId, rel_tick: Tick, value: i16 },
+    ClearPitchBend { track: TrackId, clip: ClipId },
     ScrollPitch(i32),
     ScrollX(f32),
     ZoomX(f32),
@@ -229,7 +230,7 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<PianoRollMsg>> {
-        let Clip::Midi { id: clip_id, start: clip_start, length: clip_len, content_offset_ticks, notes, .. } = self.clip else {
+        let Clip::Midi { id: clip_id, start: clip_start, length: clip_len, content_offset_ticks, notes, pitch_bend, .. } = self.clip else {
             return None;
         };
         let span_end = Tick(content_offset_ticks.0 + clip_len.0);
@@ -275,6 +276,10 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 let pos = cursor.position_in(bounds)?;
+                if pos.y >= pb_top && pos.y < sb_top && pos.x >= KEYS_W && !pitch_bend.is_empty() {
+                    let msg = PianoRollMsg::ClearPitchBend { track: self.track_id, clip: *clip_id };
+                    return Some(Action::publish(msg).and_capture());
+                }
                 if pos.y >= RULER_H && pos.y < vel_top
                     && let Some((n, _)) = self.hit_note(pos, bounds, notes)
                 {
@@ -903,15 +908,32 @@ impl<'a> canvas::Program<PianoRollMsg> for PianoRollCanvas<'a> {
             let mut pts = pitch_bend.clone();
             pts.sort_by_key(|p| p.0);
             let mut prev = Point::new(KEYS_W, center_y);
-            for (rt, val) in pts {
-                let x = self.tick_to_x(rt);
-                let y = center_y - (val as f32 / 8192.0) * (PB_LANE_H * 0.42);
-                frame.stroke(
-                    &Path::line(prev, Point::new(x, y)),
-                    Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(2.0),
-                );
-                prev = Point::new(x, y);
-            }
+            // Each position holds until the next one, which is how it sounds.
+            let curve = Path::new(|path| {
+                let mut started = false;
+                for (rt, val) in pts {
+                    let to = Point::new(self.tick_to_x(rt), center_y - (val as f32 / 8192.0) * (PB_LANE_H * 0.42));
+                    if to.x <= KEYS_W {
+                        prev.y = to.y;
+                        continue;
+                    }
+                    if !std::mem::replace(&mut started, true) {
+                        path.move_to(prev);
+                    }
+                    let x = to.x.min(bounds.width);
+                    path.line_to(Point::new(x, prev.y));
+                    prev = Point::new(x, to.y);
+                    if to.x > bounds.width {
+                        break;
+                    }
+                    path.line_to(prev);
+                }
+                if !started {
+                    path.move_to(prev);
+                }
+                path.line_to(Point::new(bounds.width, prev.y));
+            });
+            frame.stroke(&curve, Stroke::default().with_color(theme::ACCENT_YELLOW).with_width(2.0));
         }
 
         // Active marquee overlay (Shift = blue select box, Alt = amber quick-mute sweep)

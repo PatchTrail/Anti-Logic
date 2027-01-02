@@ -16,6 +16,7 @@ const CLIENT: &str = "Anti-Logic";
 pub(crate) enum NoteEvent {
     On { pitch: u8, velocity: u8 },
     Off { pitch: u8 },
+    Wheel { value: i16 },
 }
 
 /// Turns device messages into notes. The sustain pedal is handled here, so that it works with every
@@ -76,7 +77,11 @@ impl Player {
             // "All sound off" and "all notes off"
             0xB0 if a == 120 || a == 123 => self.release_all(),
             0xB0 => self.send(LiveMidiMsg::ControlChange { cc: a, value: b }),
-            0xE0 => self.send(LiveMidiMsg::PitchBend { value: (i16::from(b) << 7 | i16::from(a)) - 8192 }),
+            0xE0 => {
+                let value = (i16::from(b) << 7 | i16::from(a)) - 8192;
+                self.send(LiveMidiMsg::PitchBend { value });
+                let _ = self.events.send((Instant::now(), NoteEvent::Wheel { value }));
+            }
             _ => {}
         }
     }
@@ -259,6 +264,12 @@ impl TaktApp {
                         self.record_note_off_at(pitch, self.tick_at(when));
                     }
                 }
+                NoteEvent::Wheel { value } => {
+                    if target.is_some() && self.recording && self.playing {
+                        self.recording_wheel.push((self.tick_at(when), value));
+                        self.wheel_held = value != 0;
+                    }
+                }
             }
         }
     }
@@ -287,6 +298,8 @@ mod tests {
         play(&[0x90, 50, 90]);
         assert_eq!(play(&[0xB0, 123, 0]), [NoteEvent::Off { pitch: 50 }]);
         assert_eq!(play(&[0xF8]), []);
+        assert_eq!(play(&[0xE0, 0, 64]), [NoteEvent::Wheel { value: 0 }]);
+        assert_eq!(play(&[0xE0, 127, 127]), [NoteEvent::Wheel { value: 8191 }]);
     }
 
     #[test]

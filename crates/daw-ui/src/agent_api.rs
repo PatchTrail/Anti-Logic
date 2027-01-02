@@ -597,14 +597,15 @@ impl TaktApp {
         } else {
             track.clips.first()
         };
-        let Some(Clip::Midi { id, name, notes, .. }) = clip else {
+        let Some(Clip::Midi { id, name, notes, pitch_bend, .. }) = clip else {
             return (404, json!({ "error": "MIDI clip not found" }));
         };
         let list: Vec<Value> = notes
             .iter()
             .map(|n| json!({ "id": n.id.0, "pitch": n.pitch, "start": n.start.0, "length": n.length.0, "velocity": n.velocity, "muted": n.muted }))
             .collect();
-        (200, json!({ "track_id": tid.0, "clip_id": id.0, "name": name, "notes": list }))
+        let bends: Vec<Value> = pitch_bend.iter().map(|(t, v)| json!({ "tick": t.0, "value": v })).collect();
+        (200, json!({ "track_id": tid.0, "clip_id": id.0, "name": name, "notes": list, "pitch_bend": bends }))
     }
 
     fn agent_transport(&mut self, body: &Value) -> (u16, Value) {
@@ -1024,11 +1025,16 @@ impl TaktApp {
         let Some(ci) = clip_idx else {
             return (404, json!({ "error": "Clip not found" }));
         };
-        let Clip::Midi { notes, .. } = &mut track.clips[ci] else {
+        let Clip::Midi { notes, pitch_bend, .. } = &mut track.clips[ci] else {
             return (400, json!({ "error": "Target clip is not MIDI" }));
         };
+        let new_bend = body.get("pitch_bend").and_then(Value::as_array);
         match op {
-            "clear" => notes.clear(),
+            "clear" => {
+                notes.clear();
+                pitch_bend.clear();
+            }
+            "add" if new_bend.is_some() && body.get("notes").is_none() => {}
             "add" | "replace" => {
                 let Some(arr) = body.get("notes").and_then(Value::as_array) else {
                     return (400, json!({ "error": "Missing 'notes' array" }));
@@ -1053,6 +1059,14 @@ impl TaktApp {
                 notes.sort_by_key(|n| (n.start, n.pitch));
             }
             _ => return (400, json!({ "error": format!("Unknown notes op '{op}'") })),
+        }
+        if let Some(points) = new_bend {
+            let number = |p: &Value, key: &str| p.get(key).and_then(Value::as_i64).unwrap_or(0);
+            *pitch_bend = points
+                .iter()
+                .map(|p| (Tick(number(p, "tick").clamp(0, MAX_AGENT_TICK)), number(p, "value").clamp(-8192, 8191) as i16))
+                .collect();
+            pitch_bend.sort_by_key(|p| p.0);
         }
         let count = notes.len();
         self.commit_edit("Agent Edit Notes", before);

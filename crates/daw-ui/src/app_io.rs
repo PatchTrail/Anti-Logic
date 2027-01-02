@@ -10,6 +10,9 @@ impl TaktApp {
         self.playing = false;
         self.recording = false;
         self.recording_notes.clear();
+        self.recording_wheel.clear();
+        self.wheel_held = false;
+        self.recording_clip = None;
         self.mic_rec_active = false;
         self.mic_rec_buffer.clear();
         self.mic_rec_target_track = None;

@@ -136,7 +136,7 @@ Plug in a MIDI keyboard or controller, also while Anti-Logic is running. It conn
 - **Record:** Press record as usual. Notes are placed at the moment you pressed the keys, with how hard you played them.
 - **Arm a track (the red dot next to `M` and `S`):** That track now gets everything you play, whichever track you select. Without an armed track, the selected one is used. On an audio track, the dot also turns the microphone on and records it there. You can arm one instrument and one audio track together, to sing and play at once.
 - **Mod wheel and knobs** are passed on to SoundFonts and plugins. Plugins decide what they do with them: many have a "MIDI learn" function.
-- **Sustain pedal** works with every instrument. **Pitch bend** works with the built-in synth, SoundFonts and plugins while you play, but is not recorded yet.
+- **Sustain pedal** works with every instrument. **Pitch bend** works with the built-in synth, SoundFonts and plugins, and is recorded with the notes. The **Pitch Bend** lane of the Piano Roll shows it: drag to change it, right-click to remove it from the clip.
 - **On / Off** and the list of connected devices are in **`Prefs` > `Audio & Theme`**. Some Windows drivers let only one program use a device at a time, so turn it off if another program needs it.
 - On Linux and macOS, other programs can send notes to the port named **`Anti-Logic`**.
 
@@ -281,7 +281,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `GET /v1/state` | — | `project`, `project_file`, `dirty`, `bpm`, `time_sig`, `playing`, `recording`, `playhead_samples`, `playhead_bbt`, `loop_enabled`, `loop_start`, `loop_end`, `selected_track`, `selected_clip`, `peak_l`, `peak_r`, `cpu_load`, `xruns`, `master`, `tracks` | Full snapshot; see nested fields below. |
 | `GET /v1/plugins` | — | `count`, `plugins`: `[{id, format, name, vendor, is_instrument}]` | Cached scanned CLAP/VST3/LV2 plugins. |
 | `GET /v1/kits` | — | `kits`: `[{id, name}]` | Available built-in and custom drum kits. |
-| `GET /v1/notes` | Query: `track_id` (required), `clip_id` (optional) | `track_id`, `clip_id`, `name`, `notes`: `[{id, pitch, start, length, velocity, muted}]` | Defaults to the track's first clip if `clip_id` is omitted. |
+| `GET /v1/notes` | Query: `track_id` (required), `clip_id` (optional) | `track_id`, `clip_id`, `name`, `notes`: `[{id, pitch, start, length, velocity, muted}]`, `pitch_bend`: `[{tick, value}]` | Defaults to the track's first clip if `clip_id` is omitted. |
 | `POST /v1/transport` | `action` (`"play"`, `"stop"`, `"record"`, `"seek"`, `"bpm"`, `"loop"`, `"metronome"`); action fields: `enabled` (opt for `record`, `loop`, `metronome`), `samples` or `tick` (`seek`), `bpm` (`bpm`, clamped `20–400`), `start` / `end` (opt for `loop`) | `ok`, `playing`, `playhead_samples` | Controls playback, recording, tempo, Cycle range, and metronome. |
 | `POST /v1/track/mix` | `track_id` (required); opt: `gain_db` (`-48..6`), `pan` (`-1..1`), `muted`, `solo`, `locked`, `armed`, `name`, `reverb_send` / `delay_send` (`0..1`), `group` (name; created if new, `null` for none) | `ok`, `track_id` | Returns `423` if locked when changing `gain_db`, `pan`, or `name` without `locked: false`. |
 | `POST /v1/track/select` | `track_id` (required); opt: `clip_id` | `ok`, `selected_track`, `selected_clip` | Selects a track and clip (defaults to first clip). |
@@ -305,7 +305,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) or `window` (`"file_menu"`, `"clip_menu"`, `"recent"`, `"plugins"`, `"free_plugins"`, `"manual"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences, a menu or a window. |
 | `POST /v1/track/freeze` | `track_id` (required) | Task JSON (same as `GET /v1/task`) | Freezes the track, or unfreezes it if it is frozen. Returns `409` if the track is empty or a task is running. |
 | `POST /v1/project/share_copy` | `path` (required) | Task JSON (same as `GET /v1/task`) | Saves a copy with recordings of all plugin tracks. |
-| `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]` | `ok`, `note_count` | Edits MIDI notes in a clip. Respects Track Lock. |
+| `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]`, `pitch_bend`: `[{tick, value}]` (`-8192` to `8191`; replaces the clip's pitch bend) | `ok`, `note_count` | Edits MIDI notes in a clip. `"clear"` removes notes and pitch bend. Respects Track Lock. |
 | `POST /v1/import_audio` | `path` (required) | `ok`, `track_id`, `clip_id` | Imports an audio file onto a new track at the playhead. |
 | `POST /v1/clip/clean` | `track_id`, `clip_id` (required); opt: `strength` (`"light"`, `"normal"` default, `"strong"`) | Task JSON (same as `GET /v1/task`) | Starts background noise removal. Returns `409` if locked or busy. |
 | `POST /v1/clip/split` | `track_id`, `clip_id` (required); opt: `tick` (default: playhead) | `ok`, `left_clip_id`, `right_clip_id` | Cuts a clip in two. |

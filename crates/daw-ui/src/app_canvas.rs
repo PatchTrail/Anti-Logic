@@ -3,6 +3,35 @@
 
 use crate::*;
 
+/// Write recorded wheel movements (song positions) into a clip. What the clip had in between is
+/// replaced. `loop_len` is set if the song was looping.
+fn write_wheel(into: &mut Vec<(Tick, i16)>, wheel: &[(Tick, i16)], clip_start: Tick, offset: Tick, loop_len: Option<Tick>) {
+    /// Closer movements than this cannot be heard as steps.
+    const STEP: i64 = 10;
+    let place = |t: Tick| {
+        let rel = t.0 - clip_start.0;
+        offset.0 + loop_len.map_or(rel.max(0), |len| rel.rem_euclid(len.0.max(240)))
+    };
+    let mut at = 0;
+    while at < wheel.len() {
+        // One pass of the loop.
+        let mut pass: Vec<(Tick, i16)> = Vec::new();
+        while let Some(&(t, value)) = wheel.get(at) {
+            let t = place(t);
+            match pass.last_mut() {
+                Some(last) if t < last.0.0 => break,
+                Some(last) if t < last.0.0 + STEP => last.1 = value,
+                _ => pass.push((Tick(t), value)),
+            }
+            at += 1;
+        }
+        let (from, to) = (pass[0].0, pass[pass.len() - 1].0);
+        into.retain(|p| p.0 < from || p.0 > to);
+        into.extend(pass);
+    }
+    into.sort_by_key(|p| p.0);
+}
+
 impl TaktApp {
     pub(crate) fn auto_frame_piano_roll(&mut self) {
         let Some(tid) = self.selected_track else {
@@ -270,6 +299,7 @@ impl TaktApp {
             cid
         };
         self.recording_notes.insert(pitch, (clip_id, tick, velocity));
+        self.recording_clip = Some(clip_id);
     }
 
     pub(crate) fn record_note_off(&mut self, pitch: u8) {
@@ -294,10 +324,13 @@ impl TaktApp {
         };
         let before = self.project.clone();
         let nid = self.ids.note();
+        let wheel = std::mem::take(&mut self.recording_wheel);
         if let Some(Clip::Midi {
             start: clip_start,
             length: clip_len,
+            content_offset_ticks,
             notes,
+            pitch_bend,
             ..
         }) = self.find_clip_mut(tid, cid)
         {
@@ -311,10 +344,11 @@ impl TaktApp {
                 }
                 (rs, d)
             };
+            write_wheel(pitch_bend, &wheel, *clip_start, *content_offset_ticks, loop_len_opt);
             notes.push(MidiNote {
                 id: nid,
                 pitch,
-                start: rel_start,
+                start: Tick(rel_start.0 + content_offset_ticks.0),
                 length: dur,
                 velocity,
                 muted: false,
@@ -327,6 +361,29 @@ impl TaktApp {
         let held: Vec<u8> = self.recording_notes.keys().copied().collect();
         for pitch in held {
             self.record_note_off(pitch);
+        }
+        // The wheel usually springs back after the last note. Let go of it if it is still held.
+        let clip = self.recording_clip.take();
+        let mut wheel = std::mem::take(&mut self.recording_wheel);
+        let found = self.project.tracks.iter().filter(|t| !t.locked).find_map(|t| {
+            t.clips.iter().find(|c| Some(c.id()) == clip).map(|c| (t.id, c))
+        });
+        let Some((tid, Clip::Midi { id, .. })) = found else {
+            return;
+        };
+        let (cid, now) = (*id, self.current_tick());
+        if std::mem::take(&mut self.wheel_held) {
+            wheel.push((now, 0));
+        }
+        if wheel.is_empty() {
+            return;
+        }
+        let p = &self.project;
+        let loop_len = (p.loop_enabled && p.loop_end > p.loop_start).then(|| Tick(p.loop_end.0 - p.loop_start.0));
+        let before = self.project.clone();
+        if let Some(Clip::Midi { start, content_offset_ticks, pitch_bend, .. }) = self.find_clip_mut(tid, cid) {
+            write_wheel(pitch_bend, &wheel, *start, *content_offset_ticks, loop_len);
+            self.commit_edit("Record Pitch Wheel", before);
         }
     }
 
@@ -833,6 +890,7 @@ impl TaktApp {
             | PianoRollMsg::MoveNotes { track, .. }
             | PianoRollMsg::ResizeNote { track, .. }
             | PianoRollMsg::SetVelocity { track, .. }
+            | PianoRollMsg::ClearPitchBend { track, .. }
             | PianoRollMsg::SetPitchBend { track, .. } => self.is_track_locked(*track),
             _ => false,
         };
@@ -981,14 +1039,26 @@ impl TaktApp {
                 PianoRollMsg::SetPitchBend { track, clip, rel_tick, value } => {
                     self.undo.begin_group("Edit Pitch Bend", &self.project);
                     if let Some(Clip::Midi { pitch_bend, .. }) = self.find_clip_mut(track, clip) {
-                        if let Some(p) = pitch_bend.iter_mut().find(|(t, _)| (t.0 - rel_tick.0).abs() < 120) {
-                            p.1 = value;
+                        let near = |t: Tick| (t.0 - rel_tick.0).abs() < 120;
+                        if let Some(i) = pitch_bend.iter().position(|p| near(p.0)) {
+                            pitch_bend[i].1 = value;
+                            // A recorded movement has many positions close together.
+                            let keep = pitch_bend[i].0;
+                            pitch_bend.retain(|p| p.0 == keep || !near(p.0));
                         } else {
                             pitch_bend.push((rel_tick, value));
                         }
                         pitch_bend.sort_by_key(|p| p.0);
                     }
                     self.push_snapshot();
+                }
+                PianoRollMsg::ClearPitchBend { track, clip } => {
+                    let before = self.project.clone();
+                    if let Some(Clip::Midi { pitch_bend, .. }) = self.find_clip_mut(track, clip) {
+                        pitch_bend.clear();
+                        self.commit_edit("Clear Pitch Bend", before);
+                        self.notice = "Removed the pitch bend of this clip (Undo to restore)".into();
+                    }
                 }
                 PianoRollMsg::ScrollPitch(delta) => {
                     let max_low = (108 - self.piano_pitch_span).clamp(12, 96);
@@ -1484,5 +1554,28 @@ impl TaktApp {
                     self.last_autosave = Instant::now();
                 }
         iced::Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_movements_replace_what_was_there() {
+        let wheel = [(Tick(1000), 100), (Tick(1004), 200), (Tick(1100), 300)];
+        let mut bends = vec![(Tick(0), 1), (Tick(50), 2), (Tick(500), 3)];
+        write_wheel(&mut bends, &wheel, Tick(960), Tick::ZERO, None);
+        assert_eq!(bends, [(Tick(0), 1), (Tick(40), 200), (Tick(140), 300), (Tick(500), 3)]);
+
+        // Around the end of a loop, in a clip whose first beat was cut off.
+        let mut bends = Vec::new();
+        write_wheel(&mut bends, &[(Tick(1900), 5), (Tick(970), 6)], Tick(960), Tick(960), Some(Tick(960)));
+        assert_eq!(bends, [(Tick(970), 6), (Tick(1900), 5)]);
+
+        // Moved before the clip starts: only the last position counts.
+        let mut bends = Vec::new();
+        write_wheel(&mut bends, &[(Tick(100), 5), (Tick(600), 6)], Tick(960), Tick::ZERO, None);
+        assert_eq!(bends, [(Tick(0), 6)]);
     }
 }

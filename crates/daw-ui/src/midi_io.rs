@@ -64,6 +64,7 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
                 length,
                 content_offset_ticks,
                 notes,
+                pitch_bend,
                 ..
             } = clip
             else {
@@ -71,6 +72,11 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
             };
             let win_lo = content_offset_ticks.0.max(0);
             let win_hi = win_lo + length.0.max(0);
+            for (t, value) in pitch_bend.iter().filter(|(t, _)| (win_lo..win_hi).contains(&t.0)) {
+                let bend = midly::PitchBend::from_int((*value).clamp(-8192, 8191));
+                let at = (start.0 + t.0 - win_lo).max(0) as u64;
+                evs.push((at, TrackEventKind::Midi { channel: ch, message: MidiMessage::PitchBend { bend } }));
+            }
             for n in notes {
                 if n.muted {
                     continue;
@@ -112,7 +118,8 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
                         message: MidiMessage::NoteOff { .. },
                         ..
                     } => 1u8,
-                    _ => 2u8,
+                    TrackEventKind::Midi { message: MidiMessage::PitchBend { .. }, .. } => 2u8,
+                    _ => 3u8,
                 };
                 (*t, ord)
             });
@@ -182,6 +189,7 @@ pub fn import_mid_into_project(
         let mut active: HashMap<(u8, u8), Vec<(i64, u8)>> = HashMap::new();
         let mut ch_notes: std::collections::BTreeMap<u8, (Vec<MidiNote>, i64)> =
             std::collections::BTreeMap::new();
+        let mut ch_bends: HashMap<u8, Vec<(Tick, i16)>> = HashMap::new();
 
         for ev in tr {
             abs_src += ev.delta.as_int() as u64;
@@ -228,6 +236,9 @@ pub fn import_mid_into_project(
                             });
                         }
                     }
+                    MidiMessage::PitchBend { bend } => {
+                        ch_bends.entry(channel.as_int()).or_default().push((Tick(tick), bend.as_int()));
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -239,6 +250,8 @@ pub fn import_mid_into_project(
                 continue;
             }
             notes.sort_by_key(|n| (n.start.0, n.pitch));
+            // Many files only reset the wheel at the start: nothing worth showing.
+            let pitch_bend = ch_bends.remove(&ch).filter(|b| b.iter().any(|p| p.1 != 0)).unwrap_or_default();
             notes_added += notes.len();
             let bar = daw_core::ticks_per_bar(project.time_sig);
             let clip_len = ((max_end + bar - 1) / bar).max(1) * bar;
@@ -279,7 +292,7 @@ pub fn import_mid_into_project(
                     fade_in_curve: AutomationCurve::Linear,
                     fade_out_curve: AutomationCurve::Linear,
                     notes,
-                    pitch_bend: Vec::new(),
+                    pitch_bend,
                     loop_enabled: false,
                     gain_db: 0.0,
                     automation: Vec::new(),
@@ -329,7 +342,13 @@ mod tests {
     fn mid_roundtrip_preserves_tempo_tracks_and_notes() {
         let tmp = tempfile::tempdir().unwrap();
         let mid_path = tmp.path().join("roundtrip.mid");
-        let proj = Project::new_starter();
+        let mut proj = Project::new_starter();
+        let bends = vec![(Tick(0), 0), (Tick(480), 8191), (Tick(960), -8192)];
+        for clip in proj.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            if let Clip::Midi { pitch_bend, .. } = clip {
+                *pitch_bend = bends.clone();
+            }
+        }
         let exported = export_project_to_mid(&proj, &mid_path).unwrap();
         assert!(exported >= 4);
 
@@ -340,6 +359,7 @@ mod tests {
         let (tracks, notes) = import_mid_into_project(&mut target, &mut ids, &mid_path).unwrap();
         assert_eq!(tracks, 1);
         assert_eq!(notes, exported);
+        assert!(matches!(&target.tracks[0].clips[0], Clip::Midi { pitch_bend, .. } if *pitch_bend == bends));
         assert!((target.build_tempo_map().initial_bpm() - 120.0).abs() < 0.5);
     }
 

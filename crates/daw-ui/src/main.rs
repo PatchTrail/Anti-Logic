@@ -274,6 +274,11 @@ struct TaktApp {
     track_name_draft: String,
     logo_handle: image::Handle,
     recording_notes: HashMap<u8, (ClipId, Tick, u8)>, // pitch -> (clip, start_tick, vel)
+    /// Pitch wheel movements (song position, value) not yet written into `recording_clip`.
+    recording_wheel: Vec<(Tick, i16)>,
+    wheel_held: bool,
+    /// The clip the last note was recorded into.
+    recording_clip: Option<ClipId>,
     sample_rate: u32,
     pending_recovery: Option<PathBuf>,
     close_confirm_open: bool,
@@ -511,6 +516,9 @@ impl TaktApp {
                 include_bytes!("../../../assets/branding/emblem-32.rgba").to_vec(),
             ),
             recording_notes: HashMap::new(),
+            recording_wheel: Vec::new(),
+            wheel_held: false,
+            recording_clip: None,
             sample_rate,
             pending_recovery,
             close_confirm_open: false,
@@ -943,9 +951,11 @@ impl TaktApp {
                         return iced::Task::none();
                     }
                     let before = self.project.clone();
-                    if let Some(Clip::Midi { notes, .. }) = self.find_clip_mut(tid, cid) {
+                    if let Some(Clip::Midi { notes, pitch_bend, .. }) = self.find_clip_mut(tid, cid) {
                         notes.clear();
+                        pitch_bend.clear();
                         self.recording_notes.clear();
+                        self.recording_wheel.clear();
                         self.commit_edit("Clear Loop Clip", before);
                         self.notice = "Cleared active clip notes (Ctrl+Z / Undo to restore)".into();
                     }
