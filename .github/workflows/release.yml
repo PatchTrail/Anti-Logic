@@ -62,7 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binaries (Experimental / Untested)
         run: cargo build --release -p daw-ui -p daw-scan
-      - name: Stage portable Windows bundle (drums, SoundFont & demo song)
+      - name: Stage Windows files (drums, SoundFont & demo song)
         shell: pwsh
         run: |
           $pkg = "dist/anti-logic-windows-x86_64"
@@ -76,18 +76,13 @@ jobs:
           @"
           Anti-Logic Windows Build (${{ github.ref_name }})
           =================================================
-          WARNING: EXPERIMENTAL / UNTESTED ON NATIVE WINDOWS HARDWARE
+          WARNING: EXPERIMENTAL
           Built automatically by GitHub Actions with static CRT, bundled CC0 drums,
           GeneralUser GS SoundFont, and the 'Back Again' demo song so it runs offline.
-          - Portable ZIP: unzip anywhere and double-click anti-logic.exe (just like Blender).
-          - Installer EXE: run anti-logic-${{ github.ref_name }}-windows-x86_64-setup.exe for
-            Start Menu/Desktop shortcuts, .alo file association, and clean uninstall.
           - Audio uses WASAPI via cpal.
-          - CLAP & VST3 audio, state persistence, and the dark Controls View are enabled (LV2 via lilv is Linux-only).
-          - Native X11 pop-out plugin editors are currently Linux-only.
+          - CLAP & VST3 plugins work, with their own windows (LV2 is Linux-only).
           Please report any issues on https://github.com/PatchTrail/Anti-Logic/issues
           "@ | Set-Content "$pkg/WINDOWS_README.txt"
-          Compress-Archive -Path $pkg -DestinationPath "dist/anti-logic-${{ github.ref_name }}-windows-x86_64.zip"
       - name: Build Windows Setup EXE installer (Inno Setup)
         shell: pwsh
         run: |
@@ -107,9 +102,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
-          path: |
-            dist/*.zip
-            dist/*-setup.exe
+          path: dist/*-setup.exe
 
   release:
     needs: [build-linux, build-windows]
@@ -128,11 +121,10 @@ jobs:
             ## Downloads
             - **Linux (`x86_64`):** `anti-logic-${{ github.ref_name }}-linux-x86_64.tar.gz` *(primary, tested platform)*
             - **Windows Installer (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64-setup.exe` *(per-user Setup wizard, Start Menu/Desktop shortcuts, `.alo` file association, uninstaller)*
-            - **Windows Portable (`x86_64`):** `anti-logic-${{ github.ref_name }}-windows-x86_64.zip` *(unzip anywhere and double-click `anti-logic.exe` — just like Blender)*
 
             All release bundles include all 6 built-in drum kits (2 bundled CC0 WAV kits + 4 procedural kits), **GeneralUser GS v2.0.3** SoundFont (with license), all built-in synths & FX, and the original **`Back Again`** (`117 BPM`) demo song preloaded on startup — press **Space** to play!
 
-            > **Windows Warning:** The Windows installer and portable ZIP are **EXPERIMENTAL / UNTESTED on native Windows hardware** — built automatically by GitHub Actions (static CRT, no extra runtime download required). Please report issues if you try them!
+            > **Windows Warning:** The Windows installer is **EXPERIMENTAL** — built automatically by GitHub Actions (static CRT, no extra runtime download required). Please report issues if you try them!
 
             ## Screenshots
             ![Timeline & Dual-Bank Drums](https://raw.githubusercontent.com/PatchTrail/Anti-Logic/main/docs/images/timeline-and-drums.png)
@@ -147,5 +139,4 @@ jobs:
             - **[LSP Plugins](https://lsp-plug.in/)** — EQs, compressors, limiters, delays & analyzers (`LV2` / `CLAP` / `VST3`, primarily Linux)
           files: |
             artifacts/linux-x86_64/*.tar.gz
-            artifacts/windows-x86_64/*.zip
             artifacts/windows-x86_64/*-setup.exe

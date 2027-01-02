@@ -253,6 +253,7 @@ pub(crate) enum Message {
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
     ToggleTrackLock(TrackId),
+    ToggleTrackArm(TrackId),
     ToggleClipLoop(TrackId, daw_core::ClipId),
     ToggleSelectedClipLoop,
     // Synth params

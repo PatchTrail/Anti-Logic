@@ -116,9 +116,11 @@ Heavy songs are spread over several processor cores by themselves, and exports u
 
 ### MIDI Keyboards & Controllers
 
-Plug in a MIDI keyboard or controller, also while Anti-Logic is running. It connects by itself and plays the **selected track**.
+Plug in a MIDI keyboard or controller, also while Anti-Logic is running. It connects by itself and plays the **selected track**, or the **armed** one (see below).
 
 - **Record:** Press record as usual. Notes are placed at the moment you pressed the keys, with how hard you played them.
+- **Arm a track (the red dot next to `M` and `S`):** That track now gets everything you play, whichever track you select. Without an armed track, the selected one is used. On an audio track, the dot also turns the microphone on and records it there. You can arm one instrument and one audio track together, to sing and play at once.
+- **Mod wheel and knobs** are passed on to SoundFonts and plugins. Plugins decide what they do with them: many have a "MIDI learn" function.
 - **Sustain pedal** works with every instrument. **Pitch bend** works with the built-in synth, SoundFonts and plugins while you play, but is not recorded yet.
 - **On / Off** and the list of connected devices are in **`Prefs` > `Audio & Theme`**. Some Windows drivers let only one program use a device at a time, so turn it off if another program needs it.
 - On Linux and macOS, other programs can send notes to the port named **`Anti-Logic`**.
@@ -164,7 +166,7 @@ Both **Clean Vocal** and **Split** run in the background with a progress card an
 
 - Click **`Plugins`** to scan for plugins in the background without freezing the window. Add extra folders in **`Prefs` > `Folders & Plugins`**.
 - Filter by **`All`**, **`CLAP`**, **`VST3`**, or **`LV2`**, or search by name, vendor, or URI. Scanned plugins are cached so projects reopen with live plugins right away.
-- Tweak knobs in the built-in dark Controls panel (**`Top 12`** or **`All`** with search), or click **`Pop-out UI`** on Linux to open the plugin's own window (for example, to browse presets). Click **`Save State`** to store the patch inside your `.alo` file.
+- Tweak knobs in the built-in dark Controls panel (**`Top 12`** or **`All`** with search), or click **`Pop-out UI`** to open the plugin's own window (for example, to browse presets). Click **`Save State`** to store the patch inside your `.alo` file.
 - **Unsaved changes in plugin windows:** When you change settings inside a **VST3** or **LV2** plugin window, Anti-Logic compares the saved state while the window is open, when it closes, and before quitting or switching projects. Those edits now trigger the unsaved-changes prompt. *(CLAP plugins report changes directly. A plugin that writes a new timestamp on every save cannot be compared automatically.)*
 - **Recommended free plugins *(optional — not bundled)*:**
   - [Surge XT](https://surge-synthesizer.github.io/) (`CLAP` / `VST3` / `LV2`)
@@ -197,6 +199,7 @@ Default global shortcuts:
 Fixed studio keys:
 - **`F1–F9`:** Live Mute/Unmute Tracks 1–9
 - **`Shift+R`:** Clear the active loop clip
+- **`Typing`** in the top bar turns Musical Typing on and off. While it is off, the keys below play nothing and shortcuts still work.
 - **`A–L, W/E/T/Y/U/O/P`:** Musical Typing notes (**`Z`/`X`** octave, **`C`/`V`** velocity)
 - **`Ctrl+I`:** Isolate selected notes (**`Solo Sel`**) in Piano Roll
 - **`Shift + Wheel`:** Scroll timeline or Piano Roll horizontally
@@ -254,7 +257,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `GET /v1/kits` | — | `kits`: `[{id, name}]` | Available built-in and custom drum kits. |
 | `GET /v1/notes` | Query: `track_id` (required), `clip_id` (optional) | `track_id`, `clip_id`, `name`, `notes`: `[{id, pitch, start, length, velocity, muted}]` | Defaults to the track's first clip if `clip_id` is omitted. |
 | `POST /v1/transport` | `action` (`"play"`, `"stop"`, `"record"`, `"seek"`, `"bpm"`, `"loop"`, `"metronome"`); action fields: `enabled` (opt for `record`, `loop`, `metronome`), `samples` or `tick` (`seek`), `bpm` (`bpm`, clamped `20–400`), `start` / `end` (opt for `loop`) | `ok`, `playing`, `playhead_samples` | Controls playback, recording, tempo, Cycle range, and metronome. |
-| `POST /v1/track/mix` | `track_id` (required); opt: `gain_db` (`-48..6`), `pan` (`-1..1`), `muted`, `solo`, `locked`, `name`, `reverb_send` / `delay_send` (`0..1`), `group` (name; created if new, `null` for none) | `ok`, `track_id` | Returns `423` if locked when changing `gain_db`, `pan`, or `name` without `locked: false`. |
+| `POST /v1/track/mix` | `track_id` (required); opt: `gain_db` (`-48..6`), `pan` (`-1..1`), `muted`, `solo`, `locked`, `armed`, `name`, `reverb_send` / `delay_send` (`0..1`), `group` (name; created if new, `null` for none) | `ok`, `track_id` | Returns `423` if locked when changing `gain_db`, `pan`, or `name` without `locked: false`. |
 | `POST /v1/track/select` | `track_id` (required); opt: `clip_id` | `ok`, `selected_track`, `selected_clip` | Selects a track and clip (defaults to first clip). |
 | `POST /v1/track/drum_kit` | `track_id`, `kit_id` (required); opt: `bank` (`"A"` or `"B"`, default `"A"`) | `ok`, `track_id`, `bank`, `kit_id` | Swaps the kit on a DrumSampler bank. Respects Track Lock. |
 | `POST /v1/trigger_pad` | `track_id`, `pad` (`0..=15`, required); opt: `bank` (`"A"` or `"B"`), `velocity` (`1..=127`) | `ok`, `track_id`, `pad`, `bank`, `pitch`, `velocity`, `recorded` | Triggers a drum pad; records it when playing and recording. Returns `423` if recording on a locked track. |
@@ -266,7 +269,10 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/group/mix` | `group` (name, required); opt: `gain_db` (`-48..6`), `muted` | `ok`, `group`, `gain_db`, `muted` | Volume and mute of a track group. |
 | `POST /v1/screenshot` | `output_path` (`.png`) | `output_path`, `width`, `height` | Saves a picture of the Anti-Logic window, and nothing else on the screen. |
 | `GET /v1/mic`, `POST /v1/mic` | opt: `armed`, `device` | `armed`, `connected`, `recording`, `device`, `devices`, `level` | Arms the microphone and picks the device. Record with `/v1/transport` `record`. |
-| `GET /v1/midi`, `POST /v1/midi` | opt: `enabled` | `ok`, `enabled`, `devices` | Shows connected MIDI devices, and turns MIDI input on or off. |
+| `GET /v1/midi`, `POST /v1/midi` | opt: `enabled`, `typing` | `ok`, `enabled`, `devices`, `typing`, `plays_track` | Shows connected MIDI devices and which track they play, and turns MIDI input or Musical Typing on or off. |
+| `POST /v1/plugins/scan` | — | `ok`, `count`, `message` | Looks for plugins in the background. |
+| `POST /v1/plugins/add` | `id` (from `/v1/plugins`, required); opt: `track_id` (effects; Master without it) | `ok`, `device_id`, `track_id` | Instruments get a new track. |
+| `POST /v1/plugins/window` | `device_id` (required); opt: `open` (default `true`) | `ok`, `open` | Opens or closes the plugin's own window. |
 | `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences. |
 | `POST /v1/track/freeze` | `track_id` (required) | Task JSON (same as `GET /v1/task`) | Freezes the track, or unfreezes it if it is frozen. Returns `409` if the track is empty or a task is running. |
 | `POST /v1/project/share_copy` | `path` (required) | Task JSON (same as `GET /v1/task`) | Saves a copy with recordings of all plugin tracks. |

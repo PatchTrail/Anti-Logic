@@ -221,14 +221,15 @@ impl TaktApp {
         self.tempo_map.samples_to_tick(at, self.sample_rate)
     }
 
-    /// Once per frame: aim the devices at the selected track and record what was played.
+    /// Once per frame: aim the devices at the armed or selected track and record what was played.
     pub(crate) fn poll_midi_inputs(&mut self) {
+        let target = self.midi_target();
         let Some(midi) = &mut self.midi_inputs else {
             return;
         };
         if let Some(a) = &self.audio {
             let inbox = a.midi_inbox();
-            inbox.set_track(self.selected_track);
+            inbox.set_track(target);
             if let Ok(mut p) = midi.player.lock()
                 && !p.inbox.as_ref().is_some_and(|i| Arc::ptr_eq(i, inbox))
             {
@@ -249,8 +250,8 @@ impl TaktApp {
             match event {
                 NoteEvent::On { pitch, velocity } => {
                     self.last_note_label = format!("{} v{velocity}", TypingKeyboard::note_name(pitch));
-                    if self.recording && self.playing {
-                        self.record_note_on_at(pitch, velocity, self.tick_at(when));
+                    if let Some(tid) = target.filter(|_| self.recording && self.playing) {
+                        self.record_note_on_at(tid, pitch, velocity, self.tick_at(when));
                     }
                 }
                 NoteEvent::Off { pitch } => {

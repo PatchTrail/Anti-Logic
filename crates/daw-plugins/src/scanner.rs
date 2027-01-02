@@ -224,7 +224,7 @@ fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    Ok(vec![ScannedPlugin {
+    let first = ScannedPlugin {
         id: format!("vst3:{}", info.uid),
         format: PluginFormat::Vst3,
         name: info.name,
@@ -233,7 +233,24 @@ fn scan_vst3_bundle_in_process(path: &Path) -> Result<Vec<ScannedPlugin>, String
         path: path.to_path_buf(),
         is_instrument,
         features,
-    }])
+    };
+    // Some files hold a whole collection of plugins.
+    let classes = vst3_host::discovery::list_plugin_classes(path).map(|f| f.classes).unwrap_or_default();
+    let others: Vec<_> = classes
+        .into_iter()
+        .filter(|c| c.category == "Audio Module Class" && !c.class_id.eq_ignore_ascii_case(&info.uid))
+        .map(|c| ScannedPlugin {
+            id: format!("vst3:{}", c.class_id),
+            format: PluginFormat::Vst3,
+            name: c.name,
+            vendor: if c.vendor.is_empty() { first.vendor.clone() } else { c.vendor },
+            version: c.version,
+            path: path.to_path_buf(),
+            is_instrument: c.sub_categories.iter().any(|s| s == "Instrument" || s == "Synth"),
+            features: c.sub_categories,
+        })
+        .collect();
+    Ok(std::iter::once(first).chain(others).collect())
 }
 
 /// Run `daw-scan` on one bundle, killing it if the plugin hangs while loading.

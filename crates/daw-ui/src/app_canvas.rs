@@ -211,14 +211,7 @@ impl TaktApp {
             .find(|c| c.id() == clip_id)
     }
 
-    pub(crate) fn record_note_on(&mut self, pitch: u8, velocity: u8) {
-        self.record_note_on_at(pitch, velocity, self.current_tick());
-    }
-
-    pub(crate) fn record_note_on_at(&mut self, pitch: u8, velocity: u8, tick: Tick) {
-        let Some(tid) = self.selected_track else {
-            return;
-        };
+    pub(crate) fn record_note_on_at(&mut self, tid: TrackId, pitch: u8, velocity: u8, tick: Tick) {
         if self.is_track_locked(tid) {
             self.notice = "Track is locked — unlock it to record notes".into();
             return;
@@ -232,18 +225,22 @@ impl TaktApp {
         if is_audio {
             return;
         }
-        let clip_id = if let Some(cid) = self.selected_clip
-            && self
-                .project
-                .tracks
-                .iter()
-                .find(|t| t.id == tid)
-                .is_some_and(|t| t.clips.iter().any(|c| c.id() == cid && matches!(c, Clip::Midi { .. })))
-        {
+        let bar_ticks = ticks_per_bar(self.project.time_sig);
+        // The selected clip, or on a track that is armed but not selected, the clip at this place.
+        let clips = self.project.tracks.iter().find(|t| t.id == tid).map_or(&[][..], |t| &t.clips);
+        let mut midi_clips = clips.iter().rev().filter_map(|c| match c {
+            Clip::Midi { id, start, length, .. } => Some((*id, start.0, start.0 + length.0)),
+            _ => None,
+        });
+        let existing = match self.selected_clip {
+            Some(cid) if clips.iter().any(|c| c.id() == cid && matches!(c, Clip::Midi { .. })) => Some(cid),
+            _ if self.selected_track == Some(tid) => None,
+            _ => midi_clips.find(|(_, start, end)| (*start..end + bar_ticks).contains(&tick.0)).map(|(id, ..)| id),
+        };
+        let clip_id = if let Some(cid) = existing {
             cid
         } else {
             let cid = self.ids.clip();
-            let bar_ticks = ticks_per_bar(self.project.time_sig);
             let clip_start = Tick((tick.0 / bar_ticks) * bar_ticks);
             let before = self.project.clone();
             if let Some(t) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
@@ -264,8 +261,10 @@ impl TaktApp {
                     automation: Vec::new(),
                 });
             }
-            self.selected_clip = Some(cid);
-            self.heal_selection();
+            if self.selected_track == Some(tid) {
+                self.selected_clip = Some(cid);
+                self.heal_selection();
+            }
             self.commit_edit("Record MIDI Clip", before);
             self.invalidate_timeline();
             cid
@@ -395,6 +394,7 @@ impl TaktApp {
                 TimelineMsg::SelectTrack(tid) => return self.update(Message::SelectTrack(tid)),
                 TimelineMsg::ToggleMute(tid) => return self.update(Message::ToggleMute(tid)),
                 TimelineMsg::ToggleSolo(tid) => return self.update(Message::ToggleSolo(tid)),
+                TimelineMsg::ToggleArm(tid) => return self.update(Message::ToggleTrackArm(tid)),
                 TimelineMsg::ToggleLock(tid) => return self.update(Message::ToggleTrackLock(tid)),
                 TimelineMsg::SelectClip(tid, cid) => {
                     let changed = self.selected_track != Some(tid) || self.selected_clip != Some(cid);
@@ -1153,7 +1153,11 @@ impl TaktApp {
                     if self.kb.track_drum_modifier(physical_key, true) {
                         return iced::Task::none();
                     }
-                    let is_drum_track = self.selected_track.is_some_and(|tid| {
+                    if !self.keys_strip_open {
+                        return iced::Task::none(); // Typing is off: only shortcuts, which were handled above
+                    }
+                    let target = self.midi_target();
+                    let is_drum_track = target.is_some_and(|tid| {
                         self.project
                             .tracks
                             .iter()
@@ -1175,7 +1179,7 @@ impl TaktApp {
                             DrumKeyAction::TriggerPad { pad: idx, bank_b_override } => {
                                 let bank_b = bank_b_override.unwrap_or_else(|| self.effective_drum_bank_b());
                                 let pitch = (if bank_b { DRUM_BANK_B_BASE_NOTE } else { DRUM_BASE_NOTE }) + idx;
-                                let pad_name = self.selected_track.and_then(|tid| {
+                                let pad_name = target.and_then(|tid| {
                                     self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
                                         Some(DeviceKind::DrumSampler { pads, pads_b, .. }) => {
                                             let bp = if bank_b { pads_b } else { pads };
@@ -1187,13 +1191,13 @@ impl TaktApp {
                                 self.selected_drum_pad = idx;
                                 let raw_note = format!("{} {pad_name}", if bank_b { "B" } else { "A" });
                                 self.last_note_label = timeline::truncate_canvas_text(&raw_note, 82.0, 10.0);
-                                if let Some(tid) = self.selected_track
+                                if let Some(tid) = target
                                     && let Some(a) = &mut self.audio
                                 {
                                     a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: self.kb.velocity });
                                 }
-                                if self.recording && self.playing {
-                                    self.record_note_on(pitch, self.kb.velocity);
+                                if let Some(tid) = target.filter(|_| self.recording && self.playing) {
+                                    self.record_note_on_at(tid, pitch, self.kb.velocity, self.current_tick());
                                     // One-shot drum hits have no KeyReleased match in TypingKeyboard,
                                     // so commit the note immediately to avoid stranding it in recording_notes.
                                     self.record_note_off(pitch);
@@ -1206,7 +1210,7 @@ impl TaktApp {
                     match self.kb.handle_press(physical_key, repeat) {
                         KeyAction::NoteOn { pitch, velocity } => {
                             let label = if is_drum_track && (36..=51).contains(&pitch) {
-                                self.selected_track.and_then(|tid| {
+                                target.and_then(|tid| {
                                     self.project.tracks.iter().find(|t| t.id == tid).and_then(|t| match t.instrument.as_ref().map(|d| &d.kind) {
                                         Some(DeviceKind::DrumSampler { pads, .. }) => pads.iter().find(|p| p.index == pitch - 36).map(|p| p.name.clone()),
                                         _ => None,
@@ -1216,14 +1220,7 @@ impl TaktApp {
                                 TypingKeyboard::note_name(pitch)
                             };
                             self.last_note_label = format!("{label} v{velocity}");
-                            if let Some(tid) = self.selected_track
-                                && let Some(a) = &mut self.audio
-                            {
-                                a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity });
-                            }
-                            if self.recording && self.playing {
-                                self.record_note_on(pitch, velocity);
-                            }
+                            self.live_note_on(pitch, velocity);
                         }
                         KeyAction::OctaveChanged(o) => self.notice = format!("Octave: {o}"),
                         KeyAction::VelocityChanged(v) => self.notice = format!("Velocity: {v}"),
@@ -1236,14 +1233,7 @@ impl TaktApp {
                         return iced::Task::none();
                     }
                     if let KeyAction::NoteOff { pitch } = self.kb.handle_release(physical_key) {
-                        if let Some(tid) = self.selected_track
-                            && let Some(a) = &mut self.audio
-                        {
-                            a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
-                        }
-                        if self.recording_notes.contains_key(&pitch) {
-                            self.record_note_off(pitch);
-                        }
+                        self.live_note_off(pitch);
                     }
                 }
                 Event::Window(WinEvent::Unfocused) => {
@@ -1252,6 +1242,7 @@ impl TaktApp {
                     self.kb.release_all();
                     self.flush_recording_notes();
                     self.recording_notes.clear();
+                    self.live_notes.clear();
                     if let Some(a) = &mut self.audio {
                         a.all_notes_off();
                     }

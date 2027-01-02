@@ -6,6 +6,7 @@ mod agent_api;
 mod ai_task;
 mod agent_bridge;
 mod app_canvas;
+mod arm;
 mod app_devices;
 mod app_io;
 mod app_mic;
@@ -155,6 +156,10 @@ struct TaktApp {
     status_line: String,
     notice: String,
     selected_track: Option<TrackId>,
+    /// Tracks with the record dot on: at most one that plays notes and one audio track.
+    armed_tracks: Vec<TrackId>,
+    /// Live notes that sound now, and the track each was sent to.
+    live_notes: HashMap<u8, TrackId>,
     selected_clip: Option<ClipId>,
     selected_notes: HashSet<NoteId>,
     piano_isolate_notes: bool,
@@ -367,6 +372,8 @@ impl TaktApp {
             status_line,
             notice: String::new(),
             selected_track,
+            armed_tracks: Vec::new(),
+            live_notes: HashMap::new(),
             selected_clip,
             selected_notes: HashSet::new(),
             piano_isolate_notes: false,
@@ -855,7 +862,7 @@ impl TaktApp {
                     self.drawer_open = lay.drawer_open;
                     self.inspector_w = lay.inspector_w.clamp(205.0, 420.0);
                     self.drawer_ratio = lay.drawer_ratio.clamp(0.28, 0.80);
-                    self.keys_strip_open = lay.keys_strip_open;
+                    self.set_typing_keys(lay.keys_strip_open);
                     self.looper_open = lay.looper_open;
                     self.invalidate_timeline();
                     self.notice = format!("Loaded layout '{name}'");
@@ -1985,7 +1992,7 @@ impl TaktApp {
                     self.pending_action = Some(PendingDiscardAction::Quit);
                     self.close_confirm_open = true;
                 } else {
-                    return iced::exit();
+                    return self.quit();
                 }
             }
             Message::ConfirmSaveAndQuit => {

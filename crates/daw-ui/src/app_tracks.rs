@@ -50,7 +50,7 @@ impl TaktApp {
         }
         let mut recorded = false;
         if self.recording && self.playing && !self.is_track_locked(tid) {
-            self.record_note_on(pitch, vel);
+            self.record_note_on_at(tid, pitch, vel, self.current_tick());
             self.record_note_off(pitch);
             recorded = true;
         }
@@ -964,6 +964,7 @@ impl TaktApp {
                 self.tour_on_action(tour::TourEvent::DuplicatedTrack);
                 self.notice = format!("Duplicated as '{new_name}' — swap its instrument or preset freely");
             }
+            Message::ToggleTrackArm(tid) => self.set_track_armed(tid, !self.is_track_armed(tid)),
             Message::ToggleTrackLock(tid) => {
                 let before = self.project.clone();
                 let mut now_locked = false;
@@ -1261,29 +1262,20 @@ impl TaktApp {
                     Err(e) => self.notice = e,
                 }
             }
-            Message::ToggleKeysStrip => self.keys_strip_open = !self.keys_strip_open,
+            Message::ToggleKeysStrip => {
+                self.set_typing_keys(!self.keys_strip_open);
+                self.notice = if self.keys_strip_open {
+                    "Typing is on: the letter keys play notes".into()
+                } else {
+                    "Typing is off: the letter keys no longer play notes".into()
+                };
+            }
             Message::KeysStrip(kmsg) => match kmsg {
                 KeysStripMsg::Press(pitch) => {
                     self.last_note_label = format!("{} v{}", TypingKeyboard::note_name(pitch), self.kb.velocity);
-                    if let Some(tid) = self.selected_track
-                        && let Some(a) = &mut self.audio
-                    {
-                        a.send_live_midi(tid, LiveMidiMsg::NoteOn { pitch, velocity: self.kb.velocity });
-                    }
-                    if self.recording && self.playing {
-                        self.record_note_on(pitch, self.kb.velocity);
-                    }
+                    self.live_note_on(pitch, self.kb.velocity);
                 }
-                KeysStripMsg::Release(pitch) => {
-                    if let Some(tid) = self.selected_track
-                        && let Some(a) = &mut self.audio
-                    {
-                        a.send_live_midi(tid, LiveMidiMsg::NoteOff { pitch });
-                    }
-                    if self.recording_notes.contains_key(&pitch) {
-                        self.record_note_off(pitch);
-                    }
-                }
+                KeysStripMsg::Release(pitch) => self.live_note_off(pitch),
             },
             Message::AddClapInstrument(choice) => {
                 let Some(meta) = self.scanned_plugins.iter().find(|p| p.id == choice.id).cloned() else {

@@ -37,7 +37,7 @@ A free music-making app (DAW) for Linux, written in Rust — **formerly Takt DAW
 - **Save portable projects and export:** Projects save as a single self-contained `.alo` v2 ZIP file with bundled audio, cleaned/split audio, and checksums (older `.alo` files and folders still open). Import **WAV**, **FLAC**, **MP3**, **M4A/AAC**, **OGG**, and **MIDI** (`.mid`). Export to **WAV**, **MP3**, **AAC** (`.m4a`/`.aac`), **FLAC**, **MIDI**, or individual track stems (**WAV**). MP3, AAC, and FLAC export need `ffmpeg` on your `PATH`.
 - **Customize and automate:** Switch between 3 dark themes (**Logic Graphite**, **Midnight OLED**, **Warm Analog**), save panel layouts, rebind hotkeys in **Prefs > Hotkeys**, and open the in-app manual (`?`). An optional local **AI Bridge** (`127.0.0.1`, off by default, Bearer token, Undo-safe) lets local scripts inspect and edit a live project.
 
-> **Platform note:** Anti-Logic is built and tested on Linux. Windows support is experimental and untested on native Windows hardware (native plugin pop-out windows are Linux-only; use the built-in Controls view on Windows).
+> **Platform note:** Anti-Logic is built and tested on Linux. Windows support is experimental.
 
 ## Screenshots
 

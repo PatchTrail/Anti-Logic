@@ -1207,6 +1207,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vst3-host",
+ "windows-sys 0.61.2",
  "x11rb 0.14.0",
 ]
 
@@ -5711,8 +5712,6 @@ dependencies = [
 [[package]]
 name = "vst3-host"
 version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791124a9066dca5ef1712efb9a91d6504805716f0e52da209f8494d4c08618fc"
 dependencies = [
  "core-foundation 0.10.1",
  "crossbeam-queue",

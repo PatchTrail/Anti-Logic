@@ -24,6 +24,7 @@ pub enum TimelineMsg {
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
     ToggleLock(TrackId),
+    ToggleArm(TrackId),
     SelectClip(TrackId, ClipId),
     OpenClipMenu { track: TrackId, clip: ClipId, x: f32, y: f32 },
     DeleteClip(TrackId, ClipId),
@@ -432,6 +433,7 @@ pub struct TimelineCanvas<'a> {
     pub playhead_tick: Tick,
     pub recording: bool,
     pub selected_track: Option<TrackId>,
+    pub armed_tracks: &'a [TrackId],
     pub selected_clip: Option<ClipId>,
     pub modifiers: iced::keyboard::Modifiers,
     pub scroll_x_beats: f32,
@@ -537,15 +539,19 @@ fn track_icon_kind(track: &daw_core::Track) -> IconKind {
 }
 
 fn mute_btn_rect(y: f32) -> Rectangle {
-    Rectangle::new(Point::new(42.0, y + 43.0), Size::new(22.0, 18.0))
+    Rectangle::new(Point::new(42.0, y + 43.0), Size::new(20.0, 18.0))
 }
 
 fn solo_btn_rect(y: f32) -> Rectangle {
-    Rectangle::new(Point::new(68.0, y + 43.0), Size::new(22.0, 18.0))
+    Rectangle::new(Point::new(64.0, y + 43.0), Size::new(20.0, 18.0))
 }
 
 fn lock_btn_rect(y: f32) -> Rectangle {
-    Rectangle::new(Point::new(94.0, y + 43.0), Size::new(22.0, 18.0))
+    Rectangle::new(Point::new(86.0, y + 43.0), Size::new(20.0, 18.0))
+}
+
+fn arm_btn_rect(y: f32) -> Rectangle {
+    Rectangle::new(Point::new(108.0, y + 43.0), Size::new(20.0, 18.0))
 }
 
 impl<'a> TimelineCanvas<'a> {
@@ -786,6 +792,10 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                         let lr = lock_btn_rect(y);
                         if lr.y >= RULER_HEIGHT && lr.contains(pos) {
                             return Some(Action::publish(TimelineMsg::ToggleLock(t.id)).and_capture());
+                        }
+                        let ar = arm_btn_rect(y);
+                        if ar.y >= RULER_HEIGHT && ar.contains(pos) {
+                            return Some(Action::publish(TimelineMsg::ToggleArm(t.id)).and_capture());
                         }
                         return Some(Action::publish(TimelineMsg::SelectTrack(t.id)).and_capture());
                     }
@@ -1194,7 +1204,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     );
                     frame.fill_text(Text {
                         content: "M".into(),
-                        position: Point::new(mr.x + 6.5, mr.y + 3.0),
+                        position: Point::new(mr.x + 5.5, mr.y + 3.0),
                         color: if track.strip.muted { Color::WHITE } else { theme::TEXT_SECONDARY },
                         size: 10.0.into(),
                         ..Text::default()
@@ -1216,7 +1226,7 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     );
                     frame.fill_text(Text {
                         content: "S".into(),
-                        position: Point::new(sr.x + 7.5, sr.y + 3.0),
+                        position: Point::new(sr.x + 6.5, sr.y + 3.0),
                         color: if track.solo { Color::from_rgb(0.10, 0.08, 0.02) } else { theme::TEXT_SECONDARY },
                         size: 10.0.into(),
                         ..Text::default()
@@ -1248,13 +1258,31 @@ impl<'a> canvas::Program<TimelineMsg> for TimelineCanvas<'a> {
                     draw_icon(
                         frame,
                         if track.locked { IconKind::Lock } else { IconKind::Unlock },
-                        Point::new(lr.x + 5.0, lr.y + 3.0),
+                        Point::new(lr.x + 4.0, lr.y + 3.0),
                         12.0,
                         if track.locked {
                             Color::from_rgb(0.10, 0.07, 0.02)
                         } else {
                             theme::TEXT_MUTED
                         },
+                    );
+                }
+
+                // Record dot: this track gets the keys or the microphone
+                let ar = arm_btn_rect(y);
+                if ar.y >= RULER_HEIGHT {
+                    let armed = self.armed_tracks.contains(&track.id);
+                    let ap = rounded_rect(ar.x, ar.y, ar.width, ar.height, 3.0);
+                    frame.fill(&ap, if armed { theme::ACCENT_RED } else { Color::from_rgb(0.135, 0.135, 0.148) });
+                    frame.stroke(
+                        &ap,
+                        Stroke::default()
+                            .with_color(if armed { Color::from_rgb(1.0, 0.62, 0.60) } else { theme::BORDER_SUBTLE })
+                            .with_width(1.0),
+                    );
+                    frame.fill(
+                        &Path::circle(ar.center(), 4.0),
+                        if armed { Color::WHITE } else { Color { a: 0.75, ..theme::ACCENT_RED } },
                     );
                 }
 

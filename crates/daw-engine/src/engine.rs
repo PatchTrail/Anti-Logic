@@ -1327,6 +1327,7 @@ impl AudioEngine {
             (DeviceDsp::External(ext), LiveMidiMsg::NoteOn { pitch, velocity }) => ext.note_on(pitch, velocity),
             (DeviceDsp::External(ext), LiveMidiMsg::NoteOff { pitch }) => ext.note_off(pitch),
             (DeviceDsp::External(ext), LiveMidiMsg::PitchBend { value }) => ext.pitch_bend(value),
+            (DeviceDsp::External(ext), LiveMidiMsg::ControlChange { cc, value }) => ext.control_change(cc, value),
             _ => {}
         }
     }

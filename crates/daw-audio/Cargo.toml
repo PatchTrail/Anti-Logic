@@ -15,5 +15,9 @@ rtrb.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
 
+# Without this, Windows gives the sound thread no priority over other programs.
+[target.'cfg(windows)'.dependencies]
+cpal = { workspace = true, features = ["realtime"] }
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

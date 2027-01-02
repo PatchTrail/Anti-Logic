@@ -129,6 +129,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             card("4-Zone Logic-Inspired Layout", vec![
                 tip("Top Control Bar & LCD", "Live Bar.Beat.Tick position, editable BPM tempo, Time Signature (4/4, 3/4, 6/8, 5/4, 7/8, 2/4), CPU/xrun meter, and fixed-height single-line NOTE readout."),
                 tip("Left Inspector & Channel Strip", "Manage tracks, add or duplicate tracks, swap instruments in place, lock/unlock tracks, toggle Mute/Solo/Mic, and tune track Volume & Pan."),
+                tip("Record Dot (next to M and S)", "Arms a track: it gets everything you play on a MIDI keyboard or the letter keys, whichever track is selected. Without an armed track, the selected one is used. On an audio track it turns the microphone on and records it there."),
                 tip("Timeline & Overview Minimap", "Click/drag the top minimap to jump anywhere across long songs (right-click to seek). Click 'Fit' to frame the whole song edge-to-edge."),
                 tip("Timeline Scrolling", "Plain mouse wheel scrolls strictly vertically through tracks. Hold Shift + Wheel (or use horizontal trackpad scroll) to pan left/right. Hiding the editor clamps scroll cleanly."),
             ]),
@@ -225,7 +226,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             heading("Plugins, .alo v2 Projects & Export"),
             card("CLAP, VST3 & LV2 Plugin Hosting", vec![
                 tip("Non-Blocking Browser", "Click 'Plugins' to scan in the background (UI stays responsive). Filter by All / CLAP / VST3 / LV2 or search by name/vendor/URI. Add custom plugin directories inside Prefs."),
-                tip("Native Editors, Presets & Controls", "Select a plugin track in Instrument & FX to tweak its inline sliders ('Top 12' or 'All' with 'Filter params...'), click 'Pop-out UI' on Linux to open the plugin's own editor window (e.g. browse Surge XT factory patches), and click 'Save State' to capture the patch into your .alo file. LV2 state:interface properties save cleanly alongside control ports."),
+                tip("Native Editors, Presets & Controls", "Select a plugin track in Instrument & FX to tweak its inline sliders ('Top 12' or 'All' with 'Filter params...'), click 'Pop-out UI' to open the plugin's own editor window (e.g. browse Surge XT factory patches), and click 'Save State' to capture the patch into your .alo file. LV2 state:interface properties save cleanly alongside control ports."),
                 tip("AI Agent Bridge (Opt-In Localhost)", "Enable in Prefs or pass --agent-port to let local scripts/agents read state, tweak mix/FX (including Master FX), load Surge XT .fxp patches, swap drum kits, edit MIDI notes, and bounce WAVs live — every edit respects Track Lock and pushes Undo history."),
                 tip("Recommended Free Plugins (Optional)", "Surge XT (synth/FX), Dexed (DX7 FM), Dragonfly Reverb, and LSP Plugins (Linux LV2/CLAP/VST3 mastering suite)."),
             ]),
@@ -249,6 +250,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             card("Fixed Studio & Typing Keys", vec![
                 shortcut_row("Live Track Mute Pads (Tracks 1–9)", "F1–F9".into()),
                 shortcut_row("Clear Active Loop Clip", "Shift+R".into()),
+                shortcut_row("Turn Musical Typing on or off", "'Typing' in the top bar".into()),
                 shortcut_row("Play Melodic Notes / Drum Pads", "A–L, W/E/T/Y/U/O/P".into()),
                 shortcut_row("Octave / Velocity", "Z / X  and  C / V".into()),
                 shortcut_row("Isolate Selected Notes (Piano Roll)", "Ctrl+I".into()),

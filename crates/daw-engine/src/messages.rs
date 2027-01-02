@@ -13,6 +13,8 @@ pub trait ExternalAudioProcessor: Send {
     fn note_on(&mut self, pitch: u8, velocity: u8);
     fn note_off(&mut self, pitch: u8);
     fn pitch_bend(&mut self, value: i16);
+    /// A knob, slider or wheel of a MIDI device.
+    fn control_change(&mut self, _cc: u8, _value: u8) {}
     fn set_param(&mut self, param_id: u32, value: f64);
     fn all_notes_off(&mut self);
     fn reset(&mut self);

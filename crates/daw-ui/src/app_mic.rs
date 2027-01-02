@@ -138,9 +138,7 @@ impl TaktApp {
         let gain_lin = daw_core::db_to_linear(self.app_config.mic_input_gain_db);
         let mon_ring = self.audio.as_ref().map(|a| a.monitor_ring());
         if let Some(mr) = &mon_ring {
-            let target = self
-                .selected_track
-                .filter(|tid| self.project.tracks.iter().any(|t| t.id == *tid && t.instrument.is_none()));
+            let target = self.mic_target();
             mr.set_target_track(target);
             mr.set_enabled(self.mic_monitor_on);
             mr.set_gain_linear(1.0);
@@ -206,6 +204,8 @@ impl TaktApp {
             self.mic_armed = false;
             self.mic_input = None;
             self.mic_level = 0.0;
+            self.armed_tracks.retain(|&tid| self.project.tracks.iter().any(|t| t.id == tid && t.instrument.is_some()));
+            self.invalidate_timeline();
             self.notice = "Mic disarmed (device released)".into();
         } else {
             self.mic_bar_open = true;
@@ -244,10 +244,10 @@ impl TaktApp {
             self.mic_rec_channels = rec.channels();
             self.mic_rec_dropped = rec.dropped_samples();
         }
-        // Record onto selected Audio track; otherwise auto-create a dedicated Mic Vocal track.
+        // Record onto the armed or selected Audio track; otherwise auto-create a dedicated Mic Vocal track.
         self.mic_auto_created_track = None;
         let target_tid = self
-            .selected_track
+            .mic_target()
             .filter(|tid| {
                 self.project
                     .tracks
@@ -330,9 +330,7 @@ impl TaktApp {
         self.mic_rec_active = false;
         self.mic_live_bins.clear();
         if let Some(a) = &self.audio {
-            let fallback = self
-                .selected_track
-                .filter(|tid| self.project.tracks.iter().any(|t| t.id == *tid && t.instrument.is_none()));
+            let fallback = self.mic_target();
             a.monitor_ring().set_target_track(fallback);
         }
         let dropped_delta = if let Some(rec) = &mut self.mic_input {

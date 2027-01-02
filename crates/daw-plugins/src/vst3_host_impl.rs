@@ -5,11 +5,13 @@
 
 use crate::EditorAction;
 use crate::host::ClapParamInfo;
+#[cfg(windows)]
+use crate::win32_window::PluginWindow;
 #[cfg(unix)]
 use crate::x11_wrapper::X11WrapperWindow;
 use daw_engine::{ExternalAudioProcessor, MAX_CHUNK_FRAMES};
 use std::path::Path;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use vst3_host::WindowHandle;
 use vst3_host::{AudioBuffers, ControlLink, MidiChannel, MidiEvent, Plugin, Vst3Host};
 
@@ -77,6 +79,11 @@ impl ExternalAudioProcessor for Vst3AudioProc {
             },
             0,
         );
+    }
+
+    fn control_change(&mut self, cc: u8, value: u8) {
+        let event = MidiEvent::ControlChange { channel: MidiChannel::Ch1, controller: cc & 0x7F, value: value & 0x7F };
+        let _ = self.plugin.send_midi_event_at(event, 0);
     }
 
     fn set_param(&mut self, param_id: u32, value: f64) {
@@ -173,6 +180,8 @@ pub struct Vst3HostedInstance {
     pub latency: u32,
     #[cfg(unix)]
     editor: Option<X11WrapperWindow>,
+    #[cfg(windows)]
+    editor: Option<PluginWindow>,
 }
 
 impl Vst3HostedInstance {
@@ -191,8 +200,18 @@ impl Vst3HostedInstance {
             .with_process_isolation(false)
             .build()
             .map_err(|e| format!("VST3 host init failed: {e}"))?;
-        let mut plugin = host
-            .load_plugin(path)
+        // One file can hold several plugins: ask for the one that was chosen.
+        let class = plugin_id.strip_prefix("vst3:").unwrap_or_default();
+        let has_class = || {
+            vst3_host::discovery::list_plugin_classes(path)
+                .is_ok_and(|f| f.classes.iter().any(|c| c.class_id.eq_ignore_ascii_case(class)))
+        };
+        let loaded = if !class.is_empty() && has_class() {
+            host.load_plugin_class(path, class)
+        } else {
+            host.load_plugin(path)
+        };
+        let mut plugin = loaded
             .map_err(|e| format!("Failed to load VST3 {}: {e}", path.display()))?;
         if !saved_state.is_empty() {
             let _ = plugin.load_state(saved_state);
@@ -211,7 +230,7 @@ impl Vst3HostedInstance {
             plugin_name: plugin_name.to_string(),
             is_instrument,
             latency,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             editor: None,
         };
         Ok((inst, proc))
@@ -240,9 +259,27 @@ impl Vst3HostedInstance {
             .map_err(|e| format!("VST3 state save failed for {}: {e}", self.plugin_name))
     }
 
-    #[cfg(not(unix))]
-    pub fn open_editor_with_meta(&mut self, _track_name: &str, _accent_rgb: u32) -> Result<(), String> {
-        Err("Pop-out X11 editors are currently Linux-only; use the dark Controls View on Windows.".into())
+    #[cfg(windows)]
+    pub fn open_editor_with_meta(&mut self, track_name: &str, _accent_rgb: u32) -> Result<(), String> {
+        if self.editor.is_some() {
+            return Ok(());
+        }
+        let window = PluginWindow::new(&crate::window_title(&self.plugin_name, track_name), 900, 560)?;
+        // SAFETY: `close_editor` detaches the plugin before the window is dropped.
+        let handle = unsafe { WindowHandle::from_hwnd(window.handle()) };
+        self.link
+            .open_editor(handle)
+            .map_err(|e| format!("VST3 GUI open failed for {}: {e}", self.plugin_name))?;
+        let _ = self.link.set_editor_scale_factor(window.scale());
+        if let Some(Ok((w, h))) = self.link.editor_size()
+            && w > 0
+            && h > 0
+        {
+            window.fit(w as u32, h as u32);
+        }
+        window.show();
+        self.editor = Some(window);
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -276,9 +313,22 @@ impl Vst3HostedInstance {
         Ok(())
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     pub fn poll_editor(&mut self) -> Vec<EditorAction> {
         let _ = self.link.service();
+        let Some(window) = &self.editor else {
+            return Vec::new();
+        };
+        if window.take_close() {
+            self.close_editor();
+            return vec![EditorAction::Closed];
+        }
+        if let Some((w, h)) = self.link.take_editor_resize_request()
+            && w > 0
+            && h > 0
+        {
+            window.fit(w as u32, h as u32);
+        }
         Vec::new()
     }
 
@@ -312,22 +362,18 @@ impl Vst3HostedInstance {
     }
 
     pub fn close_editor(&mut self) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(ed) = self.editor.take() {
             let _ = self.link.close_editor();
+            #[cfg(unix)]
             ed.close();
+            #[cfg(windows)]
+            drop(ed);
         }
     }
 
     pub fn is_editor_open(&self) -> bool {
-        #[cfg(unix)]
-        {
-            return self.editor.is_some();
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        self.editor.is_some()
     }
 }
 

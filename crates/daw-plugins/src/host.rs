@@ -6,7 +6,7 @@
 //! - Throttled `POLLOUT` reactor polling (prevents busy-spin on plugins like Dexed per Phase 0)
 //! - Real-time-safe `ExternalAudioProcessor` implementation for `daw-engine`
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use clack_extensions::gui::{GuiApiType, GuiConfiguration, Window};
 use clack_extensions::gui::{GuiSize, HostGui, HostGuiImpl, PluginGui};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
@@ -33,6 +33,8 @@ use clack_host::process::StartedPluginAudioProcessor;
 use clack_host::utils::{BeatTime, ClapId, SecondsTime};
 use daw_engine::{ExternalAudioProcessor, MAX_CHUNK_FRAMES};
 use crate::EditorAction;
+#[cfg(windows)]
+use crate::win32_window::PluginWindow;
 #[cfg(unix)]
 use crate::x11_wrapper::X11WrapperWindow;
 use std::cell::{OnceCell, RefCell};
@@ -45,7 +47,7 @@ use std::io::Cursor;
 use std::os::unix::io::RawFd;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -62,6 +64,8 @@ pub struct TaktShared {
     callback_requested: AtomicBool,
     flush_requested: AtomicBool,
     gui_closed: AtomicBool,
+    /// Window size the plugin asked for, packed; 0 when it did not. Only used on Windows.
+    gui_resize: AtomicU64,
     gui_ext: OnceLock<Option<PluginGui>>,
     timer_ext: OnceLock<Option<PluginTimer>>,
     #[cfg(unix)]
@@ -77,6 +81,7 @@ impl TaktShared {
             callback_requested: AtomicBool::new(false),
             flush_requested: AtomicBool::new(false),
             gui_closed: AtomicBool::new(false),
+            gui_resize: AtomicU64::new(0),
             gui_ext: OnceLock::new(),
             timer_ext: OnceLock::new(),
             #[cfg(unix)]
@@ -113,7 +118,8 @@ impl HostLogImpl for TaktShared {
 
 impl HostGuiImpl for TaktShared {
     fn resize_hints_changed(&self) {}
-    fn request_resize(&self, _new_size: GuiSize) -> Result<(), HostError> {
+    fn request_resize(&self, new_size: GuiSize) -> Result<(), HostError> {
+        self.gui_resize.store(new_size.pack_to_u64(), Ordering::SeqCst);
         Ok(())
     }
     fn request_show(&self) -> Result<(), HostError> {
@@ -133,7 +139,6 @@ impl HostParamsImplShared for TaktShared {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 struct TimerEntry {
     period: Duration,
     next_fire: Instant,
@@ -284,6 +289,10 @@ impl ExternalAudioProcessor for ClapAudioProc {
         self.in_events.push(&ev);
     }
 
+    fn control_change(&mut self, cc: u8, value: u8) {
+        self.in_events.push(&MidiEvent::new(0, 0, [0xB0, cc & 0x7F, value & 0x7F]));
+    }
+
     fn set_param(&mut self, param_id: u32, value: f64) {
         if let Some(cid) = ClapId::from_raw(param_id) {
             let ev = ParamValueEvent::new(0, cid, Pckn::match_all(), value);
@@ -426,6 +435,8 @@ pub struct ClapHostedInstance {
     pub is_instrument: bool,
     #[cfg(unix)]
     editor: Option<X11WrapperWindow>,
+    #[cfg(windows)]
+    editor: Option<PluginWindow>,
 }
 
 impl ClapHostedInstance {
@@ -470,7 +481,7 @@ impl ClapHostedInstance {
             plugin_id: plugin_id.to_string(),
             plugin_name: plugin_name.to_string(),
             is_instrument,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             editor: None,
         })
     }
@@ -581,9 +592,36 @@ impl ClapHostedInstance {
         self.open_editor_with_meta("", 0x2F84F5)
     }
 
-    #[cfg(not(unix))]
-    pub fn open_editor_with_meta(&mut self, _track_name: &str, _accent_rgb: u32) -> Result<(), String> {
-        Err("Pop-out X11 editors are currently Linux-only; use the dark Controls View on Windows.".into())
+    #[cfg(windows)]
+    pub fn open_editor_with_meta(&mut self, track_name: &str, _accent_rgb: u32) -> Result<(), String> {
+        if self.editor.is_some() {
+            return Ok(());
+        }
+        let gui = self
+            .instance
+            .access_shared_handler(|s| s.gui_ext.get().copied().flatten())
+            .ok_or_else(|| format!("{} exposes no CLAP GUI", self.plugin_name))?;
+        let handle = self.instance.plugin_handle();
+        let config = GuiConfiguration { api_type: GuiApiType::WIN32, is_floating: false };
+        if !gui.is_api_supported(&handle, config) {
+            return Err(format!("{} has no window that Anti-Logic can show", self.plugin_name));
+        }
+        let window = PluginWindow::new(&crate::window_title(&self.plugin_name, track_name), 800, 500)?;
+        gui.create(&handle, config).map_err(|e| format!("GUI create failed: {e}"))?;
+        let _ = gui.set_scale(&handle, f64::from(window.scale()));
+        if let Some(size) = gui.get_size(&handle) {
+            window.fit(size.width, size.height);
+        }
+        // SAFETY: `close_editor` destroys the plugin's GUI before the window is dropped.
+        if let Err(e) = unsafe { gui.set_parent(&handle, Window::from_win32_hwnd(window.handle())) } {
+            gui.destroy(&handle);
+            return Err(format!("GUI set_parent failed: {e}"));
+        }
+        window.set_resizable(gui.can_resize(&handle));
+        let _ = gui.show(&handle);
+        window.show();
+        self.editor = Some(window);
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -661,12 +699,59 @@ impl ClapHostedInstance {
         Ok(())
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     pub fn poll_editor(&mut self) -> Vec<EditorAction> {
         if self.instance.access_shared_handler(|s| s.callback_requested.swap(false, Ordering::SeqCst)) {
             self.instance.call_on_main_thread_callback();
         }
-        Vec::new()
+        for (timers, id) in self.due_timers() {
+            timers.on_timer(&self.instance.plugin_handle(), id);
+        }
+        let asked_to_close = self.instance.access_shared_handler(|s| s.gui_closed.swap(false, Ordering::SeqCst));
+        let wanted = self.instance.access_shared_handler(|s| s.gui_resize.swap(0, Ordering::SeqCst));
+        // Only while the editor is open: plugins also report changes while loading, which are not edits.
+        let reported = self.instance.access_handler(|h| h.state_dirty.replace(false));
+        let Some(window) = &self.editor else {
+            return Vec::new();
+        };
+        if asked_to_close || window.take_close() {
+            self.close_editor();
+            return vec![EditorAction::Closed];
+        }
+        let mut actions = Vec::new();
+        if reported {
+            actions.push(EditorAction::StateDirty);
+        }
+        if wanted != 0 {
+            let size = GuiSize::unpack_from_u64(wanted);
+            window.fit(size.width, size.height);
+        } else if let Some((width, height)) = window.take_resize()
+            && let Some(gui) = self.instance.access_shared_handler(|s| s.gui_ext.get().copied().flatten())
+        {
+            let handle = self.instance.plugin_handle();
+            let asked = GuiSize { width, height };
+            let size = gui.adjust_size(&handle, asked).unwrap_or(asked);
+            let _ = gui.set_size(&handle, size);
+            window.size_child(size.width, size.height);
+        }
+        actions
+    }
+
+    /// Timers of the plugin that have to go off now.
+    fn due_timers(&mut self) -> Vec<(PluginTimer, TimerId)> {
+        let Some(ext) = self.instance.access_shared_handler(|s| s.timer_ext.get().copied().flatten()) else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        self.instance.access_handler(|h| {
+            let mut timers = h.timers.borrow_mut();
+            let due = timers.iter_mut().filter(|(_, t)| now >= t.next_fire);
+            due.map(|(&id, t)| {
+                t.next_fire = now + t.period;
+                (ext, id)
+            })
+            .collect()
+        })
     }
 
     /// Pump plugin main-thread callbacks, timers, throttled POSIX FDs, and wrapper X11 events.
@@ -682,22 +767,8 @@ impl ClapHostedInstance {
             return actions;
         }
         let now = Instant::now();
-        let due: Vec<TimerId> = self.instance.access_handler(|h| {
-            let mut timers = h.timers.borrow_mut();
-            let mut out = Vec::new();
-            for (&id, entry) in timers.iter_mut() {
-                if now >= entry.next_fire {
-                    out.push(id);
-                    entry.next_fire = now + entry.period;
-                }
-            }
-            out
-        });
-        if let Some(Some(text)) = self.instance.access_shared_handler(|s| s.timer_ext.get().copied()) {
-            let handle = self.instance.plugin_handle();
-            for id in due {
-                text.on_timer(&handle, id);
-            }
+        for (timers, id) in self.due_timers() {
+            timers.on_timer(&self.instance.plugin_handle(), id);
         }
 
         // Only while the editor is open: plugins also report changes while loading, which are not edits.
@@ -777,26 +848,22 @@ impl ClapHostedInstance {
     }
 
     pub fn close_editor(&mut self) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(ed) = self.editor.take() {
             if let Some(Some(gui_ext)) = self.instance.access_shared_handler(|s| s.gui_ext.get().copied()) {
                 let handle = self.instance.plugin_handle();
                 let _ = gui_ext.hide(&handle);
                 gui_ext.destroy(&handle);
             }
+            #[cfg(unix)]
             ed.close();
+            #[cfg(windows)]
+            drop(ed);
         }
     }
 
     pub fn is_editor_open(&self) -> bool {
-        #[cfg(unix)]
-        {
-            return self.editor.is_some();
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        self.editor.is_some()
     }
 }
 

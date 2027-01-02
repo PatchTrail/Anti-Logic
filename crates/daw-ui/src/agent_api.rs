@@ -138,6 +138,27 @@ impl TaktApp {
                     .collect();
                 (200, json!({ "count": list.len(), "plugins": list }))
             }
+            ("POST", "/v1/plugins/scan") => {
+                let _ = self.update(Message::ScanClapPlugins);
+                (200, json!({ "ok": true, "count": self.scanned_plugins.len(), "message": self.notice }))
+            }
+            ("POST", "/v1/plugins/add") => self.agent_add_plugin(&req.body),
+            ("POST", "/v1/plugins/window") => {
+                let Some(dev) = req.body.get("device_id").and_then(Value::as_u64).map(DeviceId) else {
+                    return (400, json!({ "error": "Missing numeric 'device_id'" }));
+                };
+                let Some(is_open) = self.clap_instances.get(&dev).map(|p| p.is_editor_open()) else {
+                    return (404, json!({ "error": "No loaded plugin has this device_id" }));
+                };
+                let open = req.body.get("open").and_then(Value::as_bool).unwrap_or(true);
+                if open != is_open {
+                    let _ = self.update(Message::ToggleClapEditor(dev));
+                }
+                match self.clap_instances.get(&dev).is_some_and(|p| p.is_editor_open()) {
+                    now if now == open => (200, json!({ "ok": true, "open": now })),
+                    _ => (500, json!({ "error": self.notice })),
+                }
+            }
             ("GET", "/v1/kits") => {
                 let kits: Vec<Value> = kit_library::discover_drum_kits()
                     .into_iter()
@@ -271,8 +292,13 @@ impl TaktApp {
                 if let Some(on) = req.body.get("enabled").and_then(Value::as_bool) {
                     self.set_midi_input(on);
                 }
+                if let Some(on) = req.body.get("typing").and_then(Value::as_bool) {
+                    self.set_typing_keys(on);
+                }
                 let devices = self.midi_inputs.as_ref().map_or(&[][..], |m| m.devices());
-                (200, json!({ "ok": true, "enabled": self.app_config.midi_input, "devices": devices }))
+                (200, json!({ "ok": true, "enabled": self.app_config.midi_input, "devices": devices,
+                    "typing": self.keys_strip_open, "plays_track": self.midi_target().map(|t| t.0),
+                }))
             }
             ("POST", "/v1/view") => {
                 if let Some(page) = req.body.get("preferences").and_then(Value::as_str) {
@@ -430,6 +456,7 @@ impl TaktApp {
                     "delay_send": t.strip.sends[1],
                     "group": t.strip.group.and_then(|id| self.project.groups.iter().find(|g| g.id == id)).map(|g| &g.name),
                     "locked": t.locked,
+                    "armed": self.is_track_armed(t.id),
                     "instrument": inst,
                     "effects": effects,
                     "clips": clips,
@@ -605,6 +632,36 @@ impl TaktApp {
         (200, json!({ "ok": true, "selected_track": tid.0, "selected_clip": self.selected_clip.map(|c| c.0) }))
     }
 
+    /// Instruments get a new track; effects go on `track_id`, or on the Master without it.
+    fn agent_add_plugin(&mut self, body: &Value) -> (u16, Value) {
+        let wanted = body.get("id").and_then(Value::as_str).unwrap_or_default();
+        let Some(plugin) = self.scanned_plugins.iter().find(|p| p.id == wanted) else {
+            return (404, json!({ "error": "Plugin not found. Get its 'id' from /v1/plugins, or run /v1/plugins/scan first" }));
+        };
+        let choice = ClapChoice { id: plugin.id.clone(), name: plugin.name.clone() };
+        let loaded: HashSet<DeviceId> = self.clap_instances.keys().copied().collect();
+        let message = if plugin.is_instrument {
+            Message::AddClapInstrument(choice)
+        } else if let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) {
+            if !self.project.tracks.iter().any(|t| t.id == tid) {
+                return (404, json!({ "error": "Track not found" }));
+            }
+            if self.is_track_locked(tid) {
+                return (423, json!({ "error": "Track is locked" }));
+            }
+            let _ = self.update(Message::SelectTrack(tid));
+            Message::AddClapEffect(choice)
+        } else {
+            Message::AddClapMasterEffect(choice)
+        };
+        self.notice.clear();
+        let _ = self.update(message);
+        match self.clap_instances.keys().find(|d| !loaded.contains(d)) {
+            Some(dev) => (200, json!({ "ok": true, "device_id": dev.0, "track_id": self.track_of_device(*dev).map(|t| t.0) })),
+            None => (500, json!({ "error": self.notice })),
+        }
+    }
+
     fn agent_track_mix(&mut self, body: &Value) -> (u16, Value) {
         let Some(tid) = body.get("track_id").and_then(Value::as_u64).map(TrackId) else {
             return (400, json!({ "error": "Missing numeric 'track_id'" }));
@@ -617,6 +674,12 @@ impl TaktApp {
             // Allow mute/solo toggle even when locked? Respect strict lock semantics for edits.
             if ["gain_db", "pan", "reverb_send", "delay_send", "group"].iter().any(|k| body.get(k).is_some()) || body.get("name").is_some() {
                 return (423, json!({ "error": "Track is locked — pass locked:false to unlock first" }));
+            }
+        }
+        if let Some(on) = body.get("armed").and_then(Value::as_bool) {
+            self.set_track_armed(tid, on);
+            if self.is_track_armed(tid) != on {
+                return (409, json!({ "error": self.notice }));
             }
         }
         let before = self.project.clone();

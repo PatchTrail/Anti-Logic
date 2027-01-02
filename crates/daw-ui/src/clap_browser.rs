@@ -244,7 +244,7 @@ pub fn render_clap_browser<'a, M: Clone + 'a>(
     }
 
     let hint = text(
-        "Tip: After adding a plugin, tune all of its parameters inside Instrument & FX using Anti-Logic's dark Controls view, or click Pop-out UI for its native X11 editor.",
+        "Tip: After adding a plugin, tune all of its parameters inside Instrument & FX using Anti-Logic's dark Controls view, or click Pop-out UI for the plugin's own window.",
     )
     .size(10)
     .color(theme::TEXT_MUTED);

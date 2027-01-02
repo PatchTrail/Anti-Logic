@@ -24,6 +24,8 @@ impl TaktApp {
             ring.set_enabled(false);
             ring.set_target_track(None);
         }
+        self.armed_tracks.clear();
+        self.live_notes.clear();
         self.mic_monitor_on = false;
         self.scroll_x_beats = 0.0;
         self.scroll_y_px = 0.0;
@@ -336,9 +338,17 @@ impl TaktApp {
         }
     }
 
+    /// Plugin windows belong to the main window: close them properly before it goes.
+    pub(crate) fn quit(&mut self) -> iced::Task<Message> {
+        for plugin in self.clap_instances.values_mut() {
+            plugin.close_editor();
+        }
+        iced::exit()
+    }
+
     pub(crate) fn finish_pending_action(&mut self) -> iced::Task<Message> {
         match self.pending_action.take() {
-            Some(PendingDiscardAction::Quit) => iced::exit(),
+            Some(PendingDiscardAction::Quit) => self.quit(),
             Some(PendingDiscardAction::NewProject(template)) => {
                 self.new_from_template(template);
                 iced::Task::none()

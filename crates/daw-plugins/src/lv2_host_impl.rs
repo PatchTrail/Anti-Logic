@@ -1122,6 +1122,10 @@ mod linux {
             self.enqueue_midi([0xE0, (mapped & 0x7F) as u8, ((mapped >> 7) & 0x7F) as u8], 3);
         }
 
+        fn control_change(&mut self, cc: u8, value: u8) {
+            self.enqueue_midi([0xB0, cc & 0x7F, value & 0x7F], 3);
+        }
+
         fn set_param(&mut self, param_id: u32, value: f64) {
             self.controls.set_input(param_id, value as f32);
         }

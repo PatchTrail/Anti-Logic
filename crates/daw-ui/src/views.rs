@@ -246,7 +246,7 @@ impl TaktApp {
                     Message::ToggleKeysStrip,
                     theme::btn_tab(self.keys_strip_open),
                 ),
-                "Show/hide Musical Typing keyboard strip",
+                if self.keys_strip_open { "Typing is on: letter keys play notes. Click to turn it off" } else { "Play notes with the letter keys" },
             ),
             with_tooltip(
                 icon_btn(IconKind::Panic, theme::ACCENT_AMBER, Message::Panic, theme::btn_control, [5, 6]),
@@ -656,6 +656,7 @@ impl TaktApp {
             playhead_tick,
             recording: self.recording,
             selected_track: self.selected_track,
+            armed_tracks: &self.armed_tracks,
             selected_clip: self.selected_clip,
             modifiers: self.kb_modifiers,
             scroll_x_beats: self.scroll_x_beats,
@@ -1813,7 +1814,7 @@ impl TaktApp {
                                     ]
                                     .spacing(6)
                                     .align_y(iced::Alignment::Center),
-                                    text("X11 CLAP/VST3 plugins float in a wrapped dark window while audio runs inside Anti-Logic.")
+                                    text("The plugin opens in its own window.")
                                         .size(9.5)
                                         .color(theme::TEXT_MUTED),
                                 ]
