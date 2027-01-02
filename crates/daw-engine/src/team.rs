@@ -81,6 +81,7 @@ impl Team {
                         if !prepare() {
                             return;
                         }
+                        let _fast = crate::smoothing::NoDenormals::new();
                         s.ready.fetch_add(1, Ordering::Relaxed);
                         while !s.quit.load(Ordering::Relaxed) {
                             if s.work() {

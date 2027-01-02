@@ -1476,6 +1476,7 @@ impl AudioEngine {
     where
         F: FnMut(usize, &[f32], &[f32]),
     {
+        let _fast = crate::smoothing::NoDenormals::new();
         self.flush_retired();
         self.drain_commands();
         self.play_midi_devices();

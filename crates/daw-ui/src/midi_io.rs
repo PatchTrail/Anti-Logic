@@ -48,6 +48,7 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
     tracks_out.push(to_delta_events(meta_track));
 
     let mut total_notes = 0usize;
+    let song_end = project.end_tick(&project.build_tempo_map(), 48_000);
     for (idx, tr) in project.tracks.iter().enumerate() {
         let mut evs: Vec<(u64, TrackEventKind<'_>)> = Vec::new();
         // Channel 10 (index 9) is percussion in General MIDI: drums only.
@@ -65,49 +66,59 @@ pub fn export_project_to_mid(project: &Project, out_path: &Path) -> Result<usize
                 content_offset_ticks,
                 notes,
                 pitch_bend,
+                loop_enabled,
                 ..
             } = clip
             else {
                 continue;
             };
             let win_lo = content_offset_ticks.0.max(0);
-            let win_hi = win_lo + length.0.max(0);
-            for (t, value) in pitch_bend.iter().filter(|(t, _)| (win_lo..win_hi).contains(&t.0)) {
-                let bend = midly::PitchBend::from_int((*value).clamp(-8192, 8191));
-                let at = (start.0 + t.0 - win_lo).max(0) as u64;
-                evs.push((at, TrackEventKind::Midi { channel: ch, message: MidiMessage::PitchBend { bend } }));
-            }
-            for n in notes {
-                if n.muted {
-                    continue;
+            let len = length.0.max(0);
+            let stop = if *loop_enabled && len > 0 {
+                daw_core::clip_loop_stop_tick(tr, clip.id(), *start, *length, song_end).0
+            } else {
+                start.0 + len
+            };
+            // Every repetition of a looped clip, as it is heard.
+            for start in (start.0..stop).step_by(len.max(1) as usize).take(4096) {
+                let win_hi = win_lo + len.min(stop - start);
+                for (t, value) in pitch_bend.iter().filter(|(t, _)| (win_lo..win_hi).contains(&t.0)) {
+                    let bend = midly::PitchBend::from_int((*value).clamp(-8192, 8191));
+                    let at = (start + t.0 - win_lo).max(0) as u64;
+                    evs.push((at, TrackEventKind::Midi { channel: ch, message: MidiMessage::PitchBend { bend } }));
                 }
-                let n_lo = n.start.0;
-                let n_hi = n.start.0 + n.length.0.max(1);
-                if n_hi <= win_lo || n_lo >= win_hi {
-                    continue;
-                }
-                let abs_on = (start.0 + (n_lo.max(win_lo) - win_lo)).max(0) as u64;
-                let abs_off = (start.0 + (n_hi.min(win_hi) - win_lo)).max(abs_on as i64 + 1) as u64;
-                let key = u7::new(n.pitch.min(127));
-                let vel = u7::new(n.velocity.clamp(1, 127));
-                evs.push((
-                    abs_on,
-                    TrackEventKind::Midi {
-                        channel: ch,
-                        message: MidiMessage::NoteOn { key, vel },
-                    },
-                ));
-                evs.push((
-                    abs_off,
-                    TrackEventKind::Midi {
-                        channel: ch,
-                        message: MidiMessage::NoteOff {
-                            key,
-                            vel: u7::new(0),
+                for n in notes {
+                    if n.muted {
+                        continue;
+                    }
+                    let n_lo = n.start.0;
+                    let n_hi = n.start.0 + n.length.0.max(1);
+                    if n_hi <= win_lo || n_lo >= win_hi {
+                        continue;
+                    }
+                    let abs_on = (start + (n_lo.max(win_lo) - win_lo)).max(0) as u64;
+                    let abs_off = (start + (n_hi.min(win_hi) - win_lo)).max(abs_on as i64 + 1) as u64;
+                    let key = u7::new(n.pitch.min(127));
+                    let vel = u7::new(n.velocity.clamp(1, 127));
+                    evs.push((
+                        abs_on,
+                        TrackEventKind::Midi {
+                            channel: ch,
+                            message: MidiMessage::NoteOn { key, vel },
                         },
-                    },
-                ));
-                total_notes += 1;
+                    ));
+                    evs.push((
+                        abs_off,
+                        TrackEventKind::Midi {
+                            channel: ch,
+                            message: MidiMessage::NoteOff {
+                                key,
+                                vel: u7::new(0),
+                            },
+                        },
+                    ));
+                    total_notes += 1;
+                }
             }
         }
         if evs.len() > 1 {
@@ -361,6 +372,29 @@ mod tests {
         assert_eq!(notes, exported);
         assert!(matches!(&target.tracks[0].clips[0], Clip::Midi { pitch_bend, .. } if *pitch_bend == bends));
         assert!((target.build_tempo_map().initial_bpm() - 120.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn looped_clips_are_written_as_often_as_they_play() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("loop.mid");
+        let mut p = Project::new_starter();
+        let once = export_project_to_mid(&p, &path).unwrap();
+        p.tracks.truncate(1);
+        p.tracks[0].clips.truncate(1);
+        let Clip::Midi { start, length, notes, loop_enabled, .. } = &mut p.tracks[0].clips[0] else { unreachable!() };
+        (*start, *length, *loop_enabled) = (Tick::ZERO, Tick(960), true);
+        notes.truncate(1);
+        (notes[0].start, notes[0].length) = (Tick(480), Tick(240));
+        p.loop_enabled = false;
+        assert!(once > 0);
+        assert_eq!(export_project_to_mid(&p, &path).unwrap(), 16); // four bars of four beats
+        let mut back = Project::new_starter();
+        back.tracks.clear();
+        let mut ids = back.next_id_gen();
+        import_mid_into_project(&mut back, &mut ids, &path).unwrap();
+        let Clip::Midi { notes, .. } = &back.tracks[0].clips[0] else { unreachable!() };
+        assert_eq!(notes.iter().map(|n| n.start.0).collect::<Vec<_>>(), (0..16).map(|k| 480 + 960 * k).collect::<Vec<_>>());
     }
 
     #[test]

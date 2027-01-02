@@ -15,6 +15,16 @@ use std::path::Path;
 use vst3_host::WindowHandle;
 use vst3_host::{AudioBuffers, ControlLink, MidiChannel, MidiEvent, Plugin, Vst3Host};
 
+/// Make every buffer `n` silent frames long. The plugin processes as many frames as the buffers are
+/// long, whatever `block_size` says. They were made for MAX_CHUNK_FRAMES, so this never allocates.
+fn silent_frames(bufs: &mut AudioBuffers, n: usize) {
+    bufs.block_size = n;
+    for buf in bufs.inputs.iter_mut().chain(&mut bufs.outputs) {
+        buf.clear();
+        buf.resize(n, 0.0);
+    }
+}
+
 /// Real-time audio processor handed to `daw-engine` (implements `ExternalAudioProcessor`).
 pub struct Vst3AudioProc {
     plugin: Plugin,
@@ -139,19 +149,10 @@ impl ExternalAudioProcessor for Vst3AudioProc {
                 quarter_notes,
             });
         }
-        self.bufs.block_size = n;
+        silent_frames(&mut self.bufs, n);
         if !self.is_instrument && self.bufs.inputs.len() >= 2 {
-            self.bufs.inputs[0][..n].copy_from_slice(&left[..n]);
-            self.bufs.inputs[1][..n].copy_from_slice(&right[..n]);
-            for s in &mut self.bufs.inputs[0][n..] {
-                *s = 0.0;
-            }
-            for s in &mut self.bufs.inputs[1][n..] {
-                *s = 0.0;
-            }
-        }
-        for out in &mut self.bufs.outputs {
-            out[..n].fill(0.0);
+            self.bufs.inputs[0].copy_from_slice(&left[..n]);
+            self.bufs.inputs[1].copy_from_slice(&right[..n]);
         }
         if self.plugin.process_audio(&mut self.bufs).is_ok() && self.bufs.outputs.len() >= 2 {
             if self.is_instrument {
@@ -386,6 +387,18 @@ impl Drop for Vst3HostedInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_get_exactly_the_frames_of_the_block() {
+        let mut bufs = vst3_host::AudioBuffers::new(2, 2, daw_engine::MAX_CHUNK_FRAMES, 48_000.0);
+        let place = bufs.outputs[0].as_ptr();
+        for n in [256, 1, 100, 256] {
+            super::silent_frames(&mut bufs, n);
+            assert!(bufs.inputs.iter().chain(&bufs.outputs).all(|b| b.len() == n));
+            bufs.outputs[0].fill(1.0);
+        }
+        assert_eq!(bufs.outputs[0].as_ptr(), place); // not allocated again
+    }
 
     #[test]
     fn vst3_round_trip_if_installed() {
