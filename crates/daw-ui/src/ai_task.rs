@@ -18,6 +18,8 @@ pub(crate) struct TaskState {
     /// Fraction and cancel flag, in the form the song renderer reports them.
     pub(crate) render: audio_files::ExportProgress,
     status: Mutex<String>,
+    /// Something to tell the user together with the result.
+    note: Mutex<String>,
 }
 
 impl TaskState {
@@ -30,6 +32,16 @@ impl TaskState {
         if let Ok(mut s) = self.status.lock() {
             status.clone_into(&mut s);
         }
+    }
+
+    fn set_note(&self, note: &str) {
+        if let Ok(mut n) = self.note.lock() {
+            note.clone_into(&mut n);
+        }
+    }
+
+    pub(crate) fn note(&self) -> String {
+        self.note.lock().map(|n| n.clone()).unwrap_or_default()
     }
 
     pub(crate) fn fraction(&self) -> f32 {
@@ -96,7 +108,8 @@ fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Run `cmd` to its end, forwarding `PROGRESS <0..1> <text>` lines scaled into `from..to`.
+/// Run `cmd` to its end, forwarding `PROGRESS <0..1> <text>` lines scaled into `from..to`, and keeping
+/// a `NOTE <text>` line for the final message.
 pub(crate) fn run_command(cmd: &mut Command, state: &TaskState, from: f32, to: f32) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -120,6 +133,8 @@ pub(crate) fn run_command(cmd: &mut Command, state: &TaskState, from: f32, to: f
                         && let Ok(f) = num.parse::<f32>()
                     {
                         state.set(from + (to - from) * f, text);
+                    } else if let Some(note) = line.strip_prefix("NOTE ") {
+                        state.set_note(note);
                     }
                 }
             });
@@ -209,6 +224,10 @@ impl TaktApp {
             (Ok(TaskDone::Stems(stems)), TaskTarget::Stems { track, clip, session_dir, job_dir }) => {
                 if self.project_folder.as_ref() == Some(&session_dir) {
                     self.add_stem_tracks(track, &clip, stems);
+                    let note = task.state.note();
+                    if !note.is_empty() {
+                        self.notice = format!("{} {note}", self.notice);
+                    }
                 } else {
                     let _ = std::fs::remove_dir_all(&job_dir);
                     self.notice = "Separation finished, but its project is no longer open.".into();
@@ -392,4 +411,20 @@ fn progress_card(title: &str, frac: f32, status: String, cancel: Message) -> Ele
     .width(Length::Fixed(330.0))
     .style(theme::panel_style)
     .into()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_report_progress_and_notes() {
+        let state = TaskState::default();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo PROGRESS 0.5 Halfway; echo NOTE Used the fast method."]);
+        run_command(&mut cmd, &state, 0.0, 1.0).unwrap();
+        assert!((state.fraction() - 0.5).abs() < 0.01);
+        assert_eq!(state.status(), "Halfway");
+        assert_eq!(state.note(), "Used the fast method.");
+    }
 }

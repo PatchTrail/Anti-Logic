@@ -192,6 +192,25 @@ impl TaktApp {
                 }
             }
             ("POST", "/v1/view") => {
+                if let Some(page) = req.body.get("preferences").and_then(Value::as_str) {
+                    self.settings_tab = match page {
+                        "audio" => SettingsTab::Audio,
+                        "folders" => SettingsTab::Paths,
+                        "hotkeys" => SettingsTab::Shortcuts,
+                        "layouts" => SettingsTab::Layouts,
+                        "advanced" => SettingsTab::Neural,
+                        "close" => {
+                            self.settings_open = false;
+                            return (200, json!({ "ok": true }));
+                        }
+                        _ => {
+                            return (400, json!({ "error": "'preferences' must be audio, folders, hotkeys, layouts, advanced or close" }));
+                        }
+                    };
+                    self.settings_open = true;
+                    self.kb.enabled = false;
+                    return (200, json!({ "ok": true }));
+                }
                 let tab = match req.body.get("tab").and_then(Value::as_str) {
                     Some("piano_roll") => DrawerTab::PianoRoll,
                     Some("automation") => DrawerTab::Automation,
@@ -239,7 +258,14 @@ impl TaktApp {
                     return (400, json!({ "error": "Missing numeric 'track_id' and 'clip_id'" }));
                 };
                 let two = req.body.get("parts").and_then(Value::as_u64).unwrap_or(2) != 4;
-                match self.separate_clip_stems(TrackId(tid), ClipId(cid), two) {
+                let voice = match req.body.get("voice_model").and_then(Value::as_str) {
+                    None => self.app_config.voice_model,
+                    Some(k) => match config::VoiceModel::ALL.iter().find(|m| m.key() == k) {
+                        Some(m) => *m,
+                        None => return (400, json!({ "error": "'voice_model' must be kim, viperx or demucs" })),
+                    },
+                };
+                match self.separate_clip_with(TrackId(tid), ClipId(cid), two, voice) {
                     Ok(()) => (200, self.ai_task_json()),
                     Err(e) => (409, json!({ "error": e })),
                 }

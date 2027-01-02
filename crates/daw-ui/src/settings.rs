@@ -358,10 +358,30 @@ pub(crate) fn render_settings<'a>(
             text(if separation_ready {
                 "Ready. Right-click an audio clip and choose a Split option."
             } else {
-                "Splits a song into voice and music, or voice, drums, bass and other. One-time download of about 3 GB (6 GB on disk). Uses your graphics card if it can, otherwise the processor."
+                "Splits a song into voice and music, or voice, drums, bass and other. One-time download of about 4 GB (7 GB on disk). Uses your graphics card if it can, otherwise the processor."
             })
             .size(10.0)
             .color(if separation_ready { theme::ACCENT_GREEN } else { theme::TEXT_SECONDARY }),
+            row![
+                text("Voice model").size(10.0).color(theme::TEXT_SECONDARY),
+                pick_list(crate::config::VoiceModel::ALL, Some(cfg.voice_model), Message::SetVoiceModel)
+                    .style(theme::pick_list_style)
+                    .menu_style(theme::menu_style)
+                    .text_size(11)
+                    .width(Length::Fixed(150.0)),
+                text(match cfg.voice_model {
+                    crate::config::VoiceModel::Kim => "Clean voice. About 1 minute per song on a good graphics card.",
+                    crate::config::VoiceModel::Viperx => {
+                        "Can let fewer instruments through, takes about 2 minutes. Its maker has not published a license. Downloads 610 MB on first use."
+                    }
+                    crate::config::VoiceModel::Fast => "Takes seconds, and works without a graphics card. Less clean.",
+                })
+                .size(9.5)
+                .color(theme::TEXT_MUTED)
+                .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
             text("The separated audio is saved inside your project, so anyone can play it without installing this.")
                 .size(9.5)
                 .color(theme::TEXT_MUTED),

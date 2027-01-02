@@ -92,8 +92,10 @@ Anti-Logic includes noise removal powered by DeepFilterNet. It runs on your proc
 
 You can split a song or clip into **Vocals / Music** or **Vocals / Drums / Bass / Other**.
 
-1. Open **`Prefs` > `Advanced / AI`** and click **`Install`**. This downloads about **3 GB** (Python 3.12 or `uv` is needed once).
-2. During splitting, Anti-Logic uses your graphics card (GPU) when available. If there is no GPU or it runs out of memory, it switches to the CPU automatically.
+1. Open **`Prefs` > `Advanced / AI`** and click **`Install`**. This downloads about **4 GB** (Python 3.12 or `uv` is needed once).
+2. During splitting, Anti-Logic uses your graphics card (GPU) when available. If there is no GPU or it runs out of memory, it switches to the fast method automatically and tells you.
+   - **`Voice model`** in the same place chooses what takes out the voice: **`Kim (standard)`** is clean and takes about a minute per song, **`Viperx (alternate)`** can let fewer instruments through but takes about twice as long and is downloaded on first use (its maker has not published a license), and **`Demucs (fast)`** takes seconds. **Kim** and **Viperx** need a graphics card with 4 GB of free memory.
+   - With **Drums / Bass / Other**, the voice is taken out first, and Demucs then splits the remaining music.
 3. Right-click an audio clip and choose **`Split Vocals / Music`** (also in **`Instrument & FX`**) or **`Split Vocals / Drums / Bass / Other`**.
 4. Each part is placed on a new track directly below the original, lined up in time. If the original track has only that clip, it is **muted** (not deleted) so you do not hear the audio twice.
 5. The split audio is saved **inside your `.alo` project**. Anyone you share the `.alo` with can play it without installing the separation engine.
@@ -220,14 +222,14 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/track/load_fxp` | `track_id`, `fxp_path` (required) | `ok`, `track_id`, `bytes`, `restored` | Loads a Surge XT `.fxp` patch (`sub3` chunk) into a Surge XT track. |
 | `POST /v1/track/vocal_polish` | `track_id` (required) | `ok` | Adds low-cut filter, EQ, and compressor. Returns `409` if locked or missing. |
 | `POST /v1/group/mix` | `group` (name, required); opt: `gain_db` (`-48..6`), `muted` | `ok`, `group`, `gain_db`, `muted` | Volume and mute of a track group. |
-| `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) | `ok` | Shows a tab of the bottom editor. |
+| `POST /v1/view` | `tab` (`"piano_roll"`, `"automation"`, `"instrument"`, `"mixer"`) or `preferences` (`"audio"`, `"folders"`, `"hotkeys"`, `"layouts"`, `"advanced"`, `"close"`) | `ok` | Shows a tab of the bottom editor, or opens or closes Preferences. |
 | `POST /v1/track/freeze` | `track_id` (required) | Task JSON (same as `GET /v1/task`) | Freezes the track, or unfreezes it if it is frozen. Returns `409` if the track is empty or a task is running. |
 | `POST /v1/project/share_copy` | `path` (required) | Task JSON (same as `GET /v1/task`) | Saves a copy with recordings of all plugin tracks. |
 | `POST /v1/notes` | `track_id` (required); opt: `clip_id`, `op` (`"add"` default, `"replace"`, `"clear"`), `notes`: `[{pitch, start, length, velocity, muted}]` | `ok`, `note_count` | Edits MIDI notes in a clip. Respects Track Lock. |
 | `POST /v1/import_audio` | `path` (required) | `ok`, `track_id`, `clip_id` | Imports an audio file onto a new track at the playhead. |
 | `POST /v1/clip/clean` | `track_id`, `clip_id` (required); opt: `strength` (`"light"`, `"normal"` default, `"strong"`) | Task JSON (same as `GET /v1/task`) | Starts background noise removal. Returns `409` if locked or busy. |
 | `POST /v1/clip/clean/toggle` | `track_id`, `clip_id` (required) | Task JSON (same as `GET /v1/task`) | Switches between original and cleaned recording. Returns `409` if locked or not yet cleaned. |
-| `POST /v1/clip/separate` | `track_id`, `clip_id` (required); opt: `parts` (`2` default, or `4`) | Task JSON (same as `GET /v1/task`) | Starts background separation (`2` = Vocals/Music, `4` = Vocals/Drums/Bass/Other). Returns `409` if not installed or busy. |
+| `POST /v1/clip/separate` | `track_id`, `clip_id` (required); opt: `parts` (`2` default, or `4`), `voice_model` (`"kim"`, `"viperx"`, `"demucs"`; default: the one chosen in Prefs) | Task JSON (same as `GET /v1/task`) | Starts background separation (`2` = Vocals/Music, `4` = Vocals/Drums/Bass/Other). Returns `409` if not installed or busy. |
 | `GET /v1/task` | — | Running: `running`, `title`, `status`, `percent`. Idle: `running`, `last_result`, `separation_installed` | Checks Clean Vocal, Split, or Separation Install progress. |
 | `POST /v1/task/cancel` | — | Task JSON (same as `GET /v1/task`) | Cancels the running background AI task. |
 | `POST /v1/undo` | — | `ok`, `project` | Undoes the last edit. |

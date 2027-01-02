@@ -83,7 +83,7 @@ pub(crate) fn separation_available(cfg: &config::AppConfig) -> bool {
 }
 
 /// Create the Python environment, download the packages and the model.
-fn install_separation(state: &ai_task::TaskState) -> Result<(), String> {
+fn install_separation(voice: config::VoiceModel, state: &ai_task::TaskState) -> Result<(), String> {
     let env = own_env_dir();
     std::fs::create_dir_all(&env).map_err(|e| format!("Could not create {}: {e}", env.display()))?;
     let _ = std::fs::remove_file(env.join("ready"));
@@ -124,9 +124,9 @@ fn install_separation(state: &ai_task::TaskState) -> Result<(), String> {
     };
     ai_task::run_command(cmd.args(["torch", "torchaudio", "demucs", "soundfile"]), state, 0.05, 0.85)?;
 
-    state.set(0.85, "Downloading the separation model");
+    state.set(0.85, "Downloading the separation models");
     let mut cmd = build_worker_command(&env.join(OWN_WORKER));
-    ai_task::run_command(cmd.arg("setup"), state, 0.85, 1.0)?;
+    ai_task::run_command(cmd.args(["setup", "--voice-model", voice.key()]), state, 0.85, 1.0)?;
     std::fs::write(env.join("ready"), b"1").map_err(|e| e.to_string())
 }
 
@@ -164,6 +164,7 @@ pub(crate) fn run_stem_split_into_cache(
     job_id: &str,
     model_hint: Option<&Path>,
     two_stems: bool,
+    voice: config::VoiceModel,
     state: &ai_task::TaskState,
 ) -> Result<Vec<StemOutput>, String> {
     let rel_dir = format!("{}/{}", project_io::NEURAL_CACHE_DIR, job_id);
@@ -182,6 +183,10 @@ pub(crate) fn run_stem_split_into_cache(
     }
     if two_stems {
         cmd.arg("--two-stems");
+    }
+    // A worker the user wrote may not know this option.
+    if worker.starts_with(own_env_dir()) {
+        cmd.args(["--voice-model", voice.key()]);
     }
     ai_task::run_command(&mut cmd, state, 0.0, 0.97)?;
 
@@ -304,8 +309,9 @@ impl TaktApp {
     }
 
     pub(crate) fn install_separation_engine(&mut self) {
-        let res = self.start_ai_task("Setting up separation".into(), ai_task::TaskTarget::Install, |state| {
-            install_separation(state).map(|()| ai_task::TaskDone::Installed)
+        let voice = self.app_config.voice_model;
+        let res = self.start_ai_task("Setting up separation".into(), ai_task::TaskTarget::Install, move |state| {
+            install_separation(voice, state).map(|()| ai_task::TaskDone::Installed)
         });
         if let Err(e) = res {
             self.notice = e;
@@ -314,6 +320,16 @@ impl TaktApp {
 
     /// Split an audio clip into voice + music, or into voice, drums, bass and the rest.
     pub(crate) fn separate_clip_stems(&mut self, tid: TrackId, cid: ClipId, two_stems: bool) -> Result<(), String> {
+        self.separate_clip_with(tid, cid, two_stems, self.app_config.voice_model)
+    }
+
+    pub(crate) fn separate_clip_with(
+        &mut self,
+        tid: TrackId,
+        cid: ClipId,
+        two_stems: bool,
+        voice: config::VoiceModel,
+    ) -> Result<(), String> {
         self.clip_menu = None;
         if !separation_available(&self.app_config) {
             self.settings_tab = SettingsTab::Neural;
@@ -357,7 +373,7 @@ impl TaktApp {
             let input = job_dir.join("input.tmp");
             audio_files::write_stereo_wav_f32(&input, &audio.left, &audio.right, sr)?;
             let res = run_stem_split_into_cache(
-                &worker, &input, &session_dir, &job_id, hint.as_deref(), two_stems, state,
+                &worker, &input, &session_dir, &job_id, hint.as_deref(), two_stems, voice, state,
             );
             let _ = std::fs::remove_file(&input);
             state.set(0.98, "Loading the parts");
@@ -478,7 +494,7 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let stems = run_stem_split_into_cache(&worker, &input_wav, &src_dir, "stems_test", None, false, &Default::default()).unwrap();
+            let stems = run_stem_split_into_cache(&worker, &input_wav, &src_dir, "stems_test", None, false, Default::default(), &Default::default()).unwrap();
             assert_eq!(stems.len(), 4);
 
             let mut proj = Project::new_starter();

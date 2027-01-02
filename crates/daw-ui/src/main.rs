@@ -2192,6 +2192,10 @@ impl TaktApp {
                 });
             }
             Message::InstallSeparation => self.install_separation_engine(),
+            Message::SetVoiceModel(model) => {
+                self.app_config.voice_model = model;
+                let _ = config::save_config(&self.app_config);
+            }
             Message::CancelAiTask => self.cancel_ai_task(),
             Message::ExtractPolyMidi(tid, cid) => self.extract_poly_midi(tid, cid),
             Message::ConvertClipToMidi(tid, cid) => {

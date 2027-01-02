@@ -320,6 +320,7 @@ pub(crate) enum Message {
     /// `true`: voice and instrumental; `false`: voice, drums, bass and other.
     SeparateClipStems(TrackId, daw_core::ClipId, bool),
     InstallSeparation,
+    SetVoiceModel(crate::config::VoiceModel),
     ToggleFreeze(TrackId),
     Mixer(crate::mixer::MixerMsg),
     SaveSharingCopy,

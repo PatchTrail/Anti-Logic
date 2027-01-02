@@ -11,6 +11,10 @@ All generated stems and MIDI outputs are cached inside `<session_dir>/neural_cac
 ```text
 <worker> stem-split --input <source.wav> --out-dir <cache_dir> [--model <path>]
 ```
+Anti-Logic's own worker also accepts `--two-stems` and `--voice-model kim|viperx|demucs`; only the
+built-in one receives `--voice-model`. Lines starting with `PROGRESS <0..1> <text>` update the progress
+card, and a `NOTE <text>` line is shown with the result.
+
 Must write any subset of these WAV files into `<cache_dir>`:
 - `vocals.wav`
 - `drums.wav`

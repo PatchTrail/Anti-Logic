@@ -74,6 +74,38 @@ impl std::fmt::Display for StartupProjectMode {
     }
 }
 
+/// What takes the voice out of a song. Demucs then splits the music into instruments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VoiceModel {
+    #[default]
+    Kim,
+    Viperx,
+    Fast,
+}
+
+impl VoiceModel {
+    pub const ALL: &'static [Self] = &[Self::Kim, Self::Viperx, Self::Fast];
+
+    /// Its name for the worker and the AI Bridge.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Kim => "kim",
+            Self::Viperx => "viperx",
+            Self::Fast => "demucs",
+        }
+    }
+}
+
+impl std::fmt::Display for VoiceModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Kim => "Kim (standard)",
+            Self::Viperx => "Viperx (alternate)",
+            Self::Fast => "Demucs (fast)",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -86,6 +118,7 @@ pub struct AppConfig {
     pub custom_lv2_paths: Vec<PathBuf>,
     pub neural_models_dir: Option<PathBuf>,
     pub neural_worker_cmd: Option<PathBuf>,
+    pub voice_model: VoiceModel,
     pub export_dir: Option<PathBuf>,
     pub preferred_input_device: Option<String>,
     pub mic_input_gain_db: f32,
@@ -138,6 +171,7 @@ impl Default for AppConfig {
             default_looper_bars: 4,
             default_quantize_idx: 0,
             recent_projects: Vec::new(),
+            voice_model: VoiceModel::default(),
             saved_layouts: Vec::new(),
         }
     }
