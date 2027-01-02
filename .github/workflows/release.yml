@@ -138,6 +138,8 @@ jobs:
             - **Windows download:** There is now only the installer, no portable ZIP.
             - **New license:** Anti-Logic is now under the GNU GPL, version 3 or later. Versions up to 3.0.0 stay available under MIT.
 
+            <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/assets/branding/asio/asio-compatible-white.png"><img src="https://raw.githubusercontent.com/PatchTrail/Anti-Logic/${{ github.ref_name }}/assets/branding/asio/asio-compatible.png" alt="ASIO Compatible" height="70"></picture>
+
             <sub>ASIO is a registered trademark of Steinberg Media Technologies GmbH.</sub>
 
             ## Downloads
