@@ -828,6 +828,14 @@ pub enum EffectParams {
         retune_ms: f32,
         mix: f32,
     },
+    /// Pitch correction that keeps the character of the voice. Same keys and scales as `PitchCorrect`.
+    VocalTune {
+        key: u8,
+        scale: u8,
+        /// 0 = natural (vibrato stays), 1 = robot.
+        robot: f32,
+        amount: f32,
+    },
 }
 
 impl EffectParams {
@@ -840,6 +848,7 @@ impl EffectParams {
             Self::Reverb { .. } => "Reverb",
             Self::Drive { .. } => "Drive",
             Self::PitchCorrect { .. } => "Pitch Correct",
+            Self::VocalTune { .. } => "Vocal Tune",
         }
     }
 
@@ -861,6 +870,9 @@ impl EffectParams {
     pub fn default_drive() -> Self {
         Self::Drive { amount: 0.35, tone_hz: 6_500.0, mix: 0.75, output_db: 0.0 }
     }
+    pub fn default_vocal_tune() -> Self {
+        Self::VocalTune { key: 0, scale: 0, robot: 0.2, amount: 1.0 }
+    }
     pub fn default_pitch_correct() -> Self {
         Self::PitchCorrect { key: 0, scale: 0, retune_ms: 18.0, mix: 1.0 }
     }
@@ -874,6 +886,7 @@ impl EffectParams {
             Self::Reverb { .. } => REVERB_PARAMS,
             Self::Drive { .. } => DRIVE_PARAMS,
             Self::PitchCorrect { .. } => PITCH_CORRECT_PARAMS,
+            Self::VocalTune { .. } => VOCAL_TUNE_PARAMS,
         }
     }
 
@@ -925,6 +938,13 @@ impl EffectParams {
                 x if x == PitchCorrectParamId::Scale as u32 => Some(scale as f32),
                 x if x == PitchCorrectParamId::RetuneMs as u32 => Some(retune_ms),
                 x if x == PitchCorrectParamId::Mix as u32 => Some(mix),
+                _ => None,
+            },
+            Self::VocalTune { key, scale, robot, amount } => match id {
+                x if x == VocalTuneParamId::Key as u32 => Some(key as f32),
+                x if x == VocalTuneParamId::Scale as u32 => Some(scale as f32),
+                x if x == VocalTuneParamId::Robot as u32 => Some(robot),
+                x if x == VocalTuneParamId::Amount as u32 => Some(amount),
                 _ => None,
             },
         }
@@ -982,6 +1002,13 @@ impl EffectParams {
                 x if x == PitchCorrectParamId::Scale as u32 => *scale = v.round().clamp(0.0, 4.0) as u8,
                 x if x == PitchCorrectParamId::RetuneMs as u32 => *retune_ms = v,
                 x if x == PitchCorrectParamId::Mix as u32 => *mix = v,
+                _ => return false,
+            },
+            Self::VocalTune { key, scale, robot, amount } => match id {
+                x if x == VocalTuneParamId::Key as u32 => *key = v.round().clamp(0.0, 11.0) as u8,
+                x if x == VocalTuneParamId::Scale as u32 => *scale = v.round().clamp(0.0, 4.0) as u8,
+                x if x == VocalTuneParamId::Robot as u32 => *robot = v.clamp(0.0, 1.0),
+                x if x == VocalTuneParamId::Amount as u32 => *amount = v.clamp(0.0, 1.0),
                 _ => return false,
             },
         }

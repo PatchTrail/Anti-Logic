@@ -8,6 +8,7 @@ pub mod engine;
 pub mod messages;
 pub mod smoothing;
 pub mod snapshot;
+pub mod vocal_tune;
 
 pub use dsp_drums::*;
 pub use dsp_fx::*;

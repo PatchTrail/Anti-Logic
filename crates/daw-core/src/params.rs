@@ -660,6 +660,59 @@ pub const PITCH_CORRECT_PARAMS: &[ParamDescriptor] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum VocalTuneParamId {
+    Key = 1,
+    Scale = 2,
+    Robot = 3,
+    Amount = 4,
+}
+
+pub const VOCAL_TUNE_PARAMS: &[ParamDescriptor] = &[
+    ParamDescriptor {
+        id: VocalTuneParamId::Key as u32,
+        name: "Key",
+        unit: "",
+        min: 0.0,
+        max: 11.0,
+        default: 0.0,
+        smoothing_ms: 0.0,
+        enum_labels: PITCH_KEYS,
+    },
+    ParamDescriptor {
+        id: VocalTuneParamId::Scale as u32,
+        name: "Scale",
+        unit: "",
+        min: 0.0,
+        max: 4.0,
+        default: 0.0,
+        smoothing_ms: 0.0,
+        enum_labels: PITCH_SCALES,
+    },
+    // 0 = natural, 1 = robot.
+    ParamDescriptor {
+        id: VocalTuneParamId::Robot as u32,
+        name: "Robot",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        default: 0.2,
+        smoothing_ms: 0.0,
+        enum_labels: &[],
+    },
+    ParamDescriptor {
+        id: VocalTuneParamId::Amount as u32,
+        name: "Amount",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+        smoothing_ms: 0.0,
+        enum_labels: &[],
+    },
+];
+
 pub fn find_descriptor(table: &'static [ParamDescriptor], id: u32) -> Option<&'static ParamDescriptor> {
     table.iter().find(|d| d.id == id)
 }

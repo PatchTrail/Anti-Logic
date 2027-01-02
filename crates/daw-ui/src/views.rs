@@ -2001,8 +2001,8 @@ impl TaktApp {
                                     button(text("+Reverb").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_reverb())),
                                     button(text("+Drive").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_drive())),
                                     widgets::with_tooltip(
-                                        button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_pitch_correct())),
-                                        "Add Auto-Tune / Pitch Correct (Key, Scale, Retune ms, Mix)",
+                                        button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddMasterEffect(EffectParams::default_vocal_tune())),
+                                        "Vocal Tune: moves singing onto the right notes, from natural to robot",
                                     ),
                                 ]
                                 .spacing(3)
@@ -2114,8 +2114,8 @@ impl TaktApp {
                                 button(text("+Reverb").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_reverb())),
                                 button(text("+Drive").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_drive())),
                                 widgets::with_tooltip(
-                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_pitch_correct())),
-                                    "Add Auto-Tune / Pitch Correct (Key, Scale, Retune ms, Mix)",
+                                    button(text("+Tune").size(10)).style(theme::btn_neutral).padding([4, 6]).on_press(Message::AddBuiltinEffect(EffectParams::default_vocal_tune())),
+                                    "Vocal Tune: moves singing onto the right notes, from natural to robot",
                                 ),
                             ]
                             .spacing(3)

@@ -631,7 +631,8 @@ impl TaktApp {
             "delay" => EffectParams::default_delay(),
             "reverb" => EffectParams::default_reverb(),
             "drive" => EffectParams::default_drive(),
-            "tune" | "pitch_correct" | "autotune" => EffectParams::default_pitch_correct(),
+            "tune" | "vocal_tune" | "autotune" => EffectParams::default_vocal_tune(),
+            "pitch_correct" => EffectParams::default_pitch_correct(),
             _ => return (400, json!({ "error": format!("Unknown effect kind '{kind}'") })),
         };
         if !self.project.tracks.iter().any(|t| t.id == tid) {

@@ -254,6 +254,7 @@ pub enum BuiltinEffectDsp {
         lp_r: BiquadState,
     },
     PitchCorrect(Box<crate::dsp_pitch::PitchCorrectDsp>),
+    VocalTune(Box<crate::vocal_tune::VocalTuneDsp>),
 }
 
 impl BuiltinEffectDsp {
@@ -340,6 +341,9 @@ impl BuiltinEffectDsp {
             EffectParams::PitchCorrect { key, scale, retune_ms, mix } => Self::PitchCorrect(Box::new(
                 crate::dsp_pitch::PitchCorrectDsp::new(key, scale, retune_ms, mix, sample_rate),
             )),
+            EffectParams::VocalTune { key, scale, robot, amount } => Self::VocalTune(Box::new(
+                crate::vocal_tune::VocalTuneDsp::new(key, scale, robot, amount, sample_rate),
+            )),
         }
     }
 
@@ -353,6 +357,7 @@ impl BuiltinEffectDsp {
                 | (Self::Reverb { .. }, EffectParams::Reverb { .. })
                 | (Self::Drive { .. }, EffectParams::Drive { .. })
                 | (Self::PitchCorrect(_), EffectParams::PitchCorrect { .. })
+                | (Self::VocalTune(_), EffectParams::VocalTune { .. })
         )
     }
 
@@ -417,6 +422,9 @@ impl BuiltinEffectDsp {
             ) => {
                 pc.apply_params(key, scale, retune_ms, mix);
             }
+            (Self::VocalTune(t), EffectParams::VocalTune { key, scale, robot, amount }) => {
+                t.apply_params(key, scale, robot, amount);
+            }
             _ => {}
         }
     }
@@ -466,6 +474,15 @@ impl BuiltinEffectDsp {
                 _ => {}
             },
             Self::PitchCorrect(pc) => pc.set_param(id, val),
+            Self::VocalTune(t) => {
+                let (key, scale, robot, amount) = t.params();
+                let mut p = EffectParams::VocalTune { key, scale, robot, amount };
+                if p.set(id, val)
+                    && let EffectParams::VocalTune { key, scale, robot, amount } = p
+                {
+                    t.apply_params(key, scale, robot, amount);
+                }
+            }
         }
     }
 
@@ -502,6 +519,7 @@ impl BuiltinEffectDsp {
                 *lp_r = BiquadState::default();
             }
             Self::PitchCorrect(pc) => pc.reset(),
+            Self::VocalTune(t) => t.reset(),
         }
     }
 
@@ -621,6 +639,7 @@ impl BuiltinEffectDsp {
                 }
             }
             Self::PitchCorrect(pc) => pc.process(left, right, sample_rate),
+            Self::VocalTune(t) => t.process(left, right),
         }
     }
 }

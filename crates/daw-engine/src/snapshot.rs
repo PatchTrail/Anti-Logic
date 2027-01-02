@@ -278,6 +278,9 @@ impl ArrangementSnapshot {
                             DeviceKind::BuiltinEffect(daw_core::EffectParams::PitchCorrect { .. }) => {
                                 crate::dsp_pitch::PITCH_CORRECT_LATENCY
                             }
+                            DeviceKind::BuiltinEffect(daw_core::EffectParams::VocalTune { .. }) => {
+                                crate::vocal_tune::vocal_tune_latency(sample_rate as f32)
+                            }
                             _ => device_latencies.get(&fx.id).copied().unwrap_or(0) as usize,
                         };
                     }

@@ -106,7 +106,8 @@ Both **Clean Vocal** and **Split** run in the background with a progress card an
 
 ## 8. Built-In FX, SoundFonts, Master Bus & Mic Recording
 
-- **7 Built-In Effects:** **Filter**, **3-Band EQ**, **Compressor**, **Delay**, **Reverb**, **Drive**, and real-time **`Pitch Correct`** (**`+Tune`** with `Key`, `Scale`, `Retune ms`, and `Mix`).
+- **8 Built-In Effects:** **Filter**, **3-Band EQ**, **Compressor**, **Delay**, **Reverb**, **Drive**, **`Vocal Tune`** (**`+Tune`**), and the older **`Pitch Correct`** in songs that already use it.
+- **Vocal Tune:** moves singing onto the right notes while the voice keeps its character. Pick the song's `Key` and `Scale` (or leave `Chromatic`). `Robot` at 0 sounds natural and keeps vibrato; at 1 it snaps hard to each note. `Amount` sets how far off notes are moved. Use it on one voice at a time, not on chords or full songs. It needs a short look ahead, so playback and export are in time, but you would hear yourself late when monitoring a live microphone through it.
 - **Pitch Correct timing:** **`Pitch Correct`** delays its dry signal to match its shifted voice and reports that latency to the engine. Your other tracks wait the same amount, so everything stays in time.
 - **SoundFont drum kits:** SoundFont (`.sf2`) presets in **bank 128** (and higher) switch channel 0 to percussion mode, so drum kits play as drums instead of piano notes.
 - **Master Bus FX:** Inside **`Instrument & FX`**, switch the right side between **`Track`** and **`Master`** to add effects across the whole mix.
@@ -213,7 +214,7 @@ The **AI Bridge** lets local scripts or AI assistants read and edit your open pr
 | `POST /v1/track/select` | `track_id` (required); opt: `clip_id` | `ok`, `selected_track`, `selected_clip` | Selects a track and clip (defaults to first clip). |
 | `POST /v1/track/drum_kit` | `track_id`, `kit_id` (required); opt: `bank` (`"A"` or `"B"`, default `"A"`) | `ok`, `track_id`, `bank`, `kit_id` | Swaps the kit on a DrumSampler bank. Respects Track Lock. |
 | `POST /v1/trigger_pad` | `track_id`, `pad` (`0..=15`, required); opt: `bank` (`"A"` or `"B"`), `velocity` (`1..=127`) | `ok`, `track_id`, `pad`, `bank`, `pitch`, `velocity`, `recorded` | Triggers a drum pad; records it when playing and recording. Returns `423` if recording on a locked track. |
-| `POST /v1/track/fx/add` | `track_id`, `kind` (`"filter"`, `"eq"`, `"comp"`/`"compressor"`, `"delay"`, `"reverb"`, `"drive"`, `"tune"`/`"pitch_correct"`/`"autotune"`) | `ok`, `device_id`, `kind` | Adds a built-in effect to a track. Respects Track Lock. |
+| `POST /v1/track/fx/add` | `track_id`, `kind` (`"filter"`, `"eq"`, `"comp"`/`"compressor"`, `"delay"`, `"reverb"`, `"drive"`, `"tune"`/`"vocal_tune"`/`"autotune"`, `"pitch_correct"` (older effect)) | `ok`, `device_id`, `kind` | Adds a built-in effect to a track. Respects Track Lock. |
 | `POST /v1/track/fx/bypass` | `device_id` (required) | `ok`, `device_id` | Toggles bypass on a track or Master effect. |
 | `POST /v1/track/fx/param` | `device_id`, `param_id`, `value` (all required) | `ok`, `device_id`, `param_id`, `value`, `master` | Sets a parameter on a built-in effect, plugin, or Master effect. |
 | `POST /v1/track/load_fxp` | `track_id`, `fxp_path` (required) | `ok`, `track_id`, `bytes`, `restored` | Loads a Surge XT `.fxp` patch (`sub3` chunk) into a Surge XT track. |

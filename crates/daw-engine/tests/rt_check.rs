@@ -100,3 +100,24 @@ fn live_queue_install_processor_is_zero_alloc() {
     }
     assert!(reclaimed >= 5, "expected 5 retired DSP objects on queue, got {reclaimed}");
 }
+
+#[test]
+fn vocal_tune_is_zero_alloc() {
+    let mut tune = daw_engine::BuiltinEffectDsp::from_params(daw_core::EffectParams::default_vocal_tune(), 48_000.0);
+    let mut l = [0.0f32; 128];
+    let mut r = [0.0f32; 128];
+    let mut n = 0.0f32;
+    let mut loudest = 0.0f32;
+    assert_no_alloc(|| {
+        for _ in 0..1000 {
+            for (a, b) in l.iter_mut().zip(&mut r) {
+                n += 1.0;
+                *a = 0.4 * (n * 0.03).sin() + 0.2 * (n * 0.06).sin();
+                *b = *a;
+            }
+            tune.process(&mut l, &mut r, 48_000.0);
+            loudest = l.iter().fold(loudest, |m, x| m.max(x.abs()));
+        }
+    });
+    assert!(loudest > 0.2);
+}

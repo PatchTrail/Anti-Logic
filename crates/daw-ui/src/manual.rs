@@ -209,7 +209,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
         ManualSection::MixerAndMic => column![
             heading("Mixer, Built-in FX & Live Mic Recording"),
             card("Channel Strip & Master Bus", vec![
-                tip("Built-in Effects (7)", "Filter, 3-Band EQ, Compressor, Delay, Reverb, Drive, and real-time Pitch Correct (+Tune with Key, Scale, Retune ms, Mix). Small-range controls display 2 decimal precision."),
+                tip("Built-in Effects", "Filter, 3-Band EQ, Compressor, Delay, Reverb, Drive, and Vocal Tune (+Tune: pick the key and scale, then go from natural to robot). Small-range controls display 2 decimal precision."),
                 tip("Master Bus FX", "Switch the right column of Instrument & FX between Track and Master to insert mastering EQ, compression, limiting, or third-party plugins."),
                 tip("Panic Button (!)", "Immediately releases all stuck MIDI notes across built-in synths and CLAP/VST3/LV2 plugins. Losing window focus also triggers All-Notes-Off."),
             ]),
