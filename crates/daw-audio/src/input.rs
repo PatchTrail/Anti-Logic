@@ -27,24 +27,88 @@ fn audio_host() -> cpal::Host {
 fn device_label(device: &Device) -> String {
     device
         .description()
-        .map(|d| d.to_string())
+        .map(|d| d.name().to_string())
         .unwrap_or_else(|_| "Audio Input".into())
 }
 
-/// Enumerate available audio input devices (deduplicated, safe fallback if none are present).
+fn device_node_id(device: &Device) -> String {
+    device
+        .id()
+        .map(|id| id.to_string())
+        .unwrap_or_default()
+}
+
+/// Detect output-sink monitor loopbacks (e.g. PipeWire `Audio/Sink` exposed as `Duplex`
+/// with `STREAM_CAPTURE_SINK=true`) so users never accidentally record desktop playback.
+fn is_sink_monitor_hint(name: &str, node_id: &str, is_duplex: bool) -> bool {
+    let low_name = name.trim().to_ascii_lowercase();
+    let low_id = node_id.to_ascii_lowercase();
+    if low_name == "default_input"
+        || low_id.contains("input_default")
+        || low_id.contains(".monitor")
+        || low_id.contains("alsa_output.")
+        || low_id.contains("easyeffects_sink")
+        || low_name.ends_with(" sink")
+        || low_name.contains("monitor of ")
+    {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // In cpal's PipeWire backend, `Audio/Sink` nodes are mapped to `DeviceDirection::Duplex`
+        // while real capture microphones (`Audio/Source`) are `DeviceDirection::Input`.
+        if is_duplex {
+            return true;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = is_duplex;
+    false
+}
+
+fn is_sink_monitor_device(device: &Device) -> bool {
+    let Ok(desc) = device.description() else {
+        return false;
+    };
+    let is_duplex = desc.direction() != cpal::DeviceDirection::Input;
+    is_sink_monitor_hint(desc.name(), &device_node_id(device), is_duplex)
+}
+
+fn format_input_entries(devices: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    let items: Vec<(String, String)> = devices.into_iter().collect();
+    let mut name_counts = std::collections::HashMap::<String, usize>::new();
+    for (name, _) in &items {
+        *name_counts.entry(name.clone()).or_insert(0) += 1;
+    }
+    let mut out = Vec::new();
+    for (name, node_id) in items {
+        if name.is_empty() {
+            continue;
+        }
+        let label = if name_counts.get(&name).copied().unwrap_or(0) > 1 && !node_id.is_empty() {
+            let short = node_id.split(':').next_back().unwrap_or(&node_id);
+            format!("{name} [{short}]")
+        } else {
+            name
+        };
+        if !out.contains(&label) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// Enumerate available real audio input devices (excluding output sink monitors and duplicates).
 pub fn list_input_devices() -> Vec<String> {
     let host = audio_host();
     let Ok(devices) = host.input_devices() else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for dev in devices {
-        let name = device_label(&dev);
-        if !name.is_empty() && !out.contains(&name) {
-            out.push(name);
-        }
-    }
-    out
+    let filtered: Vec<(String, String)> = devices
+        .filter(|dev| !is_sink_monitor_device(dev))
+        .map(|dev| (device_label(&dev), device_node_id(&dev)))
+        .collect();
+    format_input_entries(filtered)
 }
 
 /// Convert interleaved PCM (`channels >= 1`) into planar stereo `(left, right)`.
@@ -125,9 +189,29 @@ impl AudioInputRecorder {
     ) -> Result<Self, String> {
         let host = audio_host();
         let device = if let Some(target) = preferred_device.filter(|s| !s.is_empty() && *s != "System Default") {
-            host.input_devices()
-                .ok()
-                .and_then(|mut it| it.find(|d| device_label(d) == target))
+            let candidates: Vec<Device> = host
+                .input_devices()
+                .map(|it| it.filter(|d| !is_sink_monitor_device(d)).collect())
+                .unwrap_or_default();
+            // Build display labels matching `list_input_devices` so disambiguated names resolve exactly.
+            let mut name_counts = std::collections::HashMap::<String, usize>::new();
+            for d in &candidates {
+                *name_counts.entry(device_label(d)).or_insert(0) += 1;
+            }
+            candidates
+                .into_iter()
+                .find(|d| {
+                    let name = device_label(d);
+                    let node_id = device_node_id(d);
+                    let short = node_id.split(':').next_back().unwrap_or(&node_id);
+                    let full_label = if name_counts.get(&name).copied().unwrap_or(0) > 1 && !node_id.is_empty() {
+                        format!("{name} [{short}]")
+                    } else {
+                        name.clone()
+                    };
+                    full_label == target || name == target || node_id == target || short == target
+                })
+                // Gracefully fall back to the OS default mic if a stale monitor name (e.g. "Easy Effects Sink") was saved.
                 .or_else(|| host.default_input_device())
         } else {
             host.default_input_device()
@@ -335,5 +419,22 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
         assert!((rx.pop().unwrap() - 0.5).abs() < 1e-6);
         assert!((rx.pop().unwrap() + 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn filters_pipewire_sink_monitors_and_disambiguates_duplicates() {
+        assert!(is_sink_monitor_hint("Easy Effects Sink", "pipewire:easyeffects_sink", true));
+        assert!(is_sink_monitor_hint("Bloody GR285 Analog Stereo", "pipewire:alsa_output.usb-GTAI_Bloody_GR285-00.analog-stereo", true));
+        assert!(is_sink_monitor_hint("Monitor of Built-in Audio", "alsa_output.pci.monitor", false));
+        assert!(is_sink_monitor_hint("default_input", "pipewire:input_default", false));
+        assert!(!is_sink_monitor_hint("Bloody GR285 Analog Stereo", "pipewire:alsa_input.usb-GTAI_Bloody_GR285-00.analog-stereo", false));
+        assert!(!is_sink_monitor_hint("Easy Effects Source", "pipewire:easyeffects_source", false));
+
+        let labels = format_input_entries(vec![
+            ("USB Mic".into(), "pipewire:usb_mic_1".into()),
+            ("USB Mic".into(), "pipewire:usb_mic_2".into()),
+            ("Built-in Mic".into(), "pipewire:internal_mic".into()),
+        ]);
+        assert_eq!(labels, vec!["USB Mic [usb_mic_1]", "USB Mic [usb_mic_2]", "Built-in Mic"]);
     }
 }

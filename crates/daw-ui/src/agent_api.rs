@@ -527,11 +527,19 @@ impl TaktApp {
         let Some(val) = body.get("value").and_then(Value::as_f64) else {
             return (400, json!({ "error": "Missing numeric 'value'" }));
         };
-        if self.track_of_device(did).is_some_and(|tid| self.is_track_locked(tid)) {
+        let on_master = self.project.master.effects.iter().any(|d| d.id == did);
+        if !on_master && self.track_of_device(did).is_some_and(|tid| self.is_track_locked(tid)) {
             return (423, json!({ "error": "Track is locked" }));
         }
-        let _ = self.update(Message::EffectParamChanged(did, pid as u32, val as f32));
-        (200, json!({ "ok": true, "device_id": did.0, "param_id": pid, "value": val }))
+        let before = self.project.clone();
+        let msg = if on_master {
+            Message::MasterEffectParamChanged(did, pid as u32, val as f32)
+        } else {
+            Message::EffectParamChanged(did, pid as u32, val as f32)
+        };
+        let _ = self.update(msg);
+        self.commit_edit("Agent FX Param", before);
+        (200, json!({ "ok": true, "device_id": did.0, "param_id": pid, "value": val, "master": on_master }))
     }
 
     fn agent_track_load_fxp(&mut self, body: &Value) -> (u16, Value) {

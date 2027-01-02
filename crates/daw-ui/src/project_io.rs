@@ -464,7 +464,11 @@ fn zip_options_for(rel_path: &str) -> SimpleFileOptions {
         .unwrap_or("")
         .to_ascii_lowercase();
     let method = match ext.as_str() {
-        "flac" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "zip" => CompressionMethod::Stored,
+        // Store uncompressed PCM WAV/AIFF directly as well so valid silent takes never
+        // deflate >100:1 and trip the archive zip-bomb ratio check on reload.
+        "wav" | "aif" | "aiff" | "flac" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "zip" => {
+            CompressionMethod::Stored
+        }
         _ => CompressionMethod::Deflated,
     };
     SimpleFileOptions::default().compression_method(method)
@@ -1481,11 +1485,16 @@ mod tests {
             writer.finish().unwrap();
         }
 
+        let session_prefix = format!(
+            "anti-logic-session-{}-{}-",
+            std::process::id(),
+            fnv64_hex(tampered_path.display().to_string().as_bytes())
+        );
         let before: std::collections::BTreeSet<_> = fs::read_dir(std::env::temp_dir())
             .unwrap()
             .flatten()
             .map(|e| e.file_name())
-            .filter(|n| n.to_string_lossy().starts_with("anti-logic-session-"))
+            .filter(|n| n.to_string_lossy().starts_with(&session_prefix))
             .collect();
         let err = load_project_any(&tampered_path).unwrap_err();
         assert!(err.contains("checksum mismatch"), "unexpected error: {err}");
@@ -1493,7 +1502,7 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name())
-            .filter(|n| n.to_string_lossy().starts_with("anti-logic-session-"))
+            .filter(|n| n.to_string_lossy().starts_with(&session_prefix))
             .collect();
         assert_eq!(after, before, "failed extraction must remove its partial session directory");
     }
@@ -1667,5 +1676,29 @@ mod tests {
         zw.finish().unwrap();
         let err = load_project_any(&bomb_path).expect_err("20MB zero zip bomb must be rejected");
         assert!(err.contains("ratio") || err.contains("limit"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn silent_wav_roundtrips_without_zip_bomb_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let assets_dir = src_dir.join(ASSETS_DIR);
+        fs::create_dir_all(&assets_dir).unwrap();
+        // 2 MiB silent WAV payload (would deflate >900:1 if compressed).
+        let silent_wav = vec![0u8; 2 * 1024 * 1024];
+        fs::write(assets_dir.join("silent.wav"), &silent_wav).unwrap();
+
+        let mut proj = Project::new_starter();
+        proj.assets.push(Asset {
+            id: AssetId(999),
+            location: AssetLocation::Project { path: "assets/silent.wav".into() },
+            kind: daw_core::AssetKind::Audio { sample_rate: 48_000, frames: 262_144 },
+        });
+        let alo_path = dir.path().join("silent.alo");
+        save_alo_file(&alo_path, &proj, Some(&src_dir)).expect("save silent wav .alo");
+        let loaded = load_project_any(&alo_path).expect("reload silent wav .alo must succeed");
+        let restored = loaded.folder.join("assets/silent.wav");
+        assert_eq!(fs::read(&restored).unwrap().len(), silent_wav.len());
+        let _ = fs::remove_dir_all(&loaded.folder);
     }
 }

@@ -1085,6 +1085,105 @@ impl TaktApp {
                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                     }
                 }
+                // Poll non-blocking Save As dialog without freezing the UI event loop.
+                if let Some(rx) = &self.save_dialog_rx {
+                    match rx.try_recv() {
+                        Ok(Some(path)) => {
+                            self.save_dialog_rx = None;
+                            self.capture_all_clap_states();
+                            match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
+                                Ok(saved) => {
+                                    if self.project_folder.is_none() {
+                                        self.project_folder = project_io::create_session_dir(&saved.display().to_string()).ok();
+                                    }
+                                    self.project_file = Some(saved.clone());
+                                    self.app_config.push_recent(saved.clone());
+                                    let _ = config::save_config(&self.app_config);
+                                    if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
+                                        project_io::clear_recovery(&rec);
+                                    }
+                                    self.dirty = false;
+                                    self.notice = format!("Saved self-contained {}", saved.display());
+                                    if self.pending_action.is_some() {
+                                        return self.finish_pending_action();
+                                    }
+                                }
+                                Err(e) => {
+                                    self.pending_action = None;
+                                    self.notice = format!("Save error: {e}");
+                                }
+                            }
+                        }
+                        Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            self.save_dialog_rx = None;
+                            self.pending_action = None;
+                            self.notice = "Save cancelled.".into();
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                // Poll non-blocking Export Audio dialog and kick off offline bounce on a worker thread.
+                if let Some(rx) = &self.bounce_dialog_rx {
+                    match rx.try_recv() {
+                        Ok(Some(out)) => {
+                            self.bounce_dialog_rx = None;
+                            self.capture_all_clap_states();
+                            self.ensure_plugins_for_bounce();
+                            let proj = self.project.clone();
+                            let assets = self.audio_assets.clone();
+                            let sfs = self.soundfonts.clone();
+                            let lats = self.device_latencies.clone();
+                            let scanned = self.scanned_plugins.clone();
+                            let sr = self.sample_rate;
+                            let out_bg = out.clone();
+                            let (tx, b_rx) = std::sync::mpsc::channel();
+                            self.bounce_rx = Some(b_rx);
+                            self.notice = format!("Exporting {}…", out.display());
+                            std::thread::spawn(move || {
+                                let res = audio_files::bounce_project_to_path(
+                                    &proj,
+                                    &assets,
+                                    &sfs,
+                                    &lats,
+                                    &scanned,
+                                    &out_bg,
+                                    sr,
+                                    1.5,
+                                );
+                                let _ = tx.send((out_bg, res));
+                            });
+                        }
+                        Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            self.bounce_dialog_rx = None;
+                            self.notice = "Export cancelled.".into();
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                // Poll background audio export result.
+                if let Some(rx) = &self.bounce_rx {
+                    match rx.try_recv() {
+                        Ok((out, Ok(rep))) => {
+                            self.bounce_rx = None;
+                            self.notice = format!(
+                                "Exported {:.2}s to {} (peak {:.2}, rms {:.3})",
+                                rep.frames as f64 / rep.sample_rate as f64,
+                                out.display(),
+                                rep.peak,
+                                rep.rms
+                            );
+                        }
+                        Ok((_, Err(e))) => {
+                            self.bounce_rx = None;
+                            self.notice = format!("Export failed: {e}");
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            self.bounce_rx = None;
+                            self.notice = "Export worker ended unexpectedly.".into();
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
                 // Always autosave into internal app data dir (with folder/file context) so startup
                 // always detects unsaved work — including legacy folder projects — with zero stray files.
                 if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(20) {

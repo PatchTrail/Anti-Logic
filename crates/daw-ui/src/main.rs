@@ -183,6 +183,9 @@ struct TaktApp {
     soundfonts: HashMap<AssetId, Arc<rustysynth::SoundFont>>,
     scanned_plugins: Vec<ScannedPlugin>,
     plugin_scan_rx: Option<std::sync::mpsc::Receiver<(Vec<ScannedPlugin>, usize)>>,
+    save_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    bounce_dialog_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    bounce_rx: Option<std::sync::mpsc::Receiver<(PathBuf, Result<audio_files::BounceReport, String>)>>,
     agent_bridge: Option<agent_bridge::AgentBridgeHandle>,
     agent_bridge_error: Option<String>,
     clap_instances: HashMap<DeviceId, HostedPlugin>,
@@ -377,6 +380,9 @@ impl TaktApp {
             soundfonts: HashMap::new(),
             scanned_plugins: config::load_plugin_cache(),
             plugin_scan_rx: None,
+            save_dialog_rx: None,
+            bounce_dialog_rx: None,
+            bounce_rx: None,
             agent_bridge: None,
             agent_bridge_error: None,
             clap_instances: HashMap::new(),
@@ -922,46 +928,33 @@ impl TaktApp {
                 }
             }
             Message::SaveProjectAs => {
+                if self.save_dialog_rx.is_some() {
+                    self.notice = "Save dialog is already open…".into();
+                    return iced::Task::none();
+                }
                 let stem = project_file_stem(&self.project.name);
-                let mut dlg = rfd::FileDialog::new()
-                    .set_title("Save Self-Contained Project (.alo)")
-                    .add_filter("Anti-Logic Project (.alo)", &["alo"])
-                    .set_file_name(format!("{stem}.alo"));
-                if let Some(dir) = self
+                let init_dir = self
                     .project_file
                     .as_ref()
                     .and_then(|p| p.parent())
                     .or(self.project_folder.as_deref())
-                {
-                    dlg = dlg.set_directory(dir);
-                }
-                if let Some(path) = dlg.save_file() {
-                    self.capture_all_clap_states();
-                    match project_io::save_alo_file(&path, &self.project, self.project_folder.as_deref()) {
-                        Ok(saved) => {
-                            if self.project_folder.is_none() {
-                                self.project_folder = project_io::create_session_dir(&saved.display().to_string()).ok();
-                            }
-                            self.project_file = Some(saved.clone());
-                            self.app_config.push_recent(saved.clone());
-                            let _ = config::save_config(&self.app_config);
-                            if let Some(rec) = project_io::find_recovery_file(&project_io::default_autosave_dir()) {
-                                project_io::clear_recovery(&rec);
-                            }
-                            self.dirty = false;
-                            self.notice = format!("Saved self-contained {}", saved.display());
-                            if self.pending_action.is_some() {
-                                return self.finish_pending_action();
-                            }
-                        }
-                        Err(e) => {
-                            self.pending_action = None;
-                            self.notice = format!("Save error: {e}");
-                        }
+                    .map(PathBuf::from);
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.save_dialog_rx = Some(rx);
+                self.notice = "Choose where to save project (.alo)…".into();
+                // Run the native portal file dialog off the UI thread so the window never freezes.
+                std::thread::spawn(move || {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_title("Save Self-Contained Project (.alo)")
+                        .add_filter("Anti-Logic Project (.alo)", &["alo"])
+                        .set_file_name(format!("{stem}.alo"));
+                    if let Some(dir) = init_dir
+                        && dir.exists()
+                    {
+                        dlg = dlg.set_directory(dir);
                     }
-                } else {
-                    self.pending_action = None;
-                }
+                    let _ = tx.send(dlg.save_file());
+                });
             }
             Message::OpenProject => {
                 if self.dirty {
@@ -1075,45 +1068,34 @@ impl TaktApp {
                 }
             }
             Message::BounceWav => {
+                if self.bounce_dialog_rx.is_some() || self.bounce_rx.is_some() {
+                    self.notice = "Audio export already in progress…".into();
+                    return iced::Task::none();
+                }
                 let stem = project_file_stem(&self.project.name);
-                let mut dlg = rfd::FileDialog::new()
-                    .set_title("Export Audio (WAV / MP3 / AAC / FLAC)")
-                    .set_file_name(format!("{stem}.wav"))
-                    .add_filter("WAV Audio (*.wav)", &["wav"])
-                    .add_filter("MP3 Audio 320k (*.mp3)", &["mp3"])
-                    .add_filter("AAC Audio M4A 256k (*.m4a)", &["m4a"])
-                    .add_filter("AAC Raw ADTS (*.aac)", &["aac"])
-                    .add_filter("FLAC Lossless (*.flac)", &["flac"]);
-                if let Some(dir) = &self.app_config.export_dir
-                    && dir.exists()
-                {
-                    dlg = dlg.set_directory(dir);
-                }
-                if let Some(out) = dlg.save_file() {
-                    self.capture_all_clap_states();
-                    self.ensure_plugins_for_bounce();
-                    match audio_files::bounce_project_to_path(
-                        &self.project,
-                        &self.audio_assets,
-                        &self.soundfonts,
-                        &self.device_latencies,
-                        &self.scanned_plugins,
-                        &out,
-                        self.sample_rate,
-                        1.5,
-                    ) {
-                        Ok(rep) => {
-                            self.notice = format!(
-                                "Exported {:.2}s to {} (peak {:.2}, rms {:.3})",
-                                rep.frames as f64 / rep.sample_rate as f64,
-                                out.display(),
-                                rep.peak,
-                                rep.rms
-                            );
-                        }
-                        Err(e) => self.notice = format!("Export failed: {e}"),
+                let init_dir = self
+                    .app_config
+                    .export_dir
+                    .clone()
+                    .filter(|d| d.exists());
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.bounce_dialog_rx = Some(rx);
+                self.notice = "Choose export audio file…".into();
+                // Run the native portal save dialog off the UI thread so the window never freezes.
+                std::thread::spawn(move || {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_title("Export Audio (WAV / MP3 / AAC / FLAC)")
+                        .set_file_name(format!("{stem}.wav"))
+                        .add_filter("WAV Audio (*.wav)", &["wav"])
+                        .add_filter("MP3 Audio 320k (*.mp3)", &["mp3"])
+                        .add_filter("AAC Audio M4A 256k (*.m4a)", &["m4a"])
+                        .add_filter("AAC Raw ADTS (*.aac)", &["aac"])
+                        .add_filter("FLAC Lossless (*.flac)", &["flac"]);
+                    if let Some(dir) = init_dir {
+                        dlg = dlg.set_directory(dir);
                     }
-                }
+                    let _ = tx.send(dlg.save_file());
+                });
             }
             Message::SelectAutoTarget(choice) => {
                 let choices = self.automation_choices();

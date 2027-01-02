@@ -146,6 +146,7 @@ pub fn render_manual<'a, M: Clone + 'a>(
             card("Multiple & Duplicated Tracks", vec![
                 tip("+ Add Track...", "Add as many Subtractive Synth, Acoustic/Electronic Drums, SoundFont (GS), Audio, or CLAP/VST3/LV2 plugin tracks as you need — duplicate names auto-number (e.g. 'GeneralUser GS 2')."),
                 tip("Duplicate Track (Copy Icon / Ctrl+D)", "Clones the selected track's instrument, preset, clips (including loop state & fades), FX chain, and automation. Swap the copy's instrument or SoundFont preset (e.g. Grand Piano → Organ) while keeping all chords and FX!"),
+                tip("Rename Any Track", "Click a track and edit the 'Track name' box at the top of the left Inspector, then press Enter (works identically for built-in instruments, audio tracks, and plugins like Surge XT)."),
                 tip("Shared SoundFont RAM Reuse", "Adding multiple GeneralUser GS tracks reuses the already-loaded 32 MB .sf2 asset in memory instead of loading it twice."),
             ]),
             card("Track Lock (Padlock Button)", vec![
@@ -222,7 +223,8 @@ pub fn render_manual<'a, M: Clone + 'a>(
             heading("Plugins, .alo v2 Projects & Export"),
             card("CLAP, VST3 & LV2 Plugin Hosting", vec![
                 tip("Non-Blocking Browser", "Click 'Plugins' to scan in the background (UI stays responsive). Filter by All / CLAP / VST3 / LV2 or search by name/vendor/URI. Add custom plugin directories inside Prefs."),
-                tip("Native Editors & Controls", "Tune every parameter in Anti-Logic's dark Controls view, or click Pop-out UI on Linux for the plugin's native X11 editor inside a cohesive dark wrapper. LV2 state:interface properties save cleanly alongside control ports."),
+                tip("Native Editors, Presets & Controls", "Select a plugin track in Instrument & FX to tweak its inline sliders ('Top 12' or 'All' with 'Filter params...'), click 'Pop-out UI' on Linux to open the plugin's own editor window (e.g. browse Surge XT factory patches), and click 'Save State' to capture the patch into your .alo file. LV2 state:interface properties save cleanly alongside control ports."),
+                tip("AI Agent Bridge (Opt-In Localhost)", "Enable in Prefs or pass --agent-port to let local scripts/agents read state, tweak mix/FX (including Master FX), load Surge XT .fxp patches, swap drum kits, edit MIDI notes, and bounce WAVs live — every edit respects Track Lock and pushes Undo history."),
                 tip("Recommended Free Plugins (Optional)", "Surge XT (synth/FX), Dexed (DX7 FM), Dragonfly Reverb, and LSP Plugins (Linux LV2/CLAP/VST3 mastering suite)."),
             ]),
             card("Self-Contained .alo v2 Archives & Recovery", vec![
